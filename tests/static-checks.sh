@@ -162,6 +162,15 @@ rg -q 'RECORDING_NAME' desktop/control/api.py
 rg -q 'video/mp4' desktop/control/api.py
 rg -q '/api/v1/terminals' desktop/control/api.py
 rg -q 'record_screen' computer-mcp/internal/mcpserver/server.go
+rg -q 'desktop_info' computer-mcp/internal/mcpserver/server.go
+rg -q 'wait_for_idle' computer-mcp/internal/mcpserver/server.go
+rg -q 'RECOVERY' computer-mcp/internal/mcpserver/server.go
+rg -q 'save_path' computer-mcp/internal/mcpserver/server.go
+rg -q 'RAW_RECORDING_NAME' desktop/control/api.py
+rg -q 'recording/recovery' desktop/control/api.py
+rg -q 'screenshot/save' desktop/control/api.py
+rg -q 'SCREENSHOT_DIR' desktop/control/api.py
+rg -q 'ZOOM_MAX_EXPRESSION_POINTS' desktop/control/recording.py
 rg -q 'Name:        "terminal"' computer-mcp/internal/mcpserver/server.go
 rg -q 'RELAY_STREAMING' compose.yaml
 rg -q 'location = /metrics' desktop/config/nginx.conf

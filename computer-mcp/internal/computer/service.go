@@ -63,7 +63,7 @@ type Input struct {
 	StartCoordinate []int   `json:"start_coordinate,omitempty" jsonschema:"drag start [x,y] in desktop pixels"`
 	Text            string  `json:"text,omitempty" jsonschema:"text to type at the focused control"`
 	Key             string  `json:"key,omitempty" jsonschema:"key or plus-separated key combination such as ctrl+l"`
-	Duration        float64 `json:"duration,omitempty" jsonschema:"duration in seconds, maximum 10"`
+	Duration        float64 `json:"duration,omitempty" jsonschema:"in seconds; wait uses 0-10, wait_for_idle uses 0-120 (default 30)"`
 	ScrollDirection string  `json:"scroll_direction,omitempty" jsonschema:"up, down, left, or right"`
 	ScrollAmount    int     `json:"scroll_amount,omitempty" jsonschema:"scroll detents from 1 to 10"`
 	SavePath        string  `json:"save_path,omitempty" jsonschema:"optional,absolute file path to save screenshot to disk; when set, screenshot is saved and path is returned"`

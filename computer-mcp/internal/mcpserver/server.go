@@ -23,7 +23,7 @@ func New(service *computer.Service) *mcp.Server {
 		Name: "computer",
 		Description: "Observe and control the shared Linux desktop using screenshots, smooth pointer movement, clicks, drag, typing, keys, scrolling, waits, and lease release. " +
 			"Coordinates are framebuffer pixels in a 1440x900 space by default (verify with desktop_info). " +
-			"The screenshot action returns an MCP ImageContent observation; set save_path to an absolute .png path to also persist the screenshot to disk and receive the saved path in the response. " +
+			"The screenshot action returns an MCP ImageContent observation; set save_path (absolute .png path or bare filename) to also persist the screenshot to disk inside the relay container (bare filenames go to /tmp/relay-screenshots inside the container; absolute paths must stay under the relay screenshots, recordings, /tmp, /home/desktop, or /var/lib/relay directories) and receive the saved path in the response ('location':'container'); fetch the file with docker cp or the terminal tool when the agent runs on the host. " +
 			"Supported actions: screenshot, mouse_move, left_click, right_click, middle_click, double_click, triple_click, left_click_drag, left_mouse_down, left_mouse_up, cursor_position, type, key, hold_key, scroll, wait, wait_for_idle, release_control. " +
 			"wait_for_idle polls the control lease until no agent or human holds it (use duration to set the timeout, default 30s, max 120s).",
 		Annotations: &mcp.ToolAnnotations{Title: "Relay computer control", ReadOnlyHint: false},

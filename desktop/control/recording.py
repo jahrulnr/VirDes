@@ -20,6 +20,14 @@ from .showcase import (
 
 RECORDING_FRAME_RATE = 30
 
+# FFmpeg's expression evaluator rejects nested if() chains beyond roughly
+# 90-100 calls (verified against ffmpeg 5.1 and 6.x). Each piecewise camera
+# expression is therefore capped well below that limit and long recordings
+# are rendered in bounded segments that are later concatenated.
+ZOOM_MAX_EXPRESSION_POINTS = 72
+ZOOM_KEYFRAME_PROBE_TIMEOUT_SECONDS = 60
+ZOOM_CONCAT_TIMEOUT_SECONDS = 300
+
 
 def render_timeout_seconds(duration_seconds: float) -> int:
     """Bound rendering time while allowing long recordings to finish."""
@@ -329,71 +337,131 @@ class ScreenRecorder:
         *,
         duration_seconds: float,
     ) -> None:
+        """Render the pointer-following camera in bounded FFmpeg segments.
+
+        Each segment's zoompan expressions stay under the evaluator's nesting
+        limit, so long recordings with heavy pointer activity no longer fail
+        with "Missing ')' or too many args". Segments are trimmed from the raw
+        capture with exact frame bounds and concatenated losslessly.
+        """
         motion = smooth_camera_keyframes(
             keyframes,
             duration_seconds=duration_seconds,
         )
         if not motion:
             motion = [CameraKeyframe(0.0, 0, 0, SHOWCASE_IDLE_ZOOM)]
+        points = self._timeline_points(motion, duration_seconds)
+        recording_end_frame = max(
+            points[-1][0] + 1,
+            math.ceil(max(0.0, duration_seconds) * RECORDING_FRAME_RATE - 1e-9),
+        )
 
-        def timeline_expression(attribute: str) -> str:
-            points: list[tuple[int, float]] = []
-            for frame in motion:
-                frame_index = max(0, round(frame.elapsed_seconds * RECORDING_FRAME_RATE))
-                value = float(getattr(frame, attribute))
-                if points and points[-1][0] == frame_index:
-                    points[-1] = (frame_index, value)
-                else:
-                    points.append((frame_index, value))
-            expression = f"{points[-1][1]:.6f}"
-            for index in range(len(points) - 2, -1, -1):
-                _, value = points[index]
-                next_frame = points[index + 1][0]
-                expression = f"if(lt(on,{next_frame}),{value:.6f},{expression})"
-            return expression
-
-        zoom_expression = timeline_expression("zoom")
-        x_expression = timeline_expression("crop_x")
-        y_expression = timeline_expression("crop_y")
+        chunk_paths: list[Path] = []
+        list_path = output_path.with_name(f".{output_path.stem}.chunks.txt")
         rendering_path = output_path.with_name(f".{output_path.stem}.rendering.mp4")
-        filters = [
-            (
-                f"zoompan=z='{zoom_expression}':x='{x_expression}':y='{y_expression}':"
-                f"d=1:s={self.width}x{self.height}:fps={RECORDING_FRAME_RATE}"
-            )
-        ]
-        command = [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            str(raw_path),
-            "-vf",
-            ",".join(filters),
-            "-an",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            str(rendering_path),
-        ]
         try:
-            subprocess.run(
-                command,
-                check=True,
-                timeout=render_timeout_seconds(duration_seconds),
+            for segment_index in range(0, len(points), ZOOM_MAX_EXPRESSION_POINTS):
+                segment = points[segment_index : segment_index + ZOOM_MAX_EXPRESSION_POINTS]
+                start_frame = segment[0][0]
+                end_frame = (
+                    points[segment_index + ZOOM_MAX_EXPRESSION_POINTS][0]
+                    if segment_index + ZOOM_MAX_EXPRESSION_POINTS < len(points)
+                    else recording_end_frame
+                )
+                if end_frame <= start_frame:
+                    end_frame = start_frame + 1
+                start_seconds = start_frame / RECORDING_FRAME_RATE
+                duration = (end_frame - start_frame) / RECORDING_FRAME_RATE
+
+                keyframe_frames = (
+                    self._probe_keyframes(raw_path) if start_frame > 0 else []
+                )
+                seek_seconds = self._seek_before(
+                    keyframe_frames,
+                    start_frame,
+                    duration,
+                )
+                trim_start = start_seconds - seek_seconds
+                trim_end = trim_start + duration
+                chunk_target = output_path.with_name(
+                    f".{output_path.stem}.chunk{segment_index}.mp4"
+                )
+                chunk_paths.append(chunk_target)
+                filter_graph = self._segment_filter_graph(
+                    segment,
+                    start_frame,
+                    trim_start,
+                    trim_end,
+                )
+                command = [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-ss",
+                    f"{seek_seconds:.6f}",
+                    "-i",
+                    str(raw_path),
+                    "-vf",
+                    filter_graph,
+                    "-t",
+                    f"{trim_end:.6f}",
+                    "-an",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(chunk_target),
+                ]
+                subprocess.run(
+                    command,
+                    check=True,
+                    timeout=render_timeout_seconds(duration),
+                )
+                if not chunk_target.exists() or chunk_target.stat().st_size <= 0:
+                    raise RecordingError(
+                        "showcase render failed; raw capture retained for recovery"
+                    )
+
+            list_path.write_text(
+                "".join(f"file '{path.as_posix()}'\n" for path in chunk_paths),
+                encoding="utf-8",
             )
-        except (OSError, subprocess.SubprocessError) as error:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(list_path),
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    str(rendering_path),
+                ],
+                check=True,
+                timeout=ZOOM_CONCAT_TIMEOUT_SECONDS,
+            )
+        except (OSError, subprocess.SubprocessError):
             rendering_path.unlink(missing_ok=True)
             raise RecordingError(
                 "showcase render failed; raw capture retained for recovery"
-            ) from error
+            ) from None
+        finally:
+            for path in chunk_paths:
+                path.unlink(missing_ok=True)
+            list_path.unlink(missing_ok=True)
+
         if not rendering_path.exists() or rendering_path.stat().st_size <= 0:
             rendering_path.unlink(missing_ok=True)
             raise RecordingError(
@@ -401,11 +469,153 @@ class ScreenRecorder:
             )
         rendering_path.replace(output_path)
 
+    @staticmethod
+    def _timeline_points(
+        motion: list[CameraKeyframe],
+        duration_seconds: float,
+    ) -> list[tuple[int, float, int, int]]:
+        """Collapse eased motion to (frame, zoom, x, y) samples within budget."""
+        points: list[tuple[int, float, int, int]] = []
+        for frame in motion:
+            frame_index = max(0, round(frame.elapsed_seconds * RECORDING_FRAME_RATE))
+            sample = (frame_index, float(frame.zoom), frame.crop_x, frame.crop_y)
+            if points and points[-1][0] == frame_index:
+                points[-1] = sample
+            else:
+                points.append(sample)
+        if not points:
+            points.append((0, SHOWCASE_IDLE_ZOOM, 0, 0))
+        if points[0][0] != 0:
+            points.insert(0, (0, points[0][1], points[0][2], points[0][3]))
+        if len(points) > ZOOM_MAX_EXPRESSION_POINTS:
+            stride = math.ceil(len(points) / ZOOM_MAX_EXPRESSION_POINTS)
+            points = points[::stride]
+            original_last = (
+                max(0, round(motion[-1].elapsed_seconds * RECORDING_FRAME_RATE)),
+                float(motion[-1].zoom),
+                motion[-1].crop_x,
+                motion[-1].crop_y,
+            )
+            if points[-1] != original_last:
+                # keep the terminal value so the final crop holds to the end;
+                # snap the last kept sample when the budget is already full
+                if len(points) >= ZOOM_MAX_EXPRESSION_POINTS:
+                    points[-1] = original_last
+                else:
+                    points.append(original_last)
+        return points
+
+    def _segment_filter_graph(
+        self,
+        segment: list[tuple[int, float, int, int]],
+        start_frame: int,
+        trim_start: float,
+        trim_end: float,
+    ) -> str:
+        """Build trim + zoompan with chunk-local expressions and linear ramps."""
+        local = [(frame - start_frame, zoom, x, y) for frame, zoom, x, y in segment]
+        zoom_expression = ScreenRecorder._ramp_expression(
+            [(frame, zoom) for frame, zoom, _, _ in local]
+        )
+        x_expression = ScreenRecorder._ramp_expression(
+            [(frame, x) for frame, _, x, _ in local]
+        )
+        y_expression = ScreenRecorder._ramp_expression(
+            [(frame, y) for frame, _, _, y in local]
+        )
+        zoompan = (
+            f"zoompan=z='{zoom_expression}':x='{x_expression}':y='{y_expression}':"
+            f"d=1:s={self.width}x{self.height}:fps={RECORDING_FRAME_RATE}"
+        )
+        return (
+            f"trim=start={trim_start:.6f}:end={trim_end:.6f},"
+            f"setpts=PTS-STARTPTS,{zoompan}"
+        )
+
+    @staticmethod
+    def _ramp_expression(points: list[tuple[int, float]]) -> str:
+        """Piecewise linear expression: if(lt(on,F),v+(dv)*(on-f)/d,next)."""
+        if not points:
+            return "0"
+        segments: list[str] = []
+        for index in range(len(points) - 1):
+            frame, value = points[index]
+            next_frame, next_value = points[index + 1]
+            step = next_frame - frame
+            if step <= 0:
+                continue
+            delta = next_value - value
+            segments.append(
+                f"if(lt(on,{next_frame}),{value:.2f}+({delta:.2f})*(on-{frame})/{step},"
+            )
+        return "".join(segments) + f"{points[-1][1]:.2f}" + ")" * len(segments)
+
+    @staticmethod
+    def _probe_keyframes(raw_path: Path) -> list[float]:
+        """Return absolute keyframe times (seconds) of the raw capture."""
+        try:
+            result = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-skip_frame",
+                    "nokey",
+                    "-show_entries",
+                    "frame=pts_time",
+                    "-of",
+                    "csv=p=0",
+                    str(raw_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=ZOOM_KEYFRAME_PROBE_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return []
+        frames: list[float] = []
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                frames.append(float(line))
+            except ValueError:
+                continue
+        return sorted(frames)
+
+    @staticmethod
+    def _seek_before(
+        keyframe_frames: list[float],
+        start_frame: int,
+        segment_duration: float,
+    ) -> float:
+        """Choose an exact (keyframe-aligned) seek point for a segment start.
+
+        Falls back to the exact start when there is no usable keyframe, so the
+        trim offset never exceeds the segment itself.
+        """
+        start_seconds = start_frame / RECORDING_FRAME_RATE
+        usable = [
+            frame
+            for frame in keyframe_frames
+            if frame <= start_seconds + 1e-9
+            and start_seconds - frame < segment_duration - 1 / RECORDING_FRAME_RATE
+        ]
+        if not usable:
+            return start_seconds
+        return max(usable)
+
     def recovery_info(self) -> dict[str, object]:
         """Return raw recording file status without stopping anything.
 
         Used when a showcase render fails so the agent can recover the raw
-        capture file instead of losing the recording entirely.
+        capture file instead of losing the recording entirely. The
+        downloadPath is served by the control API (operator token) so the
+        raw file can be fetched without docker cp.
         """
         with self._lock:
             if self._raw_path and self._raw_path.exists():
@@ -414,12 +624,14 @@ class ScreenRecorder:
                     "exists": True,
                     "sizeBytes": self._raw_path.stat().st_size,
                     "recordingActive": self._process is not None and self._process.poll() is None,
+                    "downloadPath": f"/api/v1/recordings/{self._raw_path.name}",
                 }
             return {
                 "rawPath": None,
                 "exists": False,
                 "sizeBytes": 0,
                 "recordingActive": False,
+                "downloadPath": None,
             }
 
     def _cleanup_finished(self) -> None:

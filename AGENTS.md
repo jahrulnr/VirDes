@@ -36,12 +36,23 @@ Manual handoff checklist: `docs/TESTING.md`.
 
 ## Operating loop for agents
 
-1. `GET /api/v1/accessibility` or MCP `ui_inspect` for structure.
-2. `runtime_status` MCP tool or `GET /api/v1/health` for lease, uptime, recording, and streaming backend.
-3. Screenshot when canvas / Electron surfaces lack AT-SPI detail.
+1. Start with MCP `desktop_info` (or `runtime_status` + `GET /api/v1/health`) for
+   display size, lease, uptime, recording, and streaming backend.
+2. `ui_inspect` MCP tool (or `GET /api/v1/accessibility`) for structure; fall
+   back to a screenshot when canvas / Electron surfaces lack AT-SPI detail.
+3. Screenshot with MCP `computer action=screenshot`; pass `save_path` (absolute
+   `.png` or bare filename → `/tmp/relay-screenshots/` inside the container) to
+   persist a frame, then fetch it with `docker cp` or the `terminal` tool.
 4. `claim` agent lease, small action batch, observe again.
-5. `heartbeat` every ~8s during long turns; `release` when handing back.
+5. `heartbeat` every ~8s during long turns; `release` when handing back. Use MCP
+   `computer action=wait_for_idle` (default 30s, max 120s) to wait until no
+   agent or human holds the lease (e.g. after triggering another agent's turn).
 6. `GET /api/v1/events` or `/api/v1/events/stream` for handoff and control activity when debugging.
-7. Use MCP `terminal` for bounded tmux shell work; use `record_screen` only after human confirmation.
+7. Use MCP `terminal` for bounded tmux shell work; use `record_screen` only after
+   human confirmation. If `SAVE_RECORDING` returns 503 (zoompan render limits on
+   very long takes), call `record_screen RECOVERY` (or
+   `GET /api/v1/recording/recovery`) for the retained raw `.source.mp4`, fetch it
+   via `GET /api/v1/recordings/<raw name>` with the operator token, and render or
+   trim it manually.
 
 Coordinates are always framebuffer pixels (default 1440×900), not browser scale.

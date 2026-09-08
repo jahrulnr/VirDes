@@ -144,6 +144,10 @@ def json_response(status: int, value: object) -> Response:
 
 
 RECORDING_NAME = re.compile(r"^relay-\d{8}-\d{6}\.mp4$")
+RAW_RECORDING_NAME = re.compile(r"^\.relay-\d{8}-\d{6}\.source\.mp4$")
+SCREENSHOT_DIR = Path(
+    os.environ.get("RELAY_SCREENSHOT_DIR", "/tmp/relay-screenshots")
+)
 
 
 def file_response(path: Path) -> Response:
@@ -215,10 +219,10 @@ class ControlApplication:
         except RecordingConflictError as error:
             self.metrics.inc("relay_control_conflicts_total")
             return self._error(409, "CONTROL_CONFLICT", str(error))
-        except (RecordingError, TerminalError) as error:
-            return self._error(503, "DEPENDENCY_UNAVAILABLE", str(error))
         except TerminalValidationError as error:
             return self._error(422, "VALIDATION_ERROR", str(error))
+        except (RecordingError, TerminalError) as error:
+            return self._error(503, "DEPENDENCY_UNAVAILABLE", str(error))
         except (subprocess.SubprocessError, OSError, json.JSONDecodeError) as error:
             print(f"control-api: dependency failure: {error}", flush=True)
             return self._error(503, "DEPENDENCY_UNAVAILABLE", "desktop dependency failed")
@@ -270,12 +274,21 @@ class ControlApplication:
                 return self._unauthorized()
             return json_response(200, self.recorder.state().as_dict())
 
+        if method == "GET" and path == "/api/v1/recording/recovery":
+            if not self._operator_request(headers):
+                return self._unauthorized()
+            return json_response(200, self.recorder.recovery_info())
+
         if method == "GET" and path.startswith("/api/v1/recordings/") and not path.endswith("/"):
             if not self._operator_request(headers):
                 return self._unauthorized()
             name = path[len("/api/v1/recordings/"):]
-            if not RECORDING_NAME.fullmatch(name):
-                return self._error(422, "VALIDATION_ERROR", "recording name must match relay-YYYYMMDD-HHMMSS.mp4")
+            if not (RECORDING_NAME.fullmatch(name) or RAW_RECORDING_NAME.fullmatch(name)):
+                return self._error(
+                    422,
+                    "VALIDATION_ERROR",
+                    "recording name must match relay-YYYYMMDD-HHMMSS.mp4 or .relay-YYYYMMDD-HHMMSS.source.mp4",
+                )
             directory = Path(getattr(self.recorder, "output_dir", None) or self.recorder.OUTPUT_DIR)
             target = (directory / name).resolve()
             if target.parent != directory.resolve() or not target.is_file():
@@ -395,11 +408,35 @@ class ControlApplication:
         target = body.get("path")
         if not isinstance(target, str) or not target:
             raise ValidationError("path is required and must be a string")
-        path = Path(target)
-        if not path.is_absolute():
-            raise ValidationError("path must be an absolute file path")
-        if path.suffix.lower() != ".png":
+        name = Path(target)
+        if name.suffix.lower() != ".png":
             raise ValidationError("path must end with .png")
+        if name.is_absolute():
+            resolved = name.resolve()
+            recording_root = getattr(self.recorder, "output_dir", None)
+            if recording_root is None:
+                recording_root = getattr(
+                    self.recorder, "OUTPUT_DIR", "/home/desktop/Downloads/recordings"
+                )
+            allowed_roots = [
+                SCREENSHOT_DIR.resolve(),
+                Path("/home/desktop").resolve(),
+                Path("/tmp").resolve(),
+                Path("/var/lib/relay").resolve(),
+                Path(str(recording_root)).resolve(),
+            ]
+            if not any(resolved.is_relative_to(root) for root in allowed_roots):
+                raise ValidationError(
+                    "path must live under the relay screenshots, downloads, "
+                    "/tmp, /home/desktop, or /var/lib/relay directories"
+                )
+            path = resolved
+        else:
+            if ".." in name.parts:
+                raise ValidationError("path must not contain '..'")
+            path = (SCREENSHOT_DIR / name).resolve()
+            if path.parent != SCREENSHOT_DIR.resolve():
+                raise ValidationError("path must not escape the screenshots directory")
         data = self.screenshotter.capture()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -410,6 +447,7 @@ class ControlApplication:
                 "path": str(path),
                 "sizeBytes": len(data),
                 "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "location": "container",
             },
         )
 

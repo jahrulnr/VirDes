@@ -47,6 +47,14 @@ before every remaining action. The interrupted agent request also returns 409.
 ## Observe
 
 - `GET /api/v1/screenshot` — bearer token; returns `image/png`, 1440x900.
+- `POST /api/v1/screenshot/save` — bearer token or human capability; body
+  `{"path":"/tmp/shot.png"}` (absolute) or `{"path":"step.png"}` (bare
+  filename, written under `/tmp/relay-screenshots/`). Absolute paths must end
+  in `.png` and stay under the relay screenshots dir, the recordings dir,
+  `/tmp`, `/home/desktop`, or `/var/lib/relay`. Captures a fresh frame and
+  returns `{path, sizeBytes, timestamp, location:"container"}` — the file
+  lives inside the desktop container, so host agents fetch it with `docker cp`
+  or the terminal tool.
 - `GET /api/v1/cursor` — bearer token; returns the real X pointer as
   `{"x":450,"y":260}`.
 - `GET /api/v1/accessibility` — bearer token; returns a bounded AT-SPI tree with
@@ -143,10 +151,14 @@ records the automatic camera timeline. On save, FFmpeg samples the same 240 ms
 ease-out on real 30 fps presentation timestamps, applies the activity-driven zoom and
 pointer-following crop, and produces the public MP4 under
 `/home/desktop/Downloads/recordings/` (created by the container entrypoint with
-group-writable permissions for the control API). Saved files are capped at
-512 MiB. Rendering has a duration-proportional timeout, and dimensions that
-cannot be encoded as `yuv420p` fail before capture begins. A render failure never
-publishes the raw framebuffer capture as the final showcase video.
+group-writable permissions for the control API). The camera timeline is
+decimated and rendered in bounded segments, so multi-minute recordings with
+heavy pointer activity stay within FFmpeg's zoompan expression limits and save
+successfully. Saved files are capped at 512 MiB. Rendering has a
+duration-proportional timeout, and dimensions that cannot be encoded as
+`yuv420p` fail before capture begins. A render failure never publishes the raw
+framebuffer capture as the final showcase video; the raw file is retained and
+reported by the recovery endpoints below.
 
 - `GET /api/v1/recording` — bearer token; returns `{active, startedAtMs?, outputPath?}`.
 - `POST /api/v1/recording/start` — bearer token or human capability; starts capture.
@@ -154,9 +166,15 @@ publishes the raw framebuffer capture as the final showcase video.
   returns `{status:"saved", path, sizeBytes, durationMs}`.
 - `POST /api/v1/recording/discard` — bearer token or human capability; stops without
   saving and returns `{status:"discarded"}`.
+- `GET /api/v1/recording/recovery` — operator token or human capability; reports raw
+  capture status without disturbing anything: `{rawPath, exists, sizeBytes,
+  recordingActive, downloadPath}`. Use it after a `SAVE_RECORDING` 503 to find the
+  retained `.relay-…source.mp4`. The same info is available as
+  `POST /api/v1/recording/recovery` (body `{}`) for MCP clients.
 - `GET /api/v1/recordings/{name}` — bearer token or human capability; streams one
-  saved MP4. `name` must match `relay-YYYYMMDD-HHMMSS.mp4`; anything else returns
-  422 and a missing file returns 404. The response is `video/mp4` with
+  saved MP4 or raw source capture. `name` must match
+  `relay-YYYYMMDD-HHMMSS.mp4` or `.relay-YYYYMMDD-HHMMSS.source.mp4`; anything else
+  returns 422 and a missing file returns 404. The response is `video/mp4` with
   `Content-Disposition: attachment`.
 
 Only one recording may be active at a time. Conflicts return 409.
@@ -183,10 +201,21 @@ credential. The server exposes:
 - `computer` with actions `screenshot`, `mouse_move`, `left_click`,
   `right_click`, `middle_click`, `double_click`, `triple_click`,
   `left_click_drag`, `left_mouse_down`, `left_mouse_up`, `cursor_position`,
-  `type`, `key`, `hold_key`, `scroll`, `wait`, and `release_control`;
+  `type`, `key`, `hold_key`, `scroll`, `wait`, `wait_for_idle`, and
+  `release_control`. The `screenshot` action accepts an optional `save_path`
+  (absolute `.png` path or bare filename). Bare filenames are written under
+  `/tmp/relay-screenshots/` inside the container; absolute paths must stay under
+  the relay screenshots dir, the recordings dir, `/tmp`, `/home/desktop`, or
+  `/var/lib/relay`. The response text then includes the saved path and
+  timestamp. `wait_for_idle` polls the control lease until no agent or human
+  holds it (default 30 s, max 120 s; pass it as `duration`);
+- `desktop_info` — one-call snapshot combining runtime status, recording state,
+  showcase camera, and cursor position; recommended as the first call;
 - `ui_inspect`, returning the bounded AT-SPI JSON snapshot;
-- `record_screen` with modes `START_RECORDING`, `SAVE_RECORDING`, and
-  `DISCARD_RECORDING`;
+- `record_screen` with modes `START_RECORDING`, `SAVE_RECORDING`,
+  `DISCARD_RECORDING`, and `RECOVERY`. `RECOVERY` reports the retained raw
+  capture (`rawPath`, `sizeBytes`, `recordingActive`, `downloadPath`) after a
+  failed render without disturbing anything;
 - `terminal` with actions `list`, `create`, `capture`, `send`, and `destroy`.
 
 ### Playwright browser automation
@@ -218,9 +247,11 @@ characters; the container refuses to start the external listener otherwise. The
 internal loopback listener stays token-free so the pinned Coddy configuration
 keeps working unchanged.
 
-Recorded MP4s are not returned through MCP; external agents download them from
+Recorded MP4s are not returned through MCP; external agents download rendered
+MP4s or retained raw `.source.mp4` captures from
 `GET /api/v1/recordings/{name}` on the shared origin using the operator token
-(`CONTROL_TOKEN`) after `record_screen` reports the saved path.
+(`CONTROL_TOKEN`) after `record_screen` reports the saved path or `RECOVERY`
+reports a `downloadPath`.
 
 Example client config for an external agent:
 

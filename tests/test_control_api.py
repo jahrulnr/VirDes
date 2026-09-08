@@ -6,6 +6,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 from desktop.control.api import ControlApplication, ControlHTTPServer
 from desktop.control.domain import ControlLease
@@ -90,6 +91,20 @@ class FakeRecorder:
     def track_camera(self, state):
         if self.active:
             self.camera_states.append(state)
+
+    def recovery_info(self) -> dict[str, object]:
+        active = self.active
+        return {
+            "rawPath": "/home/desktop/Downloads/recordings/.relay-20260908-123456.source.mp4"
+            if active
+            else None,
+            "exists": active,
+            "sizeBytes": 0,
+            "recordingActive": active,
+            "downloadPath": "/api/v1/recordings/.relay-20260908-123456.source.mp4"
+            if active
+            else None,
+        }
 
 
 class FakeDownloadRecorder(FakeRecorder):
@@ -246,6 +261,16 @@ class ControlAPITests(unittest.TestCase):
         )
         self.assertEqual(created, 201)
         self.assertEqual(body["name"], "agent-shell")
+
+    def test_terminal_validation_errors_are_422_not_503(self):
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/terminals",
+            {"name": "bad name!", "cwd": "/home/desktop"},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 422)
+        self.assertEqual(body["error"]["code"], "VALIDATION_ERROR")
 
     def test_events_stream_returns_server_sent_events(self):
         self.server.application.events.emit("test.stream", "Stream check", {"ok": True})
@@ -438,6 +463,8 @@ class RecordingDownloadTests(unittest.TestCase):
         cls.recordings = Path(cls.directory.name)
         cls.media = cls.recordings / "relay-20260829-074638.mp4"
         cls.media.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+        cls.raw_media = cls.recordings / ".relay-20260829-074638.source.mp4"
+        cls.raw_media.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x01" * 64)
         cls.lease = ControlLease()
         app = ControlApplication(
             token="test-operator-token",
@@ -536,6 +563,245 @@ class RecordingDownloadTests(unittest.TestCase):
         )
         self.assertEqual(status, 404)
         self.assertEqual(body["error"]["code"], "NOT_FOUND")
+
+    def test_download_serves_raw_source_capture(self):
+        request = urllib.request.Request(
+            self.base + "/api/v1/recordings/.relay-20260829-074638.source.mp4",
+            headers={"Authorization": "Bearer test-operator-token"},
+        )
+        with urllib.request.urlopen(request) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers["Content-Type"], "video/mp4")
+            self.assertEqual(
+                response.headers["Content-Disposition"],
+                'attachment; filename=".relay-20260829-074638.source.mp4"',
+            )
+            body = response.read()
+        self.assertEqual(body, self.raw_media.read_bytes())
+
+    def test_download_rejects_invalid_raw_names(self):
+        for bad in (
+            ".relay-test.source.mp4",
+            ".relay-20260829-074638.mp4",
+            ".relay-20260829-074638.source",
+            "relay-20260829-074638.source.mp4",
+            "..relay-20260829-074638.source.mp4",
+        ):
+            status, _, body = self.request(
+                "GET", f"/api/v1/recordings/{bad}", token="test-operator-token"
+            )
+            self.assertEqual(status, 422, msg=bad)
+            self.assertEqual(body["error"]["code"], "VALIDATION_ERROR")
+
+
+class ScreenshotSaveTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.screenshots = Path(cls.directory.name)
+        cls.lease = ControlLease()
+        app = ControlApplication(
+            token="test-operator-token",
+            human_token="test-human-control-token",
+            lease=cls.lease,
+            input_controller=FakeInput(),
+            broker=FakeBroker(),
+            screenshotter=FakeScreenshot(),
+            accessibility=FakeAccessibility(),
+            cursor=FakeCursor(),
+            width=1440,
+            height=900,
+            recorder=FakeDownloadRecorder(cls.screenshots),
+            terminals=FakeTerminals(),
+        )
+        cls.server = ControlHTTPServer(("127.0.0.1", 0), app)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.directory.cleanup()
+
+    def request(self, method, path, body=None, *, token=None, human=False):
+        data = json.dumps(body).encode() if body is not None else None
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if human:
+            headers["X-Human-Control-Token"] = "test-human-control-token"
+        request = urllib.request.Request(
+            self.base + path, data=data, headers=headers, method=method
+        )
+        try:
+            response = urllib.request.urlopen(request)
+            payload = response.read()
+            return response.status, response.headers, json.loads(payload) if payload else None
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers, json.loads(error.read())
+
+    def test_screenshot_save_writes_absolute_png_inside_allowed_root(self):
+        target = self.screenshots / "snapshot.png"
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/screenshot/save",
+            {"path": str(target)},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["path"], str(target))
+        self.assertEqual(body["location"], "container")
+        self.assertEqual(body["sizeBytes"], len(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(target.read_bytes(), b"\x89PNG\r\n\x1a\n")
+
+    def test_screenshot_save_accepts_bare_filename_into_screenshots_dir(self):
+        with patch("desktop.control.api.SCREENSHOT_DIR", self.screenshots):
+            status, _, body = self.request(
+                "POST",
+                "/api/v1/screenshot/save",
+                {"path": "step-1.png"},
+                token="test-operator-token",
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["path"], str(self.screenshots / "step-1.png"))
+        self.assertTrue((self.screenshots / "step-1.png").exists())
+
+    def test_screenshot_save_rejects_invalid_paths(self):
+        with patch("desktop.control.api.SCREENSHOT_DIR", self.screenshots):
+            for bad, reason in (
+                (123, "non-string"),
+                ("snapshot.jpg", "wrong suffix"),
+                ("", "empty"),
+                ("../escape.png", "relative traversal"),
+                ("/etc/relay-escape.png", "outside allowed roots"),
+            ):
+                status, _, body = self.request(
+                    "POST",
+                    "/api/v1/screenshot/save",
+                    {"path": bad},
+                    token="test-operator-token",
+                )
+                self.assertEqual(status, 422, msg=reason)
+                self.assertEqual(body["error"]["code"], "VALIDATION_ERROR")
+
+    def test_screenshot_save_requires_authentication(self):
+        status, _, body = self.request(
+            "POST", "/api/v1/screenshot/save", {"path": "/tmp/x.png"}
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(body["error"]["code"], "UNAUTHORIZED")
+
+
+class RecoveryEndpointTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.lease = ControlLease()
+        cls.recorder = FakeRecorder()
+        app = ControlApplication(
+            token="test-operator-token",
+            human_token="test-human-control-token",
+            lease=cls.lease,
+            input_controller=FakeInput(),
+            broker=FakeBroker(),
+            screenshotter=FakeScreenshot(),
+            accessibility=FakeAccessibility(),
+            cursor=FakeCursor(),
+            width=1440,
+            height=900,
+            recorder=cls.recorder,
+            terminals=FakeTerminals(),
+        )
+        cls.server = ControlHTTPServer(("127.0.0.1", 0), app)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def request(self, method, path, body=None, *, token=None, human=False):
+        data = json.dumps(body).encode() if body is not None else None
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if human:
+            headers["X-Human-Control-Token"] = "test-human-control-token"
+        request = urllib.request.Request(
+            self.base + path, data=data, headers=headers, method=method
+        )
+        try:
+            response = urllib.request.urlopen(request)
+            payload = response.read()
+            return response.status, response.headers, json.loads(payload) if payload else None
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers, json.loads(error.read())
+
+    def test_recovery_reports_raw_state_and_download_path(self):
+        self.recorder.active = False
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/recording/recovery",
+            {},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(body["exists"])
+        self.assertIsNone(body["rawPath"])
+        self.assertIsNone(body["downloadPath"])
+
+        self.recorder.active = True
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/recording/recovery",
+            {},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(body["exists"])
+        self.assertTrue(body["recordingActive"])
+        self.assertEqual(
+            body["downloadPath"],
+            "/api/v1/recordings/.relay-20260908-123456.source.mp4",
+        )
+
+    def test_recovery_does_not_disturb_an_active_recording(self):
+        self.recorder.active = True
+        status, _, _ = self.request(
+            "POST",
+            "/api/v1/recording/recovery",
+            {},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(self.recorder.active)
+
+    def test_recovery_requires_authentication(self):
+        status, _, body = self.request("POST", "/api/v1/recording/recovery", {})
+        self.assertEqual(status, 401)
+        self.assertEqual(body["error"]["code"], "UNAUTHORIZED")
+
+    def test_recovery_is_also_available_as_get(self):
+        self.recorder.active = False
+        status, _, body = self.request(
+            "GET", "/api/v1/recording/recovery", token="test-operator-token"
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(body["exists"])
+
+        status, _, body = self.request(
+            "GET", "/api/v1/recording/recovery", human=True
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(body["exists"])
+
+    def test_recovery_get_requires_authentication(self):
+        status, _, body = self.request("GET", "/api/v1/recording/recovery")
+        self.assertEqual(status, 401)
+        self.assertEqual(body["error"]["code"], "UNAUTHORIZED")
 
 
 if __name__ == "__main__":

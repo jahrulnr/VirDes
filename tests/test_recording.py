@@ -1,3 +1,5 @@
+import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -5,6 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from desktop.control.recording import (
+    ZOOM_MAX_EXPRESSION_POINTS,
     CameraKeyframe,
     RecordingConflictError,
     RecordingError,
@@ -151,11 +154,10 @@ class ScreenRecorderTests(unittest.TestCase):
         recorder = ScreenRecorder(width=800, height=600)
         recorder.output_dir = self.output_dir
         process = self.recording_process()
-        captured = {}
+        commands = []
 
         def render(command, **kwargs):
-            captured["command"] = command
-            captured["timeout"] = kwargs["timeout"]
+            commands.append(command)
             Path(command[-1]).write_bytes(b"rendered-showcase" * 16)
             return subprocess.CompletedProcess(command, 0)
 
@@ -185,13 +187,16 @@ class ScreenRecorderTests(unittest.TestCase):
         self.assertEqual(result["path"], state.outputPath)
         self.assertFalse(raw_path.exists())
         self.assertTrue(Path(state.outputPath).exists())
-        filter_graph = captured["command"][captured["command"].index("-vf") + 1]
+        render_commands = [command for command in commands if "-vf" in command]
+        self.assertEqual(len(render_commands), 1)
+        filter_graph = render_commands[0][render_commands[0].index("-vf") + 1]
         self.assertIn("zoompan=", filter_graph)
         self.assertIn("s=800x600", filter_graph)
         self.assertIn("fps=30", filter_graph)
+        self.assertIn("trim=start=0.000000", filter_graph)
         self.assertNotIn("sendcmd", filter_graph)
         self.assertNotIn("crop@relay_camera", filter_graph)
-        self.assertEqual(captured["timeout"], 900)
+        self.assertEqual(commands[-1][commands[-1].index("-f") + 1], "concat")
 
     def test_render_failure_keeps_raw_source_but_does_not_publish_it(self):
         recorder = ScreenRecorder(width=800, height=600)
@@ -265,6 +270,271 @@ class ScreenRecorderTests(unittest.TestCase):
                 recorder.stop(save=True)
 
         popen.assert_not_called()
+
+    def test_long_recording_render_keeps_expression_within_evaluator_budget(self):
+        """A multi-minute, pointer-heavy take must render in one bounded pass."""
+        recorder = ScreenRecorder(width=800, height=600)
+        recorder.output_dir = self.output_dir
+        keyframes = [
+            CameraKeyframe(index * 2.0, 60 + (index % 5) * 60, 40 + (index % 3) * 40)
+            for index in range(120)
+        ]
+        raw_path = self.output_dir / ".relay-long.source.mp4"
+        output_path = self.output_dir / "relay-long.mp4"
+        raw_path.write_bytes(b"raw-capture" * 16)
+
+        commands = []
+
+        def fake_run(command, **kwargs):
+            commands.append(command)
+            if command[0] == "ffprobe":
+                return subprocess.CompletedProcess(command, 0, stdout="0.000000\n8.333333\n")
+            Path(command[-1]).write_bytes(b"rendered" * 16)
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch("desktop.control.recording.subprocess.run", side_effect=fake_run):
+            recorder._render_showcase(
+                raw_path,
+                output_path,
+                keyframes,
+                duration_seconds=240.0,
+            )
+
+        render_commands = [
+            command
+            for command in commands
+            if command[0] == "ffmpeg" and "-vf" in command
+        ]
+        self.assertTrue(output_path.exists())
+        for command in render_commands:
+            filter_graph = command[command.index("-vf") + 1]
+            self.assertIn("zoompan=", filter_graph)
+            self.assertIn("trim=start=0.000000", filter_graph)
+            zoom_expression = re.search(r"z='([^']*)'", filter_graph)
+            self.assertIsNotNone(zoom_expression)
+            self.assertLessEqual(
+                zoom_expression.group(1).count("if(lt(on,"),
+                ZOOM_MAX_EXPRESSION_POINTS,
+            )
+        self.assertTrue(
+            any(
+                "-f" in command and "concat" in command
+                for command in commands
+                if command[0] == "ffmpeg"
+            )
+        )
+        self.assertTrue(
+            all(
+                not path.exists()
+                for path in self.output_dir.glob(".relay-long.chunk*.mp4")
+            )
+        )
+        self.assertFalse((self.output_dir / ".relay-long.chunks.txt").exists())
+
+    def test_render_splits_into_segments_when_budget_is_lowered(self):
+        recorder = ScreenRecorder(width=800, height=600)
+        recorder.output_dir = self.output_dir
+        raw_path = self.output_dir / ".relay-seg.source.mp4"
+        output_path = self.output_dir / "relay-seg.mp4"
+        raw_path.write_bytes(b"raw-capture" * 16)
+
+        # Simulate a timeline that still exceeds the budget after decimation
+        # (defensive path): the renderer must split into bounded segments.
+        oversized = [
+            (index * 240, 2.0, 60 + (index % 5) * 60, 40 + (index % 3) * 40)
+            for index in range(13)
+        ]
+        commands = []
+
+        def fake_run(command, **kwargs):
+            commands.append(command)
+            if command[0] == "ffprobe":
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout="0.000000\n8.333333\n16.666667\n24.000000\n32.000000\n40.000000\n",
+                )
+            Path(command[-1]).write_bytes(b"rendered" * 16)
+            return subprocess.CompletedProcess(command, 0)
+
+        with (
+            patch(
+                "desktop.control.recording.ScreenRecorder._timeline_points",
+                return_value=oversized,
+            ),
+            patch("desktop.control.recording.ZOOM_MAX_EXPRESSION_POINTS", 4),
+            patch("desktop.control.recording.subprocess.run", side_effect=fake_run),
+        ):
+            recorder._render_showcase(
+                raw_path,
+                output_path,
+                [CameraKeyframe(0.0, 60, 40)],
+                duration_seconds=100.0,
+            )
+
+        chunk_commands = [
+            command
+            for command in commands
+            if command[0] == "ffmpeg"
+            and "-vf" in command
+            and "zoompan=" in command[command.index("-vf") + 1]
+        ]
+        self.assertGreaterEqual(len(chunk_commands), 2)
+        chunk_seeks = []
+        for command in chunk_commands:
+            filter_graph = command[command.index("-vf") + 1]
+            zoom_expression = re.search(r"z='([^']*)'", filter_graph)
+            self.assertIsNotNone(zoom_expression)
+            self.assertLessEqual(
+                zoom_expression.group(1).count("if(lt(on,"),
+                4,
+            )
+            chunk_seeks.append(float(command[command.index("-ss") + 1]))
+        self.assertGreater(max(chunk_seeks), 0.0)
+        self.assertTrue(output_path.exists())
+
+    def test_render_failure_cleans_partial_segments_and_keeps_raw(self):
+        recorder = ScreenRecorder(width=800, height=600)
+        recorder.output_dir = self.output_dir
+        keyframes = [CameraKeyframe(0.0, 80, 60), CameraKeyframe(1.0, 140, 90)]
+        raw_path = self.output_dir / ".relay-fail.source.mp4"
+        output_path = self.output_dir / "relay-fail.mp4"
+        raw_path.write_bytes(b"raw-capture" * 16)
+
+        def failing_run(command, **kwargs):
+            if command[0] == "ffprobe":
+                return subprocess.CompletedProcess(command, 0, stdout="")
+            raise subprocess.CalledProcessError(1, command)
+
+        with (
+            patch("desktop.control.recording.subprocess.run", side_effect=failing_run),
+            self.assertRaisesRegex(
+                RecordingError, "raw capture retained for recovery"
+            ),
+        ):
+            recorder._render_showcase(
+                raw_path,
+                output_path,
+                keyframes,
+                duration_seconds=2.0,
+            )
+
+        self.assertTrue(raw_path.exists())
+        self.assertFalse(output_path.exists())
+        self.assertEqual(list(self.output_dir.glob(".relay-fail.chunk*.mp4")), [])
+        self.assertFalse((self.output_dir / ".relay-fail.chunks.txt").exists())
+
+    def test_timeline_points_always_starts_at_frame_zero_and_stays_in_budget(self):
+        recorder = ScreenRecorder(width=800, height=600)
+        keyframes = [
+            CameraKeyframe(index * 0.1, 60 + (index % 7) * 40, 40 + (index % 5) * 30)
+            for index in range(500)
+        ]
+        motion = smooth_camera_keyframes(keyframes, duration_seconds=50.0)
+        points = recorder._timeline_points(motion, 50.0)
+        self.assertGreater(len(motion), 1000)
+        self.assertLessEqual(len(points), ZOOM_MAX_EXPRESSION_POINTS)
+        self.assertEqual(points[0][0], 0)
+        frames, zooms, xs, ys = zip(*points)
+        self.assertTrue(all(b >= a for a, b in zip(frames, frames[1:])))
+
+    def test_recovery_info_reports_raw_path_and_download_path(self):
+        recorder = ScreenRecorder(width=800, height=600)
+        recorder.output_dir = self.output_dir
+        raw_path = self.output_dir / ".relay-20260908-123456.source.mp4"
+        raw_path.write_bytes(b"raw-capture" * 16)
+        recorder._raw_path = raw_path
+        recorder._process = MagicMock()
+        recorder._process.poll.return_value = None
+
+        info = recorder.recovery_info()
+        self.assertTrue(info["exists"])
+        self.assertTrue(info["recordingActive"])
+        self.assertEqual(info["rawPath"], str(raw_path))
+        self.assertEqual(
+            info["downloadPath"],
+            "/api/v1/recordings/.relay-20260908-123456.source.mp4",
+        )
+
+        recorder._process.poll.return_value = 0
+        self.assertFalse(recorder.recovery_info()["recordingActive"])
+        raw_path.unlink()
+        empty = recorder.recovery_info()
+        self.assertFalse(empty["exists"])
+        self.assertIsNone(empty["downloadPath"])
+
+
+@unittest.skipUnless(
+    os.environ.get("RELAY_RUN_FFMPEG_TESTS") == "1",
+    "set RELAY_RUN_FFMPEG_TESTS=1 to run real ffmpeg integration tests",
+)
+class RealFfmpegRenderTests(unittest.TestCase):
+    """End-to-end render regression against the real FFmpeg evaluator.
+
+    Reproduces the historical 503: a >3 minute raw capture with heavy
+    pointer activity used to overflow the zoompan expression parser.
+    """
+
+    def test_long_pointer_heavy_take_renders_with_real_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            raw_path = directory / ".relay-long.source.mp4"
+            output_path = directory / "relay-long.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=640x360:rate=30:duration=150",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(raw_path),
+                ],
+                check=True,
+                timeout=300,
+            )
+            keyframes = [
+                CameraKeyframe(index * 2.5, 60 + (index % 6) * 80, 40 + (index % 4) * 60)
+                for index in range(60)
+            ]
+            recorder = ScreenRecorder(width=640, height=360)
+            recorder.output_dir = directory
+            recorder._render_showcase(
+                raw_path,
+                output_path,
+                keyframes,
+                duration_seconds=150.0,
+            )
+
+            self.assertTrue(output_path.exists())
+            probe = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "csv=p=0",
+                    str(output_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=120,
+            )
+            duration = float(probe.stdout.strip())
+            self.assertGreaterEqual(duration, 149.0)
+            self.assertLessEqual(duration, 151.0)
 
 
 if __name__ == "__main__":
