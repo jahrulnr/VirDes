@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -29,12 +30,14 @@ type Relay interface {
 	Apply(context.Context, string, []relay.Action) error
 	Heartbeat(context.Context, string) error
 	Screenshot(context.Context) ([]byte, error)
+	SaveScreenshot(context.Context, string) ([]byte, error)
 	Accessibility(context.Context) ([]byte, error)
 	Cursor(context.Context) (relay.CursorPosition, error)
 	Release(context.Context, string) error
 	ControlState(context.Context) ([]byte, error)
 	StartRecording(context.Context) ([]byte, error)
 	StopRecording(context.Context, bool) ([]byte, error)
+	RecordingRecovery(context.Context) ([]byte, error)
 	ListTerminals(context.Context) ([]byte, error)
 	CreateTerminal(context.Context, string, string) ([]byte, error)
 	TerminalCapture(context.Context, string) ([]byte, error)
@@ -43,7 +46,7 @@ type Relay interface {
 }
 
 type RecordInput struct {
-	Mode string `json:"mode" jsonschema:"required,START_RECORDING, SAVE_RECORDING, or DISCARD_RECORDING"`
+	Mode string `json:"mode" jsonschema:"required,START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, or RECOVERY"`
 }
 
 type TerminalInput struct {
@@ -63,6 +66,7 @@ type Input struct {
 	Duration        float64 `json:"duration,omitempty" jsonschema:"duration in seconds, maximum 10"`
 	ScrollDirection string  `json:"scroll_direction,omitempty" jsonschema:"up, down, left, or right"`
 	ScrollAmount    int     `json:"scroll_amount,omitempty" jsonschema:"scroll detents from 1 to 10"`
+	SavePath        string  `json:"save_path,omitempty" jsonschema:"optional,absolute file path to save screenshot to disk; when set, screenshot is saved and path is returned"`
 }
 
 type Result struct {
@@ -84,7 +88,17 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 	switch input.Action {
 	case "screenshot":
 		png, err := s.relay.Screenshot(ctx)
-		return Result{Text: "Current desktop screenshot.", PNG: png, MIMEType: "image/png"}, err
+		if err != nil {
+			return Result{}, err
+		}
+		if input.SavePath != "" {
+			data, saveErr := s.relay.SaveScreenshot(ctx, input.SavePath)
+			if saveErr != nil {
+				return Result{Text: "Current desktop screenshot.", PNG: png, MIMEType: "image/png"}, saveErr
+			}
+			return Result{Text: "Screenshot saved to " + input.SavePath + ". " + string(data), PNG: png, MIMEType: "image/png"}, nil
+		}
+		return Result{Text: "Current desktop screenshot.", PNG: png, MIMEType: "image/png"}, nil
 	case "cursor_position":
 		position, err := s.relay.Cursor(ctx)
 		if err != nil {
@@ -178,6 +192,8 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 			return Result{}, err
 		}
 		return Result{Text: fmt.Sprintf("Waited %.3f seconds.", input.Duration)}, nil
+	case "wait_for_idle":
+		return s.waitForIdle(ctx, input.Duration)
 	case "release_control":
 		if err := s.relay.Release(ctx, s.agentID); err != nil {
 			return Result{}, err
@@ -210,6 +226,32 @@ func (s *Service) RuntimeStatus(ctx context.Context) (json.RawMessage, error) {
 	return data, nil
 }
 
+func (s *Service) DesktopInfo(ctx context.Context) (json.RawMessage, error) {
+	state, err := s.relay.ControlState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var document map[string]any
+	if err := json.Unmarshal(state, &document); err != nil {
+		return nil, fmt.Errorf("desktop returned invalid runtime JSON")
+	}
+	cursor, err := s.relay.Cursor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	document["cursor"] = map[string]any{
+		"x":      cursor.X,
+		"y":      cursor.Y,
+		"screen": cursor.Screen,
+		"window": cursor.Window,
+	}
+	combined, err := json.Marshal(document)
+	if err != nil {
+		return nil, fmt.Errorf("encode desktop info: %w", err)
+	}
+	return combined, nil
+}
+
 func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, error) {
 	switch input.Mode {
 	case "START_RECORDING":
@@ -230,8 +272,14 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 			return Result{}, err
 		}
 		return Result{Text: "Screen recording discarded. " + string(data)}, nil
+	case "RECOVERY":
+		data, err := s.relay.RecordingRecovery(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Text: "Recording recovery info. " + string(data)}, nil
 	default:
-		return Result{}, fmt.Errorf("mode must be START_RECORDING, SAVE_RECORDING, or DISCARD_RECORDING")
+		return Result{}, fmt.Errorf("mode must be START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, or RECOVERY")
 	}
 }
 
@@ -332,6 +380,56 @@ func (s *Service) scroll(ctx context.Context, input Input) (Result, error) {
 		return Result{Text: fmt.Sprintf("Scrolled %s by %d at (%d, %d).", input.ScrollDirection, input.ScrollAmount, target[0], target[1])}, nil
 	}
 	return Result{Text: fmt.Sprintf("Scrolled %s by %d at the current pointer.", input.ScrollDirection, input.ScrollAmount)}, nil
+}
+
+const (
+	idlePollInterval = 1 * time.Second
+	idleDefaultWait  = 30 * time.Second
+	idleMaxWait      = 120 * time.Second
+)
+
+func (s *Service) waitForIdle(ctx context.Context, durationSeconds float64) (Result, error) {
+	timeout := idleDefaultWait
+	if durationSeconds > 0 {
+		timeout = time.Duration(math.Round(durationSeconds * float64(time.Second)))
+		if timeout > idleMaxWait {
+			timeout = idleMaxWait
+		}
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		data, err := s.relay.ControlState(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		owner, ownerErr := controlOwner(data)
+		if ownerErr != nil {
+			return Result{}, ownerErr
+		}
+		if owner == "none" {
+			return Result{Text: "Desktop is idle; no agent or human holds the control lease."}, nil
+		}
+		if time.Now().After(deadline) {
+			return Result{Text: fmt.Sprintf("Timed out after %.1f seconds; control owner is %q.", timeout.Seconds(), owner)}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		case <-time.After(idlePollInterval):
+		}
+	}
+}
+
+func controlOwner(data []byte) (string, error) {
+	var document struct {
+		Control struct {
+			Owner string `json:"owner"`
+		} `json:"control"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		return "", fmt.Errorf("parse control state: %w", err)
+	}
+	return document.Control.Owner, nil
 }
 
 func (s *Service) moveToOptional(ctx context.Context, value []int, name string) ([]relay.Action, *[2]int, error) {

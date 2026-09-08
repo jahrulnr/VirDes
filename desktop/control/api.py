@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -331,6 +332,14 @@ class ControlApplication:
             self.metrics.inc("relay_recording_actions_total")
             self._emit("recording.discarded", "Screen recording discarded", result)
             return json_response(200, result)
+        if path == "/api/v1/recording/recovery":
+            if not self._operator_request(headers):
+                return self._unauthorized()
+            return json_response(200, self.recorder.recovery_info())
+        if path == "/api/v1/screenshot/save":
+            if not self._operator_request(headers):
+                return self._unauthorized()
+            return self._save_screenshot(body)
 
         if not self._authorized(headers):
             return self._unauthorized()
@@ -381,6 +390,28 @@ class ControlApplication:
             )
             return json_response(200, result)
         return self._error(404, "NOT_FOUND", "route not found")
+
+    def _save_screenshot(self, body: dict[object, object]) -> Response:
+        target = body.get("path")
+        if not isinstance(target, str) or not target:
+            raise ValidationError("path is required and must be a string")
+        path = Path(target)
+        if not path.is_absolute():
+            raise ValidationError("path must be an absolute file path")
+        if path.suffix.lower() != ".png":
+            raise ValidationError("path must end with .png")
+        data = self.screenshotter.capture()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        self.metrics.inc("relay_screenshot_saves_total")
+        return json_response(
+            200,
+            {
+                "path": str(path),
+                "sizeBytes": len(data),
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            },
+        )
 
     def _showcase_pointer_activity(self, x: int | None, y: int | None) -> None:
         if x is None or y is None:

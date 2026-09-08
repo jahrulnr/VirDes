@@ -401,6 +401,27 @@ class ScreenRecorder:
             )
         rendering_path.replace(output_path)
 
+    def recovery_info(self) -> dict[str, object]:
+        """Return raw recording file status without stopping anything.
+
+        Used when a showcase render fails so the agent can recover the raw
+        capture file instead of losing the recording entirely.
+        """
+        with self._lock:
+            if self._raw_path and self._raw_path.exists():
+                return {
+                    "rawPath": str(self._raw_path),
+                    "exists": True,
+                    "sizeBytes": self._raw_path.stat().st_size,
+                    "recordingActive": self._process is not None and self._process.poll() is None,
+                }
+            return {
+                "rawPath": None,
+                "exists": False,
+                "sizeBytes": 0,
+                "recordingActive": False,
+            }
+
     def _cleanup_finished(self) -> None:
         if self._process is not None and self._process.poll() is not None:
             self._process = None

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -17,6 +18,9 @@ func (fakeBackend) Apply(context.Context, string, []relay.Action) error { return
 func (fakeBackend) Heartbeat(context.Context, string) error             { return nil }
 func (fakeBackend) Screenshot(context.Context) ([]byte, error) {
 	return []byte("\x89PNG\r\n\x1a\nimage"), nil
+}
+func (fakeBackend) SaveScreenshot(_ context.Context, path string) ([]byte, error) {
+	return []byte(`{"path":"` + path + `","sizeBytes":42}`), nil
 }
 func (fakeBackend) Accessibility(context.Context) ([]byte, error) {
 	return []byte(`{"role":"desktop frame","children":[]}`), nil
@@ -33,6 +37,9 @@ func (fakeBackend) StartRecording(context.Context) ([]byte, error) {
 }
 func (fakeBackend) StopRecording(context.Context, bool) ([]byte, error) {
 	return []byte(`{"status":"saved"}`), nil
+}
+func (fakeBackend) RecordingRecovery(context.Context) ([]byte, error) {
+	return []byte(`{"rawPath":null,"exists":false,"sizeBytes":0,"recordingActive":false}`), nil
 }
 func (fakeBackend) ListTerminals(context.Context) ([]byte, error) {
 	return []byte(`{"sessions":[]}`), nil
@@ -225,4 +232,151 @@ func (b bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	clone := req.Clone(req.Context())
 	clone.Header.Set("Authorization", "Bearer "+b.token)
 	return http.DefaultTransport.RoundTrip(clone)
+}
+
+func TestDesktopInfoToolReturnsCombinedState(t *testing.T) {
+	ctx := context.Background()
+	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+
+	result, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "desktop_info",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Content) != 1 {
+		t.Fatalf("content length = %d", len(result.Content))
+	}
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("content = %#v", result.Content)
+	}
+	if !strings.Contains(text.Text, `"cursor"`) {
+		t.Fatalf("text = %q, want cursor field", text.Text)
+	}
+	if !strings.Contains(text.Text, `"control"`) {
+		t.Fatalf("text = %q, want control field", text.Text)
+	}
+}
+
+func TestComputerToolScreenshotWithSavePath(t *testing.T) {
+	ctx := context.Background()
+	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+
+	result, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "computer",
+		Arguments: map[string]any{"action": "screenshot", "save_path": "/tmp/shot.png"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Content) != 2 {
+		t.Fatalf("content length = %d, want text + image", len(result.Content))
+	}
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("content[0] = %#v", result.Content[0])
+	}
+	if !strings.Contains(text.Text, "/tmp/shot.png") {
+		t.Fatalf("text = %q, want saved path", text.Text)
+	}
+	image, ok := result.Content[1].(*mcp.ImageContent)
+	if !ok || image.MIMEType != "image/png" {
+		t.Fatalf("image content = %#v", result.Content[1])
+	}
+}
+
+func TestRecordScreenRecoveryMode(t *testing.T) {
+	ctx := context.Background()
+	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+
+	result, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "record_screen",
+		Arguments: map[string]any{"mode": "RECOVERY"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Content) != 1 {
+		t.Fatalf("content length = %d", len(result.Content))
+	}
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("content = %#v", result.Content)
+	}
+	if !strings.Contains(text.Text, "recovery") {
+		t.Fatalf("text = %q, want recovery info", text.Text)
+	}
+}
+
+func TestWaitForIdleAction(t *testing.T) {
+	ctx := context.Background()
+	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+
+	result, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "computer",
+		Arguments: map[string]any{"action": "wait_for_idle"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Content) != 1 {
+		t.Fatalf("content length = %d", len(result.Content))
+	}
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("content = %#v", result.Content)
+	}
+	if !strings.Contains(text.Text, "idle") {
+		t.Fatalf("text = %q, want idle message", text.Text)
+	}
 }

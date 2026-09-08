@@ -172,6 +172,30 @@ func (c *Client) StopRecording(ctx context.Context, discard bool) ([]byte, error
 	return readLimited(response.Body, maxResponseBytes)
 }
 
+func (c *Client) SaveScreenshot(ctx context.Context, path string) ([]byte, error) {
+	response, err := c.request(ctx, http.MethodPost, "/api/v1/screenshot/save", map[string]any{"path": path})
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return readLimited(response.Body, maxResponseBytes)
+}
+
+func (c *Client) RecordingRecovery(ctx context.Context) ([]byte, error) {
+	response, err := c.request(ctx, http.MethodPost, "/api/v1/recording/recovery", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return readLimited(response.Body, maxResponseBytes)
+}
+
 func (c *Client) ListTerminals(ctx context.Context) ([]byte, error) {
 	response, err := c.request(ctx, http.MethodGet, "/api/v1/terminals", nil)
 	if err != nil {

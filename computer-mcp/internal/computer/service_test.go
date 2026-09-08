@@ -2,6 +2,7 @@ package computer
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -11,11 +12,15 @@ import (
 )
 
 type fakeRelay struct {
-	actions []relay.Action
-	batches [][]relay.Action
-	claims  int
-	png     []byte
-	cursor  relay.CursorPosition
+	actions      []relay.Action
+	batches      [][]relay.Action
+	claims       int
+	png          []byte
+	cursor       relay.CursorPosition
+	savePath     string
+	saveResponse []byte
+	recoveryResp  []byte
+	controlState []byte
 }
 
 func (f *fakeRelay) Apply(_ context.Context, _ string, actions []relay.Action) error {
@@ -26,19 +31,35 @@ func (f *fakeRelay) Apply(_ context.Context, _ string, actions []relay.Action) e
 }
 func (f *fakeRelay) Heartbeat(context.Context, string) error    { return nil }
 func (f *fakeRelay) Screenshot(context.Context) ([]byte, error) { return f.png, nil }
+func (f *fakeRelay) SaveScreenshot(_ context.Context, path string) ([]byte, error) {
+	f.savePath = path
+	if f.saveResponse != nil {
+		return f.saveResponse, nil
+	}
+	return []byte(`{"path":"` + path + `","sizeBytes":100}`), nil
+}
 func (f *fakeRelay) Accessibility(context.Context) ([]byte, error) {
 	return []byte(`{"role":"desktop frame"}`), nil
 }
 func (f *fakeRelay) Cursor(context.Context) (relay.CursorPosition, error) { return f.cursor, nil }
 func (f *fakeRelay) Release(context.Context, string) error                { return nil }
 func (f *fakeRelay) ControlState(context.Context) ([]byte, error) {
-	return []byte(`{"status":"ok"}`), nil
+	if f.controlState != nil {
+		return f.controlState, nil
+	}
+	return []byte(`{"status":"ok","control":{"owner":"none"}}`), nil
 }
 func (f *fakeRelay) StartRecording(context.Context) ([]byte, error) {
 	return []byte(`{"active":true}`), nil
 }
 func (f *fakeRelay) StopRecording(context.Context, bool) ([]byte, error) {
 	return []byte(`{"status":"saved"}`), nil
+}
+func (f *fakeRelay) RecordingRecovery(context.Context) ([]byte, error) {
+	if f.recoveryResp != nil {
+		return f.recoveryResp, nil
+	}
+	return []byte(`{"rawPath":null,"exists":false,"sizeBytes":0,"recordingActive":false}`), nil
 }
 func (f *fakeRelay) ListTerminals(context.Context) ([]byte, error) {
 	return []byte(`{"sessions":[]}`), nil
@@ -433,5 +454,123 @@ func TestRejectsUnknownKeysymNames(t *testing.T) {
 	}
 	if len(backend.actions) != 0 {
 		t.Fatalf("actions = %+v", backend.actions)
+	}
+}
+
+func TestScreenshotWithSavePathPersistsAndReturnsPath(t *testing.T) {
+	backend := &fakeRelay{
+		png:          []byte("\x89PNG\r\n\x1a\nimage"),
+		saveResponse: []byte(`{"path":"/tmp/shot.png","sizeBytes":42}`),
+	}
+	service := NewService(backend, "coddy-session")
+
+	result, err := service.Execute(context.Background(), Input{
+		Action:   "screenshot",
+		SavePath: "/tmp/shot.png",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backend.savePath != "/tmp/shot.png" {
+		t.Fatalf("savePath = %q, want /tmp/shot.png", backend.savePath)
+	}
+	if string(result.PNG) != string(backend.png) {
+		t.Fatalf("PNG not returned alongside save path")
+	}
+	if !strings.Contains(result.Text, "/tmp/shot.png") {
+		t.Fatalf("text = %q, want path in text", result.Text)
+	}
+}
+
+func TestScreenshotWithoutSavePathDoesNotCallSave(t *testing.T) {
+	backend := &fakeRelay{png: []byte("\x89PNG\r\n\x1a\nimage")}
+	service := NewService(backend, "coddy-session")
+
+	result, err := service.Execute(context.Background(), Input{Action: "screenshot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backend.savePath != "" {
+		t.Fatalf("savePath = %q, want empty", backend.savePath)
+	}
+	if result.Text != "Current desktop screenshot." {
+		t.Fatalf("text = %q", result.Text)
+	}
+}
+
+func TestWaitForIdleReturnsImmediatelyWhenNoOwnerHoldsLease(t *testing.T) {
+	backend := &fakeRelay{
+		controlState: []byte(`{"status":"ok","control":{"owner":"none"}}`),
+	}
+	service := NewService(backend, "coddy-session")
+
+	result, err := service.Execute(context.Background(), Input{Action: "wait_for_idle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Text, "idle") {
+		t.Fatalf("text = %q, want idle message", result.Text)
+	}
+}
+
+func TestWaitForIdleTimesOutWhenOwnerHoldsLease(t *testing.T) {
+	backend := &fakeRelay{
+		controlState: []byte(`{"status":"ok","control":{"owner":"agent","ownerId":"coddy-session"}}`),
+	}
+	service := NewService(backend, "coddy-session")
+
+	result, err := service.Execute(context.Background(), Input{Action: "wait_for_idle", Duration: 0.1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Text, "Timed out") {
+		t.Fatalf("text = %q, want timeout message", result.Text)
+	}
+	if !strings.Contains(result.Text, "agent") {
+		t.Fatalf("text = %q, want owner in message", result.Text)
+	}
+}
+
+func TestRecordScreenRecoveryReturnsRawFileInfo(t *testing.T) {
+	backend := &fakeRelay{
+		recoveryResp: []byte(`{"rawPath":"/home/desktop/Downloads/recordings/.relay-20260101-120000.source.mp4","exists":true,"sizeBytes":1048576,"recordingActive":false}`),
+	}
+	service := NewService(backend, "coddy-session")
+
+	result, err := service.RecordScreen(context.Background(), RecordInput{Mode: "RECOVERY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Text, "source.mp4") {
+		t.Fatalf("text = %q, want raw path in text", result.Text)
+	}
+	if !strings.Contains(result.Text, "1048576") {
+		t.Fatalf("text = %q, want sizeBytes in text", result.Text)
+	}
+}
+
+func TestDesktopInfoCombinesStateAndCursor(t *testing.T) {
+	backend := &fakeRelay{
+		controlState: []byte(`{"status":"ok","display":{"width":1440,"height":900},"control":{"owner":"none"}}`),
+		cursor:       relay.CursorPosition{X: 720, Y: 450, Screen: 0, Window: 12345},
+	}
+	service := NewService(backend, "coddy-session")
+
+	document, err := service.DesktopInfo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(document) {
+		t.Fatalf("invalid JSON: %s", document)
+	}
+	text := string(document)
+	if !strings.Contains(text, `"cursor"`) {
+		t.Fatalf("text = %s, want cursor field", text)
+	}
+	if !strings.Contains(text, `"x":720`) || !strings.Contains(text, `"y":450`) {
+		t.Fatalf("text = %s, want cursor coordinates", text)
+	}
+	if !strings.Contains(text, `"width":1440`) {
+		t.Fatalf("text = %s, want display width", text)
 	}
 }

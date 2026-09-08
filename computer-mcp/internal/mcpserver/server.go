@@ -15,13 +15,17 @@ type inspectInput struct{}
 func New(service *computer.Service) *mcp.Server {
 	server := mcp.NewServer(
 		&mcp.Implementation{Name: "relay-computer", Version: "v0.1.0"},
-		&mcp.ServerOptions{Instructions: "Operate the Relay Linux desktop. Observe before acting; human control always takes precedence."},
+		&mcp.ServerOptions{Instructions: "Operate the Relay Linux desktop. Observe before acting; human control always takes precedence. " +
+			"Coordinates are framebuffer pixels (default 1440x900). Prefer desktop_info as the first call to understand the full desktop state."},
 	)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "computer",
 		Description: "Observe and control the shared Linux desktop using screenshots, smooth pointer movement, clicks, drag, typing, keys, scrolling, waits, and lease release. " +
-			"Supported actions: screenshot, mouse_move, left_click, right_click, middle_click, double_click, triple_click, left_click_drag, left_mouse_down, left_mouse_up, cursor_position, type, key, hold_key, scroll, wait, release_control.",
+			"Coordinates are framebuffer pixels in a 1440x900 space by default (verify with desktop_info). " +
+			"The screenshot action returns an MCP ImageContent observation; set save_path to an absolute .png path to also persist the screenshot to disk and receive the saved path in the response. " +
+			"Supported actions: screenshot, mouse_move, left_click, right_click, middle_click, double_click, triple_click, left_click_drag, left_mouse_down, left_mouse_up, cursor_position, type, key, hold_key, scroll, wait, wait_for_idle, release_control. " +
+			"wait_for_idle polls the control lease until no agent or human holds it (use duration to set the timeout, default 30s, max 120s).",
 		Annotations: &mcp.ToolAnnotations{Title: "Relay computer control", ReadOnlyHint: false},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input computer.Input) (*mcp.CallToolResult, any, error) {
 		result, err := service.Execute(ctx, input)
@@ -36,8 +40,24 @@ func New(service *computer.Service) *mcp.Server {
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
+		Name:        "desktop_info",
+		Description: "Get comprehensive desktop state in one call: display dimensions, control lease, recording status, showcase camera, streaming backend, uptime, and cursor position. " +
+			"Use this instead of calling runtime_status + cursor_position + screenshot separately when you need a full situational snapshot. " +
+			"Recommended as the first call when starting a task or after a handoff.",
+		Annotations: &mcp.ToolAnnotations{Title: "Get desktop info", ReadOnlyHint: true, IdempotentHint: true},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ inspectInput) (*mcp.CallToolResult, any, error) {
+		document, err := service.DesktopInfo(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read desktop info: %w", err)
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(document)}}}, nil, nil
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
 		Name:        "ui_inspect",
-		Description: "Read a bounded AT-SPI accessibility snapshot for semantic grounding. Combine it with computer screenshot when labels or geometry are missing.",
+		Description: "Read a bounded AT-SPI accessibility snapshot for semantic grounding. " +
+			"Use this to find labeled controls, roles, and geometry when you need to identify UI elements by name or structure. " +
+			"Canvas and Electron surfaces often lack AT-SPI detail; fall back to a computer screenshot when labels or geometry are missing or empty.",
 		Annotations: &mcp.ToolAnnotations{Title: "Inspect desktop accessibility tree", ReadOnlyHint: true, IdempotentHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ inspectInput) (*mcp.CallToolResult, any, error) {
 		document, err := service.Inspect(ctx)
@@ -49,7 +69,9 @@ func New(service *computer.Service) *mcp.Server {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "runtime_status",
-		Description: "Read the current desktop health, display size, control lease, and uptime.",
+		Description: "Read the current desktop health, display size, control lease (owner and expiry), recording state, streaming backend, and showcase camera state. " +
+			"Use this to check who holds the control lease, whether a recording is active, or the display dimensions. " +
+			"For a full snapshot including cursor position, prefer desktop_info.",
 		Annotations: &mcp.ToolAnnotations{Title: "Read desktop runtime status", ReadOnlyHint: true, IdempotentHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ inspectInput) (*mcp.CallToolResult, any, error) {
 		document, err := service.RuntimeStatus(ctx)
@@ -61,7 +83,9 @@ func New(service *computer.Service) *mcp.Server {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "record_screen",
-		Description: "Record the shared desktop to MP4 in Downloads/recordings. Modes: START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING.",
+		Description: "Record the shared desktop to MP4 in Downloads/recordings. " +
+			"Modes: START_RECORDING (begin capture), SAVE_RECORDING (stop and render the showcase camera), DISCARD_RECORDING (stop and delete), RECOVERY (check for raw capture when SAVE_RECORDING fails with 503). " +
+			"SAVE_RECORDING can fail if the showcase zoompan render exceeds FFmpeg expression limits; use RECOVERY to retrieve the raw .source.mp4 path and size so the agent can recover the recording without losing it.",
 		Annotations: &mcp.ToolAnnotations{Title: "Record desktop screen", ReadOnlyHint: false},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input computer.RecordInput) (*mcp.CallToolResult, any, error) {
 		result, err := service.RecordScreen(ctx, input)
@@ -73,7 +97,9 @@ func New(service *computer.Service) *mcp.Server {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "terminal",
-		Description: "Manage bounded tmux terminal sessions for shell work. Actions: list, create, capture, send, destroy.",
+		Description: "Manage bounded tmux terminal sessions for shell work. " +
+			"Actions: list (enumerate sessions), create (start a named session with optional cwd), capture (read current pane output), send (type text with optional Enter), destroy (kill session). " +
+			"Sessions persist across calls until destroyed; use capture to read output after sending commands.",
 		Annotations: &mcp.ToolAnnotations{Title: "Operate tmux terminal sessions", ReadOnlyHint: false},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input computer.TerminalInput) (*mcp.CallToolResult, any, error) {
 		result, err := service.Terminal(ctx, input)
