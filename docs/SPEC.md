@@ -17,7 +17,7 @@ runtime-installed Electron apps.
 - Make AI pointer travel blocking and visibly paced, with an acknowledged X11
   move at each interpolated point so long moves do not teleport between frames.
 - Send AI text through bounded, interruptible deltas that prefer word boundaries
-  and a 50 ms per-character xdotool delay so text entry looks like typing rather
+  and a 110 ms per-character xdotool delay so text entry looks like typing rather
   than a paste. Leave a short settle pause after discrete MCP clicks and key
   chords so visible state changes remain legible.
 - Keep the browser pointer visible above a transparent observer shield; send input
@@ -27,11 +27,12 @@ runtime-installed Electron apps.
   sit over it. Put the lease card, handoff details, tools, activity, and Coddy
   task state in the static sidebar. Keep connection and showcase zoom state out
   of the user-facing chrome. An activity-driven 200% showcase camera must automatically
-  follow successful AI pointer actions without adding an agent or human zoom
-  control, and it must not change framebuffer coordinates. Retargeting must be
-  interruptible and ease from the currently visible camera position; the saved
-  30 fps recording must contain the same movement. Human takeover must restore
-  1:1 framing before input becomes available.
+  follow successful AI pointer moves, clicks, drags, and button actions, but not
+  scrolls, without adding an agent or human zoom control, and it must not change
+  framebuffer coordinates. Retargeting must be interruptible and ease from the
+  currently visible camera position; the saved 30 fps recording must contain the
+  same movement. Human takeover must restore 1:1 framing before input becomes
+  available.
 - Launch the visible browser through a headed Playwright MCP server with a
   persistent profile and debug-capable browser tools, rather than starting a
   separate Chromium process directly.
@@ -123,9 +124,10 @@ with `docker compose down -v`.
   the blocking input batch is complete; human takeover cancels the batch.
 - AI text appears in short typing deltas and is interruptible by human takeover.
 - The stage contains no floating session overlays beyond centered **Take control**.
-  Successful AI pointer actions automatically move the 200% observer and recording
-  camera without changing the 1440×900 input coordinate contract or requiring a
-  separate tool, badge, or control.
+  Successful AI pointer moves, clicks, drags, and button actions automatically
+  move the 200% observer and recording camera, but scroll does not, without
+  changing the 1440×900 input coordinate contract or requiring a separate tool,
+  badge, or control.
 - Playwright MCP is healthy on container loopback, controls the same visible
   browser profile, and exposes browser inspection/debug tools to Coddy.
 - Human takeover causes later AI input to return HTTP 409 without changing the

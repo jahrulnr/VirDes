@@ -116,7 +116,8 @@ if rg -n 'showcase_zoom|/api/v1/showcase/zoom' \
   exit 1
 fi
 rg -q 'pointerOrigin' web/zoom.mjs web/app.js
-rg -q 'TEXT_DELAY_MS = 50' desktop/control/input_controller.py
+rg -q 'TEXT_DELAY_MS = 110' desktop/control/input_controller.py
+rg -q 'textDeltaRunes = 12' computer-mcp/internal/computer/service.go
 rg -q 'actionSettleDelayMS = 180' computer-mcp/internal/computer/service.go
 rg -q 'splitTextDeltas' computer-mcp/internal/computer/service.go
 if rg -n 'lease-warning|renew-lease|Control lease expiring soon' web; then
@@ -171,7 +172,9 @@ rg -q 'recording/recovery' desktop/control/api.py
 rg -q 'screenshot/save' desktop/control/api.py
 rg -q 'SCREENSHOT_DIR' desktop/control/api.py
 rg -q 'ZOOM_MAX_EXPRESSION_POINTS' desktop/control/recording.py
-rg -q 'Name:        "terminal"' computer-mcp/internal/mcpserver/server.go
+rg -q 'Name: +"terminal"' computer-mcp/internal/mcpserver/server.go
+rg -q 'RENDER_STATUS' computer-mcp/internal/mcpserver/server.go
+rg -q 'api/v1/screenshots/' desktop/control/api.py
 rg -q 'RELAY_STREAMING' compose.yaml
 rg -q 'location = /metrics' desktop/config/nginx.conf
 rg -q 'location /selkies/' desktop/config/nginx.conf

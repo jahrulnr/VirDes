@@ -27,6 +27,7 @@ func main() {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 	mux.Handle("/mcp", mcpserver.NewHTTPHandler(service))
+	mux.Handle("GET /api/v1/screenshots/{name}", mcpserver.ScreenshotProxyHandler(service))
 
 	httpServer := &http.Server{
 		Addr:              envOr("LISTEN_ADDR", "127.0.0.1:8090"),
@@ -54,6 +55,8 @@ func main() {
 				_, _ = w.Write([]byte(`{"status":"ok"}`))
 			}), token))
 		externalMux.Handle("/mcp", mcpserver.NewExternalHTTPHandler(service, token))
+		externalMux.Handle("GET /api/v1/screenshots/{name}",
+			mcpserver.BearerAuth(mcpserver.ScreenshotProxyHandler(service), token))
 		externalServer := &http.Server{
 			Addr:              external,
 			Handler:           externalMux,

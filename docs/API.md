@@ -53,8 +53,19 @@ before every remaining action. The interrupted agent request also returns 409.
   in `.png` and stay under the relay screenshots dir, the recordings dir,
   `/tmp`, `/home/desktop`, or `/var/lib/relay`. Captures a fresh frame and
   returns `{path, sizeBytes, timestamp, location:"container"}` — the file
-  lives inside the desktop container, so host agents fetch it with `docker cp`
-  or the terminal tool.
+  lives inside the desktop container. Files saved under the screenshots dir
+  (bare filenames, or absolute paths inside it) also return `downloadPath`
+  (`/api/v1/screenshots/{name}`), a fetchable URL on this origin; other paths
+  are reachable with `docker cp` or the terminal tool. Pass
+  `"includeImage":true` to also receive `pngBase64`, the exact bytes written —
+  so callers displaying the saved frame never race a second capture. The whole
+  JSON response must fit the 8 MiB client envelope, so a capture whose
+  base64-echoed size would exceed it fails with 413 before anything is
+  written; save without `includeImage` and fetch `downloadPath` instead.
+- `GET /api/v1/screenshots/{name}` — bearer token or human capability; streams
+  a PNG previously saved under the screenshots dir. `name` must be a single
+  `.png` file name; anything else returns 422 and a missing file returns 404.
+  The response is `image/png`.
 - `GET /api/v1/cursor` — bearer token; returns the real X pointer as
   `{"x":450,"y":260}`.
 - `GET /api/v1/accessibility` — bearer token; returns a bounded AT-SPI tree with
@@ -95,7 +106,10 @@ aliases that resolve to keysyms: `enter`/`return`→`Return`, `esc`→`Escape`,
 `backspace`→`BackSpace`, `delete`/`del`→`Delete`, `insert`/`ins`→`Insert`,
 `tab`→`Tab`, `pgup`/`pageup`→`Prior`, `pgdn`/`pgdown`→`Next`, arrows
 (`up`, `down`, `left`, `right`), `home`, `end`, `caps_lock`, `num_lock`,
-`print`, and `f1`…`f24`.
+`print`, and `f1`…`f24`. Inside a multi-key chord a single uppercase letter
+folds to its base key: `["ctrl","L"]` acts as `ctrl+l`, not `ctrl+shift+l`;
+express the shifted keysym explicitly as `["ctrl","shift","l"]`. A bare `L`
+outside a chord keeps its keysym case.
 
 Coordinates are absolute framebuffer pixels. Buttons are `left`, `middle`, or
 `right`; click count is 1–3; text is 1–4096 characters; a chord has 1–5 simple
@@ -110,21 +124,24 @@ into a paced move, button-down, paced held move, and button-up sequence; the
 generated batch remains within the 50-action limit. Human takeover cancels the
 active subprocess and releases any held input.
 
-The `computer` MCP `type` action sends at most 48 Unicode characters per
+The `computer` MCP `type` action sends at most 12 Unicode characters per
 blocking delta, preferring whitespace boundaries so words are not split when
 possible. Each delta is applied separately so a human takeover can stop between
 deltas, while the controller's xdotool command emits each character with a
-50 ms delay. Direct `/api/v1/input` text actions use that same per-character
-delay but are not split by the HTTP API. MCP click and key actions append a
+110 ms delay. Direct `/api/v1/input` text actions use that same per-character
+delay but are not split by the HTTP API. ASCII text is delivered through
+`xdotool type`; each run of non-ASCII characters is delivered through
+`key U<hex>` keysyms, so the full Unicode range (accents, CJK, emoji) types
+correctly into focused controls. MCP click and key actions append a
 180 ms blocking settle pause so visible window and page transitions do not feel
 like an instantaneous macro.
 
 ### Automatic AI showcase camera
 
 The camera is part of `/api/v1/input`, not a separate agent action. After each
-successful AI `move`, `click`, `scroll`, `button`, or `drag` action, the control
-runtime updates an activity-driven 200% camera around the resulting real X pointer. Health
-returns the current camera state:
+successful AI `move`, `click`, `button`, or `drag` action (not `scroll`), the
+control runtime updates an activity-driven 200% camera around the resulting real
+X pointer. Health returns the current camera state:
 
 ```json
 {
@@ -160,12 +177,24 @@ duration-proportional timeout, and dimensions that cannot be encoded as
 framebuffer capture as the final showcase video; the raw file is retained and
 reported by the recovery endpoints below.
 
-- `GET /api/v1/recording` — bearer token; returns `{active, startedAtMs?, outputPath?}`.
+- `GET /api/v1/recording` — bearer token; returns `{active, startedAtMs?,
+  outputPath?, render?}`. `render` reports the post-stop showcase render job:
+  `{status:"rendering"|"saved"|"failed", path, rawPath?, sizeBytes?,
+  durationMs?, error?}`.
 - `POST /api/v1/recording/start` — bearer token or human capability; starts capture.
-- `POST /api/v1/recording/stop` — bearer token or human capability; saves the file and
-  returns `{status:"saved", path, sizeBytes, durationMs}`.
+- `POST /api/v1/recording/stop` — bearer token or human capability; stops
+  capture and renders the showcase camera. Short takes that finish inside a
+  short grace window return `{status:"saved", path, sizeBytes, durationMs}` as
+  before; longer renders return `{status:"rendering", path, rawPath,
+  durationMs}` and keep running in the background — poll `GET
+  /api/v1/recording` until `render.status` is `saved` or `failed`. A repeated
+  stop while a render runs returns the live render status instead of a
+  conflict. A render that fails inside the grace window returns 503 and keeps
+  the raw capture for recovery; one that fails later surfaces through
+  `render.status:"failed"`.
 - `POST /api/v1/recording/discard` — bearer token or human capability; stops without
-  saving and returns `{status:"discarded"}`.
+  saving and returns `{status:"discarded"}`. Returns 409 while a render is
+  still running.
 - `GET /api/v1/recording/recovery` — operator token or human capability; reports raw
   capture status without disturbing anything: `{rawPath, exists, sizeBytes,
   recordingActive, downloadPath}`. Use it after a `SAVE_RECORDING` 503 to find the
@@ -189,8 +218,30 @@ limited to 4 KiB per request.
 - `POST /api/v1/terminals` — bearer token; body `{"name":"main","cwd":"/home/desktop"}`.
 - `GET /api/v1/terminals/{name}/capture` — bearer token; returns recent pane output.
 - `POST /api/v1/terminals/{name}/input` — bearer token; body
-  `{"text":"ls\n","enter":true}`.
+  `{"text":"ls\n","enter":true}`. `enter` defaults to `true`; an empty `text`
+  with `enter` presses Enter alone. A session that does not exist (or a
+  stopped tmux server) returns 404.
 - `POST /api/v1/terminals/{name}/destroy` — bearer token; closes the session.
+
+Terminal shells run as the `relayapi` service account outside the graphical
+session; they cannot open GUI windows. Use `POST /api/v1/apps/open` (or the MCP
+`computer` `open_url` action) to launch desktop applications.
+
+## Applications
+
+- `POST /api/v1/apps/open` — bearer token; body `{"url":"http://127.0.0.1:8077"}`.
+  Opens the URL inside the human's desktop session (the `desktop` account,
+  shared `/home/desktop/.config/chromium` profile, and the same launch
+  arguments as the Playwright browser in `/etc/relay/playwright.json`). The
+  request is forwarded to the UID-1000 session adapter on
+  `/run/relay-access/a11y.sock`. When a visible Chromium window already
+  exists, the URL opens as a tab in the frontmost one; otherwise a new window
+  is spawned. Either way the window is then moved to the canonical showcase
+  rect (170,60, 1100×760) and raised, so coordinate-targeted input stays
+  deterministic across calls. Only `http` and `https` URLs without embedded
+  credentials are accepted (422 otherwise); a launch that produces no window
+  within ten seconds reports 503. On success the response is
+  `{"url":..., "windowId":..., "title":..., "focused":...}`.
 
 ## Computer MCP
 
@@ -201,8 +252,10 @@ credential. The server exposes:
 - `computer` with actions `screenshot`, `mouse_move`, `left_click`,
   `right_click`, `middle_click`, `double_click`, `triple_click`,
   `left_click_drag`, `left_mouse_down`, `left_mouse_up`, `cursor_position`,
-  `type`, `key`, `hold_key`, `scroll`, `wait`, `wait_for_idle`, and
-  `release_control`. The `screenshot` action accepts an optional `save_path`
+  `type`, `key`, `hold_key`, `scroll`, `wait`, `wait_for_idle`, `open_url`,
+  and `release_control`. `open_url` takes a `url` string and behaves like
+  `POST /api/v1/apps/open` — the URL opens in the desktop's canonical
+  Chromium window, which is restored to the showcase rect and raised. The `screenshot` action accepts an optional `save_path`
   (absolute `.png` path or bare filename). Bare filenames are written under
   `/tmp/relay-screenshots/` inside the container; absolute paths must stay under
   the relay screenshots dir, the recordings dir, `/tmp`, `/home/desktop`, or
@@ -213,9 +266,14 @@ credential. The server exposes:
   showcase camera, and cursor position; recommended as the first call;
 - `ui_inspect`, returning the bounded AT-SPI JSON snapshot;
 - `record_screen` with modes `START_RECORDING`, `SAVE_RECORDING`,
-  `DISCARD_RECORDING`, and `RECOVERY`. `RECOVERY` reports the retained raw
-  capture (`rawPath`, `sizeBytes`, `recordingActive`, `downloadPath`) after a
-  failed render without disturbing anything;
+  `DISCARD_RECORDING`, `RENDER_STATUS`, and `RECOVERY`. `SAVE_RECORDING` stops
+  capture immediately and waits a bounded time for the showcase render; on
+  multi-minute takes that outlive the wait it answers with a `rendering`
+  status instead of blocking until client timeouts — keep polling
+  `RENDER_STATUS` until it reports `saved` (with `path` and `sizeBytes`) or
+  `failed`. `RECOVERY` reports the retained raw capture (`rawPath`,
+  `sizeBytes`, `recordingActive`, `downloadPath`) after a failed render
+  without disturbing anything;
 - `terminal` with actions `list`, `create`, `capture`, `send`, and `destroy`.
 
 ### Playwright browser automation
@@ -253,6 +311,14 @@ MP4s or retained raw `.source.mp4` captures from
 (`CONTROL_TOKEN`) after `record_screen` reports the saved path or `RECOVERY`
 reports a `downloadPath`.
 
+Screenshots travel inside the MCP `computer` result as an `image` content
+block carrying the raw, unzoomed 1440x900 framebuffer (the 200% showcase
+camera affects only the observer view and saved recordings). MCP clients that
+cannot render image content can instead call `screenshot` with a bare
+`save_path` filename and then fetch `GET /api/v1/screenshots/{name}` — the
+same path is exposed on the external MCP listener itself and accepts the MCP
+bearer token, or on the shared origin (`CONTROL_TOKEN`).
+
 Example client config for an external agent:
 
 ```json
@@ -269,7 +335,13 @@ Example client config for an external agent:
 
 Screenshot results contain a real MCP `image` content block. Pointer-targeted
 actions accept `[x,y]` in the 1440×900 framebuffer, or omit `coordinate` to act
-at the current pointer, and automatically obtain an agent lease. `wait` is an
+at the current pointer, and automatically obtain an agent lease. `coordinate`
+and `start_coordinate` are declared as plain JSON arrays (`{"type":"array"}`)
+in the tool schema — not a nullable union — because some clients serialize
+union-typed arrays ambiguously. The server additionally tolerates the
+object-wrapped forms those clients emit (`{"item":[x,y]}`, nested `item`
+wrappers, `{"x":..,"y":..}`, and numeric strings) and normalizes them to
+`[x,y]`; callers should still send the plain array. `wait` is an
 input action on the live lease so human takeover can cancel it. A live human
 lease is never preempted and surfaces as a tool error.
 
@@ -345,6 +417,7 @@ Errors have a stable envelope:
 ```
 
 Expected statuses are 400 malformed JSON, 401 missing/invalid bearer token, 403
-missing/invalid human capability, 404 unknown route, 409 lease/approval conflict, 413 oversized
+missing/invalid human capability, 404 unknown route or missing terminal
+session, 409 lease/approval conflict, 413 oversized
 body, 422 validation failure, and 503 failed desktop dependency. Internal exception
 details are not returned.

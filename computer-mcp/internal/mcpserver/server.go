@@ -3,14 +3,42 @@ package mcpserver
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/relay-ai/desktop/computer-mcp/internal/computer"
+	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
 )
 
 type inspectInput struct{}
+
+// computerInputSchema is the advertised contract for the computer tool. It is
+// declared explicitly instead of deriving it from computer.Input so the
+// coordinate fields stay plain JSON arrays: the generated form used a
+// ["null", "array"] union that real clients serialize ambiguously (one
+// observed client wraps the pair as {"item": [x, y]}). Pointer-targeted
+// actions omit coordinate entirely to act at the current pointer.
+const computerInputSchema = `{
+  "type": "object",
+  "properties": {
+    "action": {"type": "string", "description": "required,GUI action to perform"},
+    "coordinate": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2, "description": "optional target [x,y] in desktop pixels; omit to act at the current pointer"},
+    "start_coordinate": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2, "description": "drag start [x,y] in desktop pixels"},
+    "text": {"type": "string", "description": "text to type at the focused control"},
+    "key": {"type": "string", "description": "key or plus-separated key combination such as ctrl+l"},
+    "duration": {"type": "number", "description": "in seconds; wait uses 0-10, wait_for_idle uses 0-120 (default 30)"},
+    "scroll_direction": {"type": "string", "description": "up, down, left, or right"},
+    "scroll_amount": {"type": "integer", "description": "scroll detents from 1 to 10"},
+    "save_path": {"type": "string", "description": "optional,absolute file path to save screenshot to disk; when set, screenshot is saved and path is returned"},
+    "url": {"type": "string", "description": "http or https URL for open_url; opens a new Chromium window on it inside the desktop session"}
+  },
+  "required": ["action"],
+  "additionalProperties": false
+}`
 
 func New(service *computer.Service) *mcp.Server {
 	server := mcp.NewServer(
@@ -19,28 +47,22 @@ func New(service *computer.Service) *mcp.Server {
 			"Coordinates are framebuffer pixels (default 1440x900). Prefer desktop_info as the first call to understand the full desktop state."},
 	)
 
-	mcp.AddTool(server, &mcp.Tool{
+	server.AddTool(&mcp.Tool{
 		Name: "computer",
-		Description: "Observe and control the shared Linux desktop using screenshots, smooth pointer movement, clicks, drag, typing, keys, scrolling, waits, and lease release. " +
+		Description: "Observe and control the shared Linux desktop using screenshots, smooth pointer movement, clicks, drag, typing, keys, scrolling, waits, browser launch, and lease release. " +
 			"Coordinates are framebuffer pixels in a 1440x900 space by default (verify with desktop_info). " +
-			"The screenshot action returns an MCP ImageContent observation; set save_path (absolute .png path or bare filename) to also persist the screenshot to disk inside the relay container (bare filenames go to /tmp/relay-screenshots inside the container; absolute paths must stay under the relay screenshots, recordings, /tmp, /home/desktop, or /var/lib/relay directories) and receive the saved path in the response ('location':'container'); fetch the file with docker cp or the terminal tool when the agent runs on the host. " +
-			"Supported actions: screenshot, mouse_move, left_click, right_click, middle_click, double_click, triple_click, left_click_drag, left_mouse_down, left_mouse_up, cursor_position, type, key, hold_key, scroll, wait, wait_for_idle, release_control. " +
+			"The screenshot action returns an MCP ImageContent observation holding the raw, unzoomed 1440x900 framebuffer; the 200% showcase camera affects only the observer view and saved recordings, never this image. " +
+			"Set save_path (absolute .png path or bare filename) to also persist the screenshot inside the relay container (bare filenames go to /tmp/relay-screenshots inside the container; absolute paths must stay under the relay screenshots, recordings, /tmp, /home/desktop, or /var/lib/relay directories) and receive the saved path in the response ('location':'container'); files saved under the screenshots dir also report a downloadPath and can be fetched with a plain GET /api/v1/screenshots/<name> on this same MCP listener origin, which helps clients that cannot render MCP image content. " +
+			"Supported actions: screenshot, mouse_move, left_click, right_click, middle_click, double_click, triple_click, left_click_drag, left_mouse_down, left_mouse_up, cursor_position, type, key, hold_key, scroll, wait, wait_for_idle, open_url, release_control. " +
+			"type accepts full Unicode text. Pointer-targeted actions accept an optional coordinate [x,y]; without one they act at the current pointer. In a key chord a single uppercase letter means its base key (ctrl+L is ctrl+l; use ctrl+shift+l for the shifted keysym). " +
+			"open_url opens a new Chromium window on an http or https URL inside the desktop session; use it instead of launching browsers from terminal sessions, which run outside the desktop session and cannot show GUI windows. " +
 			"wait_for_idle polls the control lease until no agent or human holds it (use duration to set the timeout, default 30s, max 120s).",
+		InputSchema: json.RawMessage(computerInputSchema),
 		Annotations: &mcp.ToolAnnotations{Title: "Relay computer control", ReadOnlyHint: false},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input computer.Input) (*mcp.CallToolResult, any, error) {
-		result, err := service.Execute(ctx, input)
-		if err != nil {
-			return nil, nil, err
-		}
-		content := []mcp.Content{&mcp.TextContent{Text: result.Text}}
-		if len(result.PNG) > 0 {
-			content = append(content, &mcp.ImageContent{Data: result.PNG, MIMEType: result.MIMEType})
-		}
-		return &mcp.CallToolResult{Content: content}, nil, nil
-	})
+	}, computerToolHandler(service))
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "desktop_info",
+		Name: "desktop_info",
 		Description: "Get comprehensive desktop state in one call: display dimensions, control lease, recording status, showcase camera, streaming backend, uptime, and cursor position. " +
 			"Use this instead of calling runtime_status + cursor_position + screenshot separately when you need a full situational snapshot. " +
 			"Recommended as the first call when starting a task or after a handoff.",
@@ -54,7 +76,7 @@ func New(service *computer.Service) *mcp.Server {
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "ui_inspect",
+		Name: "ui_inspect",
 		Description: "Read a bounded AT-SPI accessibility snapshot for semantic grounding. " +
 			"Use this to find labeled controls, roles, and geometry when you need to identify UI elements by name or structure. " +
 			"Canvas and Electron surfaces often lack AT-SPI detail; fall back to a computer screenshot when labels or geometry are missing or empty.",
@@ -68,7 +90,7 @@ func New(service *computer.Service) *mcp.Server {
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "runtime_status",
+		Name: "runtime_status",
 		Description: "Read the current desktop health, display size, control lease (owner and expiry), recording state, streaming backend, and showcase camera state. " +
 			"Use this to check who holds the control lease, whether a recording is active, or the display dimensions. " +
 			"For a full snapshot including cursor position, prefer desktop_info.",
@@ -82,10 +104,11 @@ func New(service *computer.Service) *mcp.Server {
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "record_screen",
+		Name: "record_screen",
 		Description: "Record the shared desktop to MP4 in Downloads/recordings. " +
-			"Modes: START_RECORDING (begin capture), SAVE_RECORDING (stop and render the showcase camera), DISCARD_RECORDING (stop and delete), RECOVERY (check for raw capture when SAVE_RECORDING fails with 503). " +
-			"SAVE_RECORDING can fail if the showcase zoompan render exceeds FFmpeg expression limits; use RECOVERY to retrieve the raw .source.mp4 path and size so the agent can recover the recording without losing it.",
+			"Modes: START_RECORDING (begin capture), SAVE_RECORDING (stop capture and render the showcase camera), DISCARD_RECORDING (stop and delete), RENDER_STATUS (poll the background render job), RECOVERY (raw capture info when a render fails). " +
+			"SAVE_RECORDING stops capture immediately and waits a bounded time for the render; on multi-minute takes that outlive the wait it answers with a 'rendering' status instead of timing out — keep polling RENDER_STATUS until it reports saved (with path and sizeBytes) or failed. " +
+			"When a render fails the raw .source.mp4 is retained; RECOVERY reports its path, size, and a downloadPath the control API serves to operator or human tokens.",
 		Annotations: &mcp.ToolAnnotations{Title: "Record desktop screen", ReadOnlyHint: false},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input computer.RecordInput) (*mcp.CallToolResult, any, error) {
 		result, err := service.RecordScreen(ctx, input)
@@ -96,9 +119,9 @@ func New(service *computer.Service) *mcp.Server {
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "terminal",
+		Name: "terminal",
 		Description: "Manage bounded tmux terminal sessions for shell work. " +
-			"Actions: list (enumerate sessions), create (start a named session with optional cwd), capture (read current pane output), send (type text with optional Enter), destroy (kill session). " +
+			"Actions: list (enumerate sessions), create (start a named session with optional cwd), capture (read current pane output), send (type text; Enter follows unless enter=false, and an empty text with enter presses Enter alone), destroy (kill session). " +
 			"Sessions persist across calls until destroyed; use capture to read output after sending commands.",
 		Annotations: &mcp.ToolAnnotations{Title: "Operate tmux terminal sessions", ReadOnlyHint: false},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input computer.TerminalInput) (*mcp.CallToolResult, any, error) {
@@ -120,6 +143,34 @@ func NewHTTPHandler(service *computer.Service) http.Handler {
 			MaxRequestBodyBytes: 256 << 10,
 		},
 	)
+}
+
+// ScreenshotProxyHandler serves a screenshot previously saved under the relay
+// screenshots directory. It lets MCP-only clients fetch the raw, unzoomed
+// framebuffer PNG with a plain GET on this listener's origin when their
+// transport cannot render MCP image content.
+func ScreenshotProxyHandler(service *computer.Service) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := service.ScreenshotFile(r.Context(), r.PathValue("name"))
+		if err != nil {
+			var apiErr *relay.APIError
+			status := http.StatusBadGateway
+			message := "screenshot fetch failed"
+			if errors.As(err, &apiErr) {
+				status = apiErr.Status
+				message = apiErr.Message
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"error":{"code":"SCREENSHOT_FETCH","message":` + strconv.Quote(message) + `}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(data)
+	})
 }
 
 // BearerAuth wraps a handler and requires a constant-time bearer-token match.
@@ -145,4 +196,38 @@ func BearerAuth(next http.Handler, token string) http.Handler {
 // reachable from outside the desktop container.
 func NewExternalHTTPHandler(service *computer.Service, token string) http.Handler {
 	return BearerAuth(NewHTTPHandler(service), token)
+}
+
+// computerToolHandler decodes computer arguments manually so encodings some
+// clients produce for arrays and numbers can be normalized before the typed
+// service layer sees them. Tool errors are reported as isError results, the
+// same contract the typed tool handlers use.
+func computerToolHandler(service *computer.Service) mcp.ToolHandler {
+	return func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var input computer.Input
+		if raw := request.Params.Arguments; len(raw) > 0 {
+			normalized := normalizeComputerArguments(raw)
+			if unknown := unknownComputerArgument(normalized); unknown != "" {
+				result := &mcp.CallToolResult{}
+				result.SetError(fmt.Errorf("unknown argument %q", unknown))
+				return result, nil
+			}
+			if err := json.Unmarshal(normalized, &input); err != nil {
+				result := &mcp.CallToolResult{}
+				result.SetError(fmt.Errorf("invalid arguments: %w", err))
+				return result, nil
+			}
+		}
+		result, err := service.Execute(ctx, input)
+		if err != nil {
+			failed := &mcp.CallToolResult{}
+			failed.SetError(err)
+			return failed, nil
+		}
+		content := []mcp.Content{&mcp.TextContent{Text: result.Text}}
+		if len(result.PNG) > 0 {
+			content = append(content, &mcp.ImageContent{Data: result.PNG, MIMEType: result.MIMEType})
+		}
+		return &mcp.CallToolResult{Content: content}, nil
+	}
 }

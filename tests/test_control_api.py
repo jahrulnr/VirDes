@@ -1,17 +1,21 @@
+import base64
+import datetime
 import json
 import socket
 import tempfile
 import threading
+import types
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
+from desktop.control import api as control_api
 from desktop.control.api import ControlApplication, ControlHTTPServer
 from desktop.control.domain import ControlLease
 from desktop.control.recording import RecordingConflictError, RecordingState
-from desktop.control.tmux_bridge import TerminalValidationError
+from desktop.control.tmux_bridge import TerminalNotFoundError, TerminalValidationError
 
 
 class FakeInput:
@@ -30,7 +34,7 @@ class FakeInput:
         for action in actions:
             if action.get("type") == "move":
                 self.pointer_observer(action["x"], action["y"])
-            elif action.get("type") in {"click", "scroll", "button"}:
+            elif action.get("type") in {"click", "button"}:
                 self.pointer_observer(None, None)
             elif action.get("type") == "drag":
                 self.pointer_observer(action["toX"], action["toY"])
@@ -54,6 +58,15 @@ class FakeScreenshot:
 class FakeAccessibility:
     def snapshot(self):
         return {"role": "desktop frame", "name": "Relay desktop", "children": []}
+
+
+class FakeLauncher:
+    def __init__(self):
+        self.urls = []
+
+    def open_url(self, url):
+        self.urls.append(url)
+        return {"url": url, "windowId": 77, "title": "Stub", "focused": True}
 
 
 class FakeCursor:
@@ -115,6 +128,18 @@ class FakeDownloadRecorder(FakeRecorder):
         self.output_dir = directory
 
 
+class SizedScreenshot:
+    """Screenshot stub that returns PNG magic followed by filler bytes."""
+
+    def __init__(self, size):
+        self.data = b"\x89PNG\r\n\x1a\n" + b"\x00" * (size - 8)
+        self.calls = 0
+
+    def capture(self):
+        self.calls += 1
+        return self.data
+
+
 class FakeTerminals:
     def list_sessions(self):
         return [{"name": "demo", "createdAt": 0, "lastActivityAt": 0}]
@@ -125,6 +150,8 @@ class FakeTerminals:
         return {"name": name, "cwd": cwd or "/home/desktop"}
 
     def capture(self, name):
+        if name == "gone":
+            raise TerminalNotFoundError("can't find session: =gone")
         return {"name": name, "output": "hello\n", "truncated": False}
 
     def send(self, name, text, *, enter=True):
@@ -141,6 +168,7 @@ class ControlAPITests(unittest.TestCase):
         cls.input = FakeInput()
         cls.recorder = FakeRecorder()
         cls.terminals = FakeTerminals()
+        cls.launcher = FakeLauncher()
         app = ControlApplication(
             token="test-operator-token",
             human_token="test-human-control-token",
@@ -154,6 +182,7 @@ class ControlAPITests(unittest.TestCase):
             height=900,
             recorder=cls.recorder,
             terminals=cls.terminals,
+            launcher=cls.launcher,
         )
         cls.server = ControlHTTPServer(("127.0.0.1", 0), app)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -271,6 +300,41 @@ class ControlAPITests(unittest.TestCase):
         )
         self.assertEqual(status, 422)
         self.assertEqual(body["error"]["code"], "VALIDATION_ERROR")
+
+    def test_missing_terminal_session_is_404_not_503(self):
+        status, _, body = self.request(
+            "GET", "/api/v1/terminals/gone/capture", token="test-operator-token"
+        )
+        self.assertEqual(status, 404)
+        self.assertEqual(body["error"]["code"], "NOT_FOUND")
+
+    def test_apps_open_requires_bearer_token(self):
+        status, _, body = self.request(
+            "POST", "/api/v1/apps/open", {"url": "http://127.0.0.1:8077"}
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(body["error"]["code"], "UNAUTHORIZED")
+        self.assertEqual(self.launcher.urls, [])
+
+    def test_apps_open_validates_url_presence(self):
+        for request_body in ({}, {"url": 42}, {"url": ""}):
+            status, _, payload = self.request(
+                "POST", "/api/v1/apps/open", request_body, token="test-operator-token"
+            )
+            self.assertEqual(status, 422, request_body)
+            self.assertEqual(payload["error"]["code"], "VALIDATION_ERROR")
+
+    def test_apps_open_returns_window_details(self):
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/apps/open",
+            {"url": "http://127.0.0.1:8077"},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.launcher.urls, ["http://127.0.0.1:8077"])
+        self.assertEqual(body["windowId"], 77)
+        self.assertTrue(body["focused"])
 
     def test_events_stream_returns_server_sent_events(self):
         self.server.application.events.emit("test.stream", "Stream check", {"ok": True})
@@ -454,6 +518,36 @@ class ControlAPITests(unittest.TestCase):
         )
         self.assertEqual(removed, 404)
         self.assertEqual(removed_body["error"]["code"], "NOT_FOUND")
+
+    def test_scroll_does_not_move_or_wake_the_showcase_camera(self):
+        self.request(
+            "POST",
+            "/api/v1/control/agent/claim",
+            {"agentId": "agent-camera"},
+            token="test-operator-token",
+        )
+        seen = {event["id"] for event in self.server.application.events.list()}
+
+        accepted, _, _ = self.request(
+            "POST",
+            "/api/v1/input",
+            {
+                "agentId": "agent-camera",
+                "actions": [{"type": "scroll", "direction": "down", "delta": -2}],
+            },
+            token="test-operator-token",
+        )
+
+        self.assertEqual(accepted, 204)
+        status, _, health = self.request("GET", "/api/v1/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["showcase"]["pivot"], {"x": 720, "y": 450})
+        new_kinds = [
+            event["kind"]
+            for event in self.server.application.events.list()
+            if event["id"] not in seen
+        ]
+        self.assertNotIn("showcase.camera", new_kinds)
 
 
 class RecordingDownloadTests(unittest.TestCase):
@@ -668,6 +762,51 @@ class ScreenshotSaveTests(unittest.TestCase):
         self.assertEqual(body["path"], str(self.screenshots / "step-1.png"))
         self.assertTrue((self.screenshots / "step-1.png").exists())
 
+    def test_screenshot_save_reports_download_path_for_fetchable_png(self):
+        with patch("desktop.control.api.SCREENSHOT_DIR", self.screenshots):
+            status, _, body = self.request(
+                "POST",
+                "/api/v1/screenshot/save",
+                {"path": "fetchable.png"},
+                token="test-operator-token",
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                body["downloadPath"], "/api/v1/screenshots/fetchable.png"
+            )
+
+    def test_screenshot_download_serves_saved_png(self):
+        (self.screenshots / "frame.png").write_bytes(b"\x89PNG\r\n\x1a\nframe")
+        with patch("desktop.control.api.SCREENSHOT_DIR", self.screenshots):
+            request = urllib.request.Request(
+                self.base + "/api/v1/screenshots/frame.png",
+                headers={"Authorization": "Bearer test-operator-token"},
+            )
+            with urllib.request.urlopen(request) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers["Content-Type"], "image/png")
+                self.assertEqual(response.read(), b"\x89PNG\r\n\x1a\nframe")
+
+    def test_screenshot_download_auth_validation_and_404(self):
+        with patch("desktop.control.api.SCREENSHOT_DIR", self.screenshots):
+            status, _, body = self.request("GET", "/api/v1/screenshots/frame.png")
+            self.assertEqual(status, 401)
+            self.assertEqual(body["error"]["code"], "UNAUTHORIZED")
+            for bad in ("frame.jpg", "../escape.png", "a/b.png", "noext"):
+                status, _, body = self.request(
+                    "GET",
+                    f"/api/v1/screenshots/{bad}",
+                    token="test-operator-token",
+                )
+                self.assertEqual(status, 422, msg=bad)
+            status, _, body = self.request(
+                "GET",
+                "/api/v1/screenshots/missing.png",
+                token="test-operator-token",
+            )
+            self.assertEqual(status, 404)
+            self.assertEqual(body["error"]["code"], "NOT_FOUND")
+
     def test_screenshot_save_rejects_invalid_paths(self):
         with patch("desktop.control.api.SCREENSHOT_DIR", self.screenshots):
             for bad, reason in (
@@ -692,6 +831,162 @@ class ScreenshotSaveTests(unittest.TestCase):
         )
         self.assertEqual(status, 401)
         self.assertEqual(body["error"]["code"], "UNAUTHORIZED")
+
+    def test_screenshot_save_include_image_returns_the_written_frame(self):
+        frames = [b"\x89PNG\r\n\x1a\nfirst", b"\x89PNG\r\n\x1a\nsecond"]
+        captured = []
+
+        class AlternatingScreenshot:
+            def capture(self):
+                frame = frames[len(captured)]
+                captured.append(frame)
+                return frame
+
+        original = self.server.application.screenshotter
+        self.server.application.screenshotter = AlternatingScreenshot()
+        try:
+            with patch("desktop.control.api.SCREENSHOT_DIR", self.screenshots):
+                status, _, body = self.request(
+                    "POST",
+                    "/api/v1/screenshot/save",
+                    {"path": "exact.png", "includeImage": True},
+                    token="test-operator-token",
+                )
+        finally:
+            self.server.application.screenshotter = original
+        self.assertEqual(status, 200)
+        self.assertEqual(len(captured), 1)
+        saved = (self.screenshots / "exact.png").read_bytes()
+        self.assertEqual(saved, frames[0])
+        self.assertEqual(base64.b64decode(body["pngBase64"]), saved)
+        self.assertEqual(body["sizeBytes"], len(saved))
+        self.assertEqual(body["location"], "container")
+
+    @staticmethod
+    def _frozen_datetime():
+        fixed = datetime.datetime(
+            2026, 10, 4, 12, 0, 0, 123456, tzinfo=datetime.timezone.utc
+        )
+        return types.SimpleNamespace(
+            datetime=types.SimpleNamespace(now=lambda tz=None: fixed),
+            timezone=datetime.timezone,
+        )
+
+    @staticmethod
+    def _envelope_size(path, raw_len):
+        """Serialized size of the save response for a raw_len-byte PNG."""
+        result = {
+            "path": str(path),
+            "sizeBytes": raw_len,
+            "timestamp": "2026-10-04T12:00:00.123456+00:00",
+            "location": "container",
+            "downloadPath": f"/api/v1/screenshots/{path.name}",
+            "pngBase64": "A" * (4 * -(-raw_len // 3)),
+        }
+        return len(json.dumps(result, separators=(",", ":")).encode("utf-8"))
+
+    def _include_image_boundary(self, name):
+        """Return (fits, overflows) raw PNG sizes straddling the response cap."""
+        path = (self.screenshots / name).resolve()
+        cap = control_api.MAX_RESPONSE_BYTES
+        probe = cap * 3 // 4  # same sizeBytes digit count as the boundary size
+        overhead = self._envelope_size(path, probe) - 4 * -(-probe // 3)
+        fits = 3 * ((cap - overhead) // 4)
+        self.assertLessEqual(self._envelope_size(path, fits), cap)
+        self.assertGreater(self._envelope_size(path, fits + 1), cap)
+        return fits, fits + 1
+
+    def test_screenshot_save_include_image_at_envelope_limit_succeeds(self):
+        fits, _ = self._include_image_boundary("inline-cap.png")
+        path = (self.screenshots / "inline-cap.png").resolve()
+        stub = SizedScreenshot(fits)
+        original = self.server.application.screenshotter
+        self.server.application.screenshotter = stub
+        try:
+            with (
+                patch("desktop.control.api.datetime", self._frozen_datetime()),
+                patch("desktop.control.api.SCREENSHOT_DIR", self.screenshots),
+            ):
+                status, _, body = self.request(
+                    "POST",
+                    "/api/v1/screenshot/save",
+                    {"path": "inline-cap.png", "includeImage": True},
+                    token="test-operator-token",
+                )
+        finally:
+            self.server.application.screenshotter = original
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["sizeBytes"], fits)
+        self.assertEqual(base64.b64decode(body["pngBase64"]), stub.data)
+        self.assertEqual(path.read_bytes(), stub.data)
+
+    def test_screenshot_save_include_image_over_envelope_limit_fails_before_write(self):
+        _, overflows = self._include_image_boundary("inline-over.png")
+        path = (self.screenshots / "inline-over.png").resolve()
+        stub = SizedScreenshot(overflows)
+        original = self.server.application.screenshotter
+        self.server.application.screenshotter = stub
+        try:
+            with (
+                patch("desktop.control.api.datetime", self._frozen_datetime()),
+                patch("desktop.control.api.SCREENSHOT_DIR", self.screenshots),
+            ):
+                status, _, body = self.request(
+                    "POST",
+                    "/api/v1/screenshot/save",
+                    {"path": "inline-over.png", "includeImage": True},
+                    token="test-operator-token",
+                )
+        finally:
+            self.server.application.screenshotter = original
+        self.assertEqual(status, 413, body)
+        self.assertEqual(body["error"]["code"], "PAYLOAD_TOO_LARGE")
+        self.assertEqual(stub.calls, 1)
+        self.assertFalse(path.exists())
+
+    def test_screenshot_save_without_include_image_keeps_oversized_captures(self):
+        _, overflows = self._include_image_boundary("raw-only.png")
+        path = (self.screenshots / "raw-only.png").resolve()
+        stub = SizedScreenshot(overflows)
+        original = self.server.application.screenshotter
+        self.server.application.screenshotter = stub
+        try:
+            with (
+                patch("desktop.control.api.datetime", self._frozen_datetime()),
+                patch("desktop.control.api.SCREENSHOT_DIR", self.screenshots),
+            ):
+                status, _, body = self.request(
+                    "POST",
+                    "/api/v1/screenshot/save",
+                    {"path": "raw-only.png"},
+                    token="test-operator-token",
+                )
+        finally:
+            self.server.application.screenshotter = original
+        self.assertEqual(status, 200, body)
+        self.assertNotIn("pngBase64", body)
+        self.assertEqual(path.read_bytes(), stub.data)
+
+    def test_screenshot_save_omits_image_unless_requested(self):
+        with patch("desktop.control.api.SCREENSHOT_DIR", self.screenshots):
+            status, _, body = self.request(
+                "POST",
+                "/api/v1/screenshot/save",
+                {"path": "meta-only.png"},
+                token="test-operator-token",
+            )
+        self.assertEqual(status, 200)
+        self.assertNotIn("pngBase64", body)
+
+    def test_screenshot_save_rejects_non_bool_include_image(self):
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/screenshot/save",
+            {"path": "typed.png", "includeImage": "yes"},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 422)
+        self.assertEqual(body["error"]["code"], "VALIDATION_ERROR")
 
 
 class RecoveryEndpointTests(unittest.TestCase):

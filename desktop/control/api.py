@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import json
 import os
@@ -26,7 +27,12 @@ from .input_controller import InputController, SubprocessRunner
 from .metrics import MetricsRegistry
 from .recording import RecordingConflictError, RecordingError, ScreenRecorder
 from .showcase import ShowcaseCamera
-from .tmux_bridge import TerminalError, TerminalValidationError, TmuxBridge
+from .tmux_bridge import (
+    TerminalError,
+    TerminalNotFoundError,
+    TerminalValidationError,
+    TmuxBridge,
+)
 
 
 class Broker(Protocol):
@@ -41,8 +47,16 @@ class AccessibilitySource(Protocol):
     def snapshot(self) -> dict[str, object]: ...
 
 
+class LauncherSource(Protocol):
+    def open_url(self, url: str) -> dict[str, object]: ...
+
+
 class CursorSource(Protocol):
     def position(self) -> dict[str, int]: ...
+
+
+class SessionAdapterError(Exception):
+    """The desktop session adapter could not complete the operation."""
 
 
 class BrokerClient:
@@ -109,6 +123,37 @@ class SocketAccessibility:
         return document["data"]
 
 
+class SocketLauncher:
+    """Client for the UID-1000 session adapter's bounded open_url op."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def open_url(self, url: str) -> dict[str, object]:
+        request = json.dumps({"op": "open_url", "url": url}).encode("utf-8") + b"\n"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(20)
+            client.connect(self.path)
+            client.sendall(request)
+            response = bytearray()
+            while not response.endswith(b"\n") and len(response) <= 65536:
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                response.extend(chunk)
+        document = json.loads(response)
+        if not document.get("ok"):
+            error = document.get("error", {})
+            message = error.get("message", "session adapter rejected the request")
+            if error.get("code") == "VALIDATION":
+                raise ValidationError(message)
+            raise SessionAdapterError(message)
+        data = document.get("data")
+        if not isinstance(data, dict):
+            raise SessionAdapterError("session adapter returned an invalid response")
+        return data
+
+
 class XdotoolCursor:
     FIELDS = {"X": "x", "Y": "y", "SCREEN": "screen", "WINDOW": "window"}
 
@@ -145,16 +190,21 @@ def json_response(status: int, value: object) -> Response:
 
 RECORDING_NAME = re.compile(r"^relay-\d{8}-\d{6}\.mp4$")
 RAW_RECORDING_NAME = re.compile(r"^\.relay-\d{8}-\d{6}\.source\.mp4$")
+SCREENSHOT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.png$")
 SCREENSHOT_DIR = Path(
     os.environ.get("RELAY_SCREENSHOT_DIR", "/tmp/relay-screenshots")
 )
+# Mirrors maxResponseBytes in computer-mcp/internal/relay/client.go: the whole
+# JSON envelope — including base64's 4/3 inflation of the saved PNG — must fit
+# inside it, or the client drops the response after the file was written.
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
-def file_response(path: Path) -> Response:
-    """Serve a recording file as a streamed download response."""
+def file_response(path: Path, content_type: str = "video/mp4") -> Response:
+    """Serve a media file as a streamed download response."""
     return Response(
         status=200,
-        content_type="video/mp4",
+        content_type=content_type,
         file_path=str(path),
         file_name=path.name,
     )
@@ -178,6 +228,7 @@ class ControlApplication:
         metrics: MetricsRegistry | None = None,
         recorder: ScreenRecorder | None = None,
         terminals: TmuxBridge | None = None,
+        launcher: LauncherSource | None = None,
     ) -> None:
         if len(token) < 12:
             raise ValueError("operator token must have at least 12 characters")
@@ -196,7 +247,12 @@ class ControlApplication:
         self.events = events or EventLog()
         self.metrics = metrics or MetricsRegistry()
         self.recorder = recorder or ScreenRecorder(width=width, height=height)
+        try:
+            self.recorder.on_render_finished = self._recording_render_finished
+        except AttributeError:
+            pass
         self.terminals = terminals or TmuxBridge()
+        self.launcher = launcher or SocketLauncher("/run/relay-access/a11y.sock")
         self.showcase = ShowcaseCamera(width=width, height=height)
         self.showcase.subscribe(self._showcase_changed)
         set_pointer_observer = getattr(self.input, "set_pointer_observer", None)
@@ -221,7 +277,9 @@ class ControlApplication:
             return self._error(409, "CONTROL_CONFLICT", str(error))
         except TerminalValidationError as error:
             return self._error(422, "VALIDATION_ERROR", str(error))
-        except (RecordingError, TerminalError) as error:
+        except TerminalNotFoundError as error:
+            return self._error(404, "NOT_FOUND", str(error))
+        except (RecordingError, TerminalError, SessionAdapterError) as error:
             return self._error(503, "DEPENDENCY_UNAVAILABLE", str(error))
         except (subprocess.SubprocessError, OSError, json.JSONDecodeError) as error:
             print(f"control-api: dependency failure: {error}", flush=True)
@@ -295,6 +353,21 @@ class ControlApplication:
                 return self._error(404, "NOT_FOUND", "recording not found")
             return file_response(target)
 
+        if method == "GET" and path.startswith("/api/v1/screenshots/") and not path.endswith("/"):
+            if not self._operator_request(headers):
+                return self._unauthorized()
+            name = path[len("/api/v1/screenshots/"):]
+            if not SCREENSHOT_NAME.fullmatch(name):
+                return self._error(
+                    422,
+                    "VALIDATION_ERROR",
+                    "screenshot name must be a single .png file name",
+                )
+            target = (SCREENSHOT_DIR / name).resolve()
+            if target.parent != SCREENSHOT_DIR.resolve() or not target.is_file():
+                return self._error(404, "NOT_FOUND", "screenshot not found")
+            return file_response(target, content_type="image/png")
+
         if method == "GET" and path == "/api/v1/terminals":
             if not self._authorized(headers):
                 return self._unauthorized()
@@ -336,7 +409,12 @@ class ControlApplication:
                 return self._unauthorized()
             result = self.recorder.stop(save=True)
             self.metrics.inc("relay_recording_actions_total")
-            self._emit("recording.saved", "Screen recording saved", result)
+            if result.get("status") == "rendering":
+                self._emit(
+                    "recording.rendering",
+                    "Showcase render running",
+                    result,
+                )
             return json_response(200, result)
         if path == "/api/v1/recording/discard":
             if not self._operator_request(headers):
@@ -357,6 +435,14 @@ class ControlApplication:
         if not self._authorized(headers):
             return self._unauthorized()
 
+        if path == "/api/v1/apps/open":
+            url = body.get("url")
+            if not isinstance(url, str) or not url:
+                raise ValidationError("url is required")
+            result = self.launcher.open_url(url)
+            self.metrics.inc("relay_app_launches_total")
+            self._emit("app.opened", "Desktop application window opened", result)
+            return json_response(200, result)
         if path.startswith("/api/v1/control/agent/"):
             return json_response(200, self._agent_control(path.rsplit("/", 1)[-1], body))
         if path == "/api/v1/input":
@@ -405,6 +491,9 @@ class ControlApplication:
         return self._error(404, "NOT_FOUND", "route not found")
 
     def _save_screenshot(self, body: dict[object, object]) -> Response:
+        include_image = body.get("includeImage", False)
+        if not isinstance(include_image, bool):
+            raise ValidationError("includeImage must be a boolean")
         target = body.get("path")
         if not isinstance(target, str) or not target:
             raise ValidationError("path is required and must be a string")
@@ -438,18 +527,33 @@ class ControlApplication:
             if path.parent != SCREENSHOT_DIR.resolve():
                 raise ValidationError("path must not escape the screenshots directory")
         data = self.screenshotter.capture()
+        result = {
+            "path": str(path),
+            "sizeBytes": len(data),
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "location": "container",
+        }
+        if path.parent == SCREENSHOT_DIR.resolve():
+            result["downloadPath"] = f"/api/v1/screenshots/{path.name}"
+        if include_image:
+            # Echo the exact bytes written so the caller's observation can never
+            # drift from the persisted frame the way a second capture could.
+            # The echoed payload must fit the client's JSON envelope bound, so
+            # a capture too large to inline fails before the file is written.
+            result["pngBase64"] = base64.b64encode(data).decode("ascii")
+            envelope = json.dumps(result, separators=(",", ":")).encode("utf-8")
+            if len(envelope) > MAX_RESPONSE_BYTES:
+                return self._error(
+                    413,
+                    "PAYLOAD_TOO_LARGE",
+                    "captured PNG does not fit the 8 MiB response envelope once "
+                    "base64-encoded; retry without includeImage or fetch it "
+                    "via downloadPath",
+                )
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         self.metrics.inc("relay_screenshot_saves_total")
-        return json_response(
-            200,
-            {
-                "path": str(path),
-                "sizeBytes": len(data),
-                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                "location": "container",
-            },
-        )
+        return json_response(200, result)
 
     def _showcase_pointer_activity(self, x: int | None, y: int | None) -> None:
         if x is None or y is None:
@@ -457,6 +561,14 @@ class ControlApplication:
             x = self._cursor_coordinate(position, "x")
             y = self._cursor_coordinate(position, "y")
         self.showcase.follow(x, y)
+
+    def _recording_render_finished(self, result: dict[str, object]) -> None:
+        """Emit the terminal event for a background showcase render."""
+        self.metrics.inc("relay_recording_renders_total")
+        if result.get("status") == "saved":
+            self._emit("recording.saved", "Screen recording saved", result)
+        else:
+            self._emit("recording.failed", "Screen recording render failed", result)
 
     def _showcase_changed(self, state: dict[str, object]) -> None:
         self.recorder.track_camera(state)
@@ -665,6 +777,7 @@ def main() -> None:
         events=events,
         metrics=metrics,
         terminals=terminals,
+        launcher=SocketLauncher(args.accessibility_socket),
     )
     ControlHTTPServer((args.host, args.port), app).serve_forever()
 

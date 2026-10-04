@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,8 +20,8 @@ func (fakeBackend) Heartbeat(context.Context, string) error             { return
 func (fakeBackend) Screenshot(context.Context) ([]byte, error) {
 	return []byte("\x89PNG\r\n\x1a\nimage"), nil
 }
-func (fakeBackend) SaveScreenshot(_ context.Context, path string) ([]byte, error) {
-	return []byte(`{"path":"` + path + `","sizeBytes":42}`), nil
+func (fakeBackend) SaveScreenshot(_ context.Context, path string) ([]byte, []byte, error) {
+	return []byte(`{"path":"` + path + `","sizeBytes":42}`), []byte("\x89PNG\r\n\x1a\nsaved"), nil
 }
 func (fakeBackend) Accessibility(context.Context) ([]byte, error) {
 	return []byte(`{"role":"desktop frame","children":[]}`), nil
@@ -37,6 +38,12 @@ func (fakeBackend) StartRecording(context.Context) ([]byte, error) {
 }
 func (fakeBackend) StopRecording(context.Context, bool) ([]byte, error) {
 	return []byte(`{"status":"saved"}`), nil
+}
+func (fakeBackend) RecordingState(context.Context) ([]byte, error) {
+	return []byte(`{"active":false}`), nil
+}
+func (fakeBackend) ScreenshotFile(_ context.Context, name string) ([]byte, error) {
+	return []byte("\x89PNG\r\n\x1a\nsaved:" + name), nil
 }
 func (fakeBackend) RecordingRecovery(context.Context) ([]byte, error) {
 	return []byte(`{"rawPath":null,"exists":false,"sizeBytes":0,"recordingActive":false}`), nil
@@ -55,6 +62,20 @@ func (fakeBackend) TerminalSend(context.Context, string, string, bool) ([]byte, 
 }
 func (fakeBackend) DestroyTerminal(context.Context, string) ([]byte, error) {
 	return []byte(`{"status":"destroyed"}`), nil
+}
+func (fakeBackend) OpenURL(_ context.Context, target string) ([]byte, error) {
+	return []byte(`{"url":"` + target + `","windowId":1,"focused":true}`), nil
+}
+
+// recordingBackend captures the action batches applied through the relay.
+type recordingBackend struct {
+	fakeBackend
+	applied []relay.Action
+}
+
+func (r *recordingBackend) Apply(_ context.Context, _ string, actions []relay.Action) error {
+	r.applied = append(r.applied, actions...)
+	return nil
 }
 
 func TestComputerToolReturnsMCPImageContent(t *testing.T) {
@@ -86,6 +107,25 @@ func TestComputerToolReturnsMCPImageContent(t *testing.T) {
 	image, ok := result.Content[1].(*mcp.ImageContent)
 	if !ok || image.MIMEType != "image/png" || string(image.Data[:8]) != "\x89PNG\r\n\x1a\n" {
 		t.Fatalf("image content = %#v", result.Content[1])
+	}
+}
+
+func TestScreenshotProxyServesSavedPNG(t *testing.T) {
+	service := computer.NewService(fakeBackend{}, "coddy-test")
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/screenshots/shot.png", nil)
+	req.SetPathValue("name", "shot.png")
+	recorder := httptest.NewRecorder()
+
+	ScreenshotProxyHandler(service).ServeHTTP(recorder, req)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Content-Type"); got != "image/png" {
+		t.Fatalf("content-type = %q", got)
+	}
+	if !strings.Contains(recorder.Body.String(), "saved:shot.png") {
+		t.Fatalf("body = %q", recorder.Body.String())
 	}
 }
 
@@ -343,6 +383,185 @@ func TestRecordScreenRecoveryMode(t *testing.T) {
 	}
 	if !strings.Contains(text.Text, "recovery") {
 		t.Fatalf("text = %q, want recovery info", text.Text)
+	}
+}
+
+func dialInMemory(t *testing.T, server *mcp.Server) *mcp.ClientSession {
+	t.Helper()
+	ctx := context.Background()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { serverSession.Close() })
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { clientSession.Close() })
+	return clientSession
+}
+
+func TestComputerSchemaDeclaresPlainArrayCoordinates(t *testing.T) {
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "coddy-test")))
+	result, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema map[string]any
+	for _, tool := range result.Tools {
+		if tool.Name != "computer" {
+			continue
+		}
+		encoded, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(encoded, &schema); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if schema == nil {
+		t.Fatal("computer tool not listed")
+	}
+	props, _ := schema["properties"].(map[string]any)
+	for _, name := range []string{"coordinate", "start_coordinate"} {
+		field, _ := props[name].(map[string]any)
+		if field["type"] != "array" {
+			t.Fatalf("%s type = %v, want a plain array so clients emit [x, y]", name, field["type"])
+		}
+		if field["minItems"] != float64(2) || field["maxItems"] != float64(2) {
+			t.Fatalf("%s bounds = %v/%v, want 2/2", name, field["minItems"], field["maxItems"])
+		}
+	}
+}
+
+func TestComputerToolAcceptsItemWrappedCoordinate(t *testing.T) {
+	backend := &recordingBackend{}
+	session := dialInMemory(t, New(computer.NewService(backend, "coddy-test")))
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "computer",
+		// The XML-style tool-call serialization some MCP clients emit wraps
+		// arrays as {"item": [...]} and elements as strings.
+		Arguments: map[string]any{
+			"action":     "mouse_move",
+			"coordinate": map[string]any{"item": []any{"525", "649"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		text, _ := result.Content[0].(*mcp.TextContent)
+		t.Fatalf("call returned error: %v", text)
+	}
+	var last *relay.Action
+	for i := range backend.applied {
+		if backend.applied[i].Type == "move" {
+			last = &backend.applied[i]
+		}
+	}
+	if last == nil || last.X != 525 || last.Y != 649 {
+		t.Fatalf("moves = %+v, want final move to (525, 649)", backend.applied)
+	}
+}
+
+func TestComputerToolAcceptsNestedArrayCoordinateDeterministically(t *testing.T) {
+	backend := &recordingBackend{}
+	session := dialInMemory(t, New(computer.NewService(backend, "coddy-test")))
+	// The serializer wraps the pair in an extra list level on some calls;
+	// every repetition of the same wire form must decode the same way.
+	for attempt := 0; attempt < 20; attempt++ {
+		backend.applied = nil
+		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "computer",
+			Arguments: map[string]any{
+				"action":     "mouse_move",
+				"coordinate": []any{[]any{525, 649}},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.IsError {
+			text, _ := result.Content[0].(*mcp.TextContent)
+			t.Fatalf("attempt %d returned error: %v", attempt, text)
+		}
+		var last *relay.Action
+		for i := range backend.applied {
+			if backend.applied[i].Type == "move" {
+				last = &backend.applied[i]
+			}
+		}
+		if last == nil || last.X != 525 || last.Y != 649 {
+			t.Fatalf("attempt %d moves = %+v, want final move to (525, 649)", attempt, backend.applied)
+		}
+	}
+}
+
+func TestComputerToolAcceptsXYObjectCoordinate(t *testing.T) {
+	backend := &recordingBackend{}
+	session := dialInMemory(t, New(computer.NewService(backend, "coddy-test")))
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "computer",
+		Arguments: map[string]any{
+			"action":     "mouse_move",
+			"coordinate": map[string]any{"x": 300, "y": 200},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		text, _ := result.Content[0].(*mcp.TextContent)
+		t.Fatalf("call returned error: %v", text)
+	}
+	var last *relay.Action
+	for i := range backend.applied {
+		if backend.applied[i].Type == "move" {
+			last = &backend.applied[i]
+		}
+	}
+	if last == nil || last.X != 300 || last.Y != 200 {
+		t.Fatalf("moves = %+v, want final move to (300, 200)", backend.applied)
+	}
+}
+
+func TestComputerToolRejectsUnknownArguments(t *testing.T) {
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "coddy-test")))
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "computer",
+		Arguments: map[string]any{"action": "screenshot", "bogus": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatal("expected an isError result for an unknown argument")
+	}
+	text, _ := result.Content[0].(*mcp.TextContent)
+	if !strings.Contains(text.Text, `unknown argument "bogus"`) {
+		t.Fatalf("text = %q", text.Text)
+	}
+}
+
+func TestComputerToolOpenURLAction(t *testing.T) {
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "coddy-test")))
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "computer",
+		Arguments: map[string]any{"action": "open_url", "url": "http://127.0.0.1:8077"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("open_url returned error: %#v", result.Content[0])
+	}
+	text, _ := result.Content[0].(*mcp.TextContent)
+	if !strings.Contains(text.Text, "http://127.0.0.1:8077") {
+		t.Fatalf("text = %q", text.Text)
 	}
 }
 

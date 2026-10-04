@@ -57,14 +57,15 @@ python3 scripts/relayctl.py input --agent-id demo --actions '[
 The input endpoint also supports `drag` with start/end coordinates, `button`
 with `state` set to `down` or `up`, `hold_key` with a bounded duration, and
 `wait`. Pointer paths use a blocking friction-like ease-in/ease-out curve;
-`type` is emitted as short interruptible deltas (up to 48 Unicode characters,
-preferring word boundaries) at 50 ms per character. Clicks and key chords leave
+`type` is emitted as short interruptible deltas (up to 12 Unicode characters,
+preferring word boundaries) at roughly 110 ms per character. Clicks and key chords leave
 a short blocking settle pause. Prefer `drag` over manually separating mouse
 down/move/up because it guarantees a release even when an intermediate step
 fails.
 
-The activity-driven 200% showcase camera follows every successful AI pointer action
-automatically in both observer views and saved recordings. Do not plan or issue a
+The activity-driven 200% showcase camera follows successful AI pointer moves,
+clicks, drags, and button actions automatically in both observer views and saved
+recordings; scrolling does not activate or reposition it. Do not plan or issue a
 separate zoom action; normal input remains in the 1440×900 coordinate contract.
 
 Use absolute coordinates in the 1440×900 framebuffer. Use AT-SPI bounds when

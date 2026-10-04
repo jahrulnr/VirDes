@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import threading
@@ -9,6 +10,18 @@ from collections.abc import Callable
 from typing import Protocol
 
 from .domain import ConflictError, ControlLease, ValidationError
+
+
+def _split_by_ascii(text: str) -> list[tuple[bool, str]]:
+    """Group text into maximal runs of ASCII vs non-ASCII characters."""
+    runs: list[tuple[bool, str]] = []
+    for char in text:
+        ascii_char = ord(char) < 128
+        if runs and runs[-1][0] == ascii_char:
+            runs[-1] = (ascii_char, runs[-1][1] + char)
+        else:
+            runs.append((ascii_char, char))
+    return runs
 
 
 class CommandRunner(Protocol):
@@ -22,6 +35,10 @@ class CommandRunner(Protocol):
 
 
 class SubprocessRunner:
+    # xdotool parses text and key names through the process locale; a UTF-8
+    # locale keeps it from rejecting or mangling non-ASCII input.
+    CHILD_LOCALE = {"LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._current: subprocess.Popen[bytes] | None = None
@@ -34,7 +51,7 @@ class SubprocessRunner:
         with self._lock:
             if cancelled is not None and cancelled():
                 raise ConflictError("desktop input was preempted")
-            process = subprocess.Popen(command)
+            process = subprocess.Popen(command, env={**os.environ, **self.CHILD_LOCALE})
             self._current = process
         try:
             return_code = process.wait(timeout=15)
@@ -67,10 +84,10 @@ class SubprocessRunner:
 class InputController:
     BUTTONS = {"left": "1", "middle": "2", "right": "3"}
     KEY_PATTERN = re.compile(r"^[A-Za-z0-9_]+$")
-    TEXT_DELAY_MS = 50
+    TEXT_DELAY_MS = 110
     # The xdotool version in the desktop image halves --delay once for key-down
     # and once again for key-up. Double the wire value to keep the effective
-    # inter-character delay at the user-facing 50 ms target.
+    # inter-character delay at the user-facing 110 ms target.
     XDOTOOL_TEXT_DELAY_MS = TEXT_DELAY_MS * 2
 
     # Canonical X11 keysyms xdotool accepts. Names outside this map (after
@@ -160,15 +177,16 @@ class InputController:
         assert isinstance(actions, list)
         with self._state_lock:
             generation = self._generation
-        for action, command in zip(actions, commands, strict=True):
+        for action, action_commands in zip(actions, commands, strict=True):
             self._assert_active(owner_id, generation)
             assert isinstance(action, dict)
             self._mark_held(action)
             try:
-                self.runner.run(
-                    command,
-                    lambda: self._cancelled(generation),
-                )
+                for command in action_commands:
+                    self.runner.run(
+                        command,
+                        lambda: self._cancelled(generation),
+                    )
             except Exception:
                 self._release_held()
                 if self._cancelled(generation):
@@ -188,7 +206,9 @@ class InputController:
                 observer(int(action["x"]), int(action["y"]))
             elif action_type == "drag":
                 observer(int(action["toX"]), int(action["toY"]))
-            elif action_type in {"click", "scroll", "button"}:
+            elif action_type in {"click", "button"}:
+                # Scrolling is excluded on purpose: it never moves the pointer,
+                # so letting it report would zoom the observer view for nothing.
                 observer(None, None)
         except Exception as error:
             # The X action has already succeeded. Surfacing a camera failure as
@@ -257,21 +277,24 @@ class InputController:
         except (OSError, subprocess.SubprocessError):
             pass
 
-    def _validate_batch(self, actions: object) -> list[list[str]]:
+    def _validate_batch(self, actions: object) -> list[list[list[str]]]:
         if not isinstance(actions, list) or not 1 <= len(actions) <= 50:
             raise ValidationError("actions must contain between 1 and 50 items")
-        return [self._command_for(action) for action in actions]
+        return [self._commands_for(action) for action in actions]
 
-    def _command_for(self, action: object) -> list[str]:
+    def _commands_for(self, action: object) -> list[list[str]]:
         if not isinstance(action, dict):
             raise ValidationError("each action must be an object")
+        if action.get("type") == "text":
+            return self._text(action)
+        return [self._command_for(action)]
+
+    def _command_for(self, action: dict[object, object]) -> list[str]:
         action_type = action.get("type")
         if action_type == "move":
             return self._move(action)
         if action_type == "click":
             return self._click(action)
-        if action_type == "text":
-            return self._text(action)
         if action_type == "key":
             return self._key(action)
         if action_type == "scroll":
@@ -319,25 +342,56 @@ class InputController:
         command.append(self.BUTTONS[button])
         return command
 
-    def _text(self, action: dict[object, object]) -> list[str]:
+    # The xdotool build in the desktop image cannot emit non-ASCII through
+    # `type` at all (it drops every non-ASCII character), while `key U<hex>`
+    # reaches the full Unicode range. Text is therefore segmented: ASCII runs
+    # go through `type` for human-visible pacing, and each run of non-ASCII
+    # characters becomes one `key U<hex>...` sequence.
+    UNICODE_KEYS_PER_CALL = 32
+
+    def _text(self, action: dict[object, object]) -> list[list[str]]:
         value = action.get("text")
         if not isinstance(value, str) or not 1 <= len(value) <= 4096:
             raise ValidationError("text must contain between 1 and 4096 characters")
-        return [
-            "xdotool",
-            "type",
-            "--clearmodifiers",
-            "--delay",
-            str(self.XDOTOOL_TEXT_DELAY_MS),
-            "--",
-            value,
-        ]
+        commands: list[list[str]] = []
+        for ascii_run, chunk in _split_by_ascii(value):
+            if ascii_run:
+                commands.append(
+                    [
+                        "xdotool",
+                        "type",
+                        "--clearmodifiers",
+                        "--delay",
+                        str(self.XDOTOOL_TEXT_DELAY_MS),
+                        "--",
+                        chunk,
+                    ]
+                )
+                continue
+            for index in range(0, len(chunk), self.UNICODE_KEYS_PER_CALL):
+                keysyms = [f"U{ord(char):04X}" for char in chunk[index:index + self.UNICODE_KEYS_PER_CALL]]
+                commands.append(
+                    [
+                        "xdotool",
+                        "key",
+                        "--clearmodifiers",
+                        "--delay",
+                        str(self.XDOTOOL_TEXT_DELAY_MS),
+                        *keysyms,
+                    ]
+                )
+        return commands
 
     def _key(self, action: dict[object, object]) -> list[str]:
         keys = action.get("keys")
         if not isinstance(keys, list) or not 1 <= len(keys) <= 5:
             raise ValidationError("keys must contain between 1 and 5 names")
         resolved = [self._key_name(name, "key") for name in keys]
+        if len(resolved) > 1:
+            # In a chord a single uppercase letter means its base key:
+            # ctrl+L should act as ctrl+l, not ctrl+shift+l. The shifted
+            # keysym remains expressible as ctrl+shift+l.
+            resolved = [name.lower() if len(name) == 1 else name for name in resolved]
         return ["xdotool", "key", "--clearmodifiers", "+".join(resolved)]
 
     def _scroll(self, action: dict[object, object]) -> list[str]:

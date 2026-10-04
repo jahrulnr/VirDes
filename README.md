@@ -34,7 +34,8 @@ audience needs to see what the agent sees—and step in when judgment matters.
   hidden so the browser opens ready for work.
 - A quiet stage with only centered **Take control**; the lease, tools, and
   activity live in a sidebar, while an automatic 200% showcase camera follows
-  every successful AI pointer action without adding another agent tool.
+  AI pointer movement, clicks, drags, and button actions, but not scrolling,
+  without adding another agent tool.
 - Persistent home, a shared `~/workspace` the human can browse, approved-install
   state, and Coddy conversations across normal container recreation.
 - An in-container `os-operator` skill and `relayctl.py` client for AI agents.
@@ -114,15 +115,16 @@ or input request, so a well-behaved operator stops immediately.
 Coddy reaches the desktop through an internal Streamable HTTP MCP server. Its
 `computer` tool exposes screenshot, smooth pointer movement, clicks and drag,
 mouse down/up, cursor position, typing, key chords, hold-key, four-direction
-scroll, wait, and release-control. The runtime automatically moves its activity-driven 200%
-showcase camera after successful pointer actions, so the AI does not select or
-manage a separate presentation tool. Camera retargets ease for 240 ms from the
-currently visible position and are baked into saved 30 fps recordings. Click and
-scroll may omit coordinates to act at the current pointer. Pointer paths use a friction-like ease-in/ease-out curve;
-text is sent as small blocking deltas, preferring word boundaries, with a 50 ms
-per-character delay. MCP clicks and key chords leave a short blocking settle
-pause so window and page transitions remain legible. `wait` holds the agent lease
-so a human takeover can cancel it. `ui_inspect` returns a bounded AT-SPI tree.
+scroll, wait, and release-control. Successful pointer moves, clicks, drags, and
+button actions update the activity-driven 200% showcase camera; scrolling does
+not move or activate it. Camera retargets ease for 240 ms from the currently
+visible position and are baked into saved 30 fps recordings. Click and scroll may
+omit coordinates to act at the current pointer. Pointer paths use a friction-like
+ease-in/ease-out curve. Text is sent as small blocking deltas of up to 12
+Unicode characters, preferring word boundaries, with a 110 ms per-character
+delay. MCP clicks and key chords leave a short blocking settle pause so window
+and page transitions remain legible. `wait` holds the agent lease so a human
+takeover can cancel it. `ui_inspect` returns a bounded AT-SPI tree.
 
 For browser work, Coddy also has a `playwright` MCP server on container loopback.
 Use it for DOM locators, browser console/network inspection, and browser-level

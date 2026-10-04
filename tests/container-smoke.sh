@@ -138,8 +138,23 @@ curl -fsS -H "$relay_auth" "$relay_base/api/v1/accessibility" \
   | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["role"] == "desktop frame"'
 
 curl -fsS "$relay_base/metrics" | rg -q 'relay_info'
-curl -fsS "$relay_base/api/v1/health" \
-  | python3 -c 'import json,sys; data=json.load(sys.stdin); assert "recording" in data and "streaming" in data; assert data["showcase"]["zoom"] == 2.0; assert data["showcase"]["pivot"] == {"x": 400, "y": 300}'
+relay_showcase_ok=0
+for _ in 1 2 3 4 5; do
+  curl -fsS -X POST \
+    -H "$relay_auth" -H 'Content-Type: application/json' \
+    -d '{"agentId":"container-smoke"}' \
+    "$relay_base/api/v1/control/agent/claim" >/dev/null
+  curl -fsS -X POST \
+    -H "$relay_auth" -H 'Content-Type: application/json' \
+    -d '{"agentId":"container-smoke","actions":[{"type":"move","x":400,"y":300}]}' \
+    "$relay_base/api/v1/input" >/dev/null
+  if curl -fsS "$relay_base/api/v1/health" \
+    | python3 -c 'import json,sys; data=json.load(sys.stdin); assert "recording" in data and "streaming" in data; assert data["showcase"]["zoom"] == 2.0; assert data["showcase"]["pivot"] == {"x": 400, "y": 300}'; then
+    relay_showcase_ok=1
+    break
+  fi
+done
+[ "$relay_showcase_ok" = 1 ]
 
 curl -fsS -X POST \
   -H "$relay_auth" -H 'Content-Type: application/json' \

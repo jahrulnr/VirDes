@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -144,6 +145,38 @@ func (c *Client) ControlState(ctx context.Context) ([]byte, error) {
 	return readLimited(response.Body, maxResponseBytes)
 }
 
+// RecordingState returns the recorder state document, including the render
+// job status a SAVE stop left running in the background.
+func (c *Client) RecordingState(ctx context.Context) ([]byte, error) {
+	response, err := c.request(ctx, http.MethodGet, "/api/v1/recording", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return readLimited(response.Body, maxResponseBytes)
+}
+
+// ScreenshotFile downloads a screenshot previously persisted under the
+// relay screenshots directory (POST /api/v1/screenshot/save returns its name
+// and downloadPath).
+func (c *Client) ScreenshotFile(ctx context.Context, name string) ([]byte, error) {
+	if name == "" || strings.ContainsAny(name, "/\\") || name == "." || name == ".." {
+		return nil, fmt.Errorf("invalid screenshot name %q", name)
+	}
+	response, err := c.request(ctx, http.MethodGet, "/api/v1/screenshots/"+name, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return readLimited(response.Body, maxResponseBytes)
+}
+
 func (c *Client) StartRecording(ctx context.Context) ([]byte, error) {
 	response, err := c.request(ctx, http.MethodPost, "/api/v1/recording/start", map[string]any{})
 	if err != nil {
@@ -172,16 +205,51 @@ func (c *Client) StopRecording(ctx context.Context, discard bool) ([]byte, error
 	return readLimited(response.Body, maxResponseBytes)
 }
 
-func (c *Client) SaveScreenshot(ctx context.Context, path string) ([]byte, error) {
-	response, err := c.request(ctx, http.MethodPost, "/api/v1/screenshot/save", map[string]any{"path": path})
+// SaveScreenshot asks the desktop to capture one frame, persist it at path,
+// and echo the saved PNG back. The returned metadata drops the image payload;
+// the returned bytes are exactly what was written to disk, so a caller showing
+// them can never drift from the persisted frame the way a second capture could.
+func (c *Client) SaveScreenshot(ctx context.Context, path string) ([]byte, []byte, error) {
+	response, err := c.request(ctx, http.MethodPost, "/api/v1/screenshot/save", map[string]any{
+		"path":         path,
+		"includeImage": true,
+	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer response.Body.Close()
 	if err := responseError(response); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return readLimited(response.Body, maxResponseBytes)
+	data, err := readLimited(response.Body, maxResponseBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, nil, fmt.Errorf("decode screenshot save response: %w", err)
+	}
+	rawPNG, ok := document["pngBase64"]
+	if !ok {
+		return nil, nil, fmt.Errorf("screenshot save response is missing the saved image")
+	}
+	var encoded string
+	if err := json.Unmarshal(rawPNG, &encoded); err != nil {
+		return nil, nil, fmt.Errorf("screenshot save response carried an invalid image payload")
+	}
+	image, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, nil, fmt.Errorf("decode saved screenshot image: %w", err)
+	}
+	if len(image) < 8 || string(image[:8]) != "\x89PNG\r\n\x1a\n" {
+		return nil, nil, fmt.Errorf("desktop saved an invalid PNG screenshot")
+	}
+	delete(document, "pngBase64")
+	metadata, err := json.Marshal(document)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode screenshot save metadata: %w", err)
+	}
+	return metadata, image, nil
 }
 
 func (c *Client) RecordingRecovery(ctx context.Context) ([]byte, error) {
@@ -241,6 +309,19 @@ func (c *Client) TerminalSend(ctx context.Context, name, text string, enter bool
 		"text":  text,
 		"enter": enter,
 	})
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return readLimited(response.Body, maxResponseBytes)
+}
+
+// OpenURL asks the desktop session to open a new browser window on the URL.
+func (c *Client) OpenURL(ctx context.Context, target string) ([]byte, error) {
+	response, err := c.request(ctx, http.MethodPost, "/api/v1/apps/open", map[string]any{"url": target})
 	if err != nil {
 		return nil, err
 	}

@@ -16,6 +16,18 @@ class TerminalValidationError(TerminalError):
     """Input failed validation."""
 
 
+class TerminalNotFoundError(TerminalError):
+    """The named session does not exist (destroyed, or the tmux server stopped)."""
+
+
+_NOT_FOUND_MARKERS = (
+    "can't find session",
+    "can't find pane",
+    "can't find window",
+    "no server running",
+)
+
+
 SESSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 MAX_CAPTURE_LINES = 200
 MAX_CAPTURE_BYTES = 64 * 1024
@@ -53,6 +65,8 @@ class TmuxBridge:
         )
         if check and result.returncode != 0:
             detail = (result.stderr or result.stdout or "tmux command failed").strip()
+            if any(marker in detail for marker in _NOT_FOUND_MARKERS):
+                raise TerminalNotFoundError(detail[:240])
             raise TerminalError(detail[:240])
         return result
 
@@ -161,20 +175,23 @@ class TmuxBridge:
     def send(self, name: str, text: str, *, enter: bool = True) -> dict[str, object]:
         if not SESSION_PATTERN.fullmatch(name):
             raise TerminalValidationError("session name must be 1-32 alphanumeric, dash, or underscore")
-        if not text or len(text.encode("utf-8")) > MAX_INPUT_BYTES:
-            raise TerminalValidationError(f"text must contain between 1 and {MAX_INPUT_BYTES} bytes")
-        self._run(
-            [
-                "tmux",
-                "-S",
-                str(self.socket_path),
-                "send-keys",
-                "-t",
-                name,
-                "-l",
-                text,
-            ]
-        )
+        if not text and not enter:
+            raise TerminalValidationError("send requires text or enter")
+        if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
+            raise TerminalValidationError(f"text must contain at most {MAX_INPUT_BYTES} bytes")
+        if text:
+            self._run(
+                [
+                    "tmux",
+                    "-S",
+                    str(self.socket_path),
+                    "send-keys",
+                    "-t",
+                    name,
+                    "-l",
+                    text,
+                ]
+            )
         if enter:
             self._run(["tmux", "-S", str(self.socket_path), "send-keys", "-t", name, "Enter"])
         return {"name": name, "bytesSent": len(text.encode("utf-8")), "enter": enter}

@@ -3,8 +3,10 @@ package computer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"strings"
 	"time"
 	"unicode"
@@ -17,7 +19,9 @@ const (
 	moveStepPixels = 40
 	maxMoveSteps   = 24
 	moveDelayMS    = 24
-	textDeltaRunes = 48
+	// Word-sized text deltas keep each character landing at a readable cadence
+	// and bound every blocking input request so a human takeover can interrupt.
+	textDeltaRunes = 12
 	// Leave a short, visible settling window after a discrete AI interaction so
 	// page and window state changes are readable during a showcase.
 	actionSettleDelayMS = 180
@@ -30,31 +34,34 @@ type Relay interface {
 	Apply(context.Context, string, []relay.Action) error
 	Heartbeat(context.Context, string) error
 	Screenshot(context.Context) ([]byte, error)
-	SaveScreenshot(context.Context, string) ([]byte, error)
+	SaveScreenshot(context.Context, string) ([]byte, []byte, error)
+	ScreenshotFile(context.Context, string) ([]byte, error)
 	Accessibility(context.Context) ([]byte, error)
 	Cursor(context.Context) (relay.CursorPosition, error)
 	Release(context.Context, string) error
 	ControlState(context.Context) ([]byte, error)
 	StartRecording(context.Context) ([]byte, error)
 	StopRecording(context.Context, bool) ([]byte, error)
+	RecordingState(context.Context) ([]byte, error)
 	RecordingRecovery(context.Context) ([]byte, error)
 	ListTerminals(context.Context) ([]byte, error)
 	CreateTerminal(context.Context, string, string) ([]byte, error)
 	TerminalCapture(context.Context, string) ([]byte, error)
 	TerminalSend(context.Context, string, string, bool) ([]byte, error)
 	DestroyTerminal(context.Context, string) ([]byte, error)
+	OpenURL(context.Context, string) ([]byte, error)
 }
 
 type RecordInput struct {
-	Mode string `json:"mode" jsonschema:"required,START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, or RECOVERY"`
+	Mode string `json:"mode" jsonschema:"required,START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, RENDER_STATUS, or RECOVERY"`
 }
 
 type TerminalInput struct {
 	Action string `json:"action" jsonschema:"required,list, create, capture, send, or destroy"`
 	Name   string `json:"name,omitempty" jsonschema:"terminal session name"`
-	Text   string `json:"text,omitempty" jsonschema:"text to send for send action"`
+	Text   string `json:"text,omitempty" jsonschema:"text to send for send action; may be empty when enter is true"`
 	Cwd    string `json:"cwd,omitempty" jsonschema:"working directory for create action"`
-	Enter  bool   `json:"enter,omitempty" jsonschema:"press Enter after send action"`
+	Enter  *bool  `json:"enter,omitempty" jsonschema:"press Enter after send action; default true"`
 }
 
 type Input struct {
@@ -67,6 +74,7 @@ type Input struct {
 	ScrollDirection string  `json:"scroll_direction,omitempty" jsonschema:"up, down, left, or right"`
 	ScrollAmount    int     `json:"scroll_amount,omitempty" jsonschema:"scroll detents from 1 to 10"`
 	SavePath        string  `json:"save_path,omitempty" jsonschema:"optional,absolute file path to save screenshot to disk; when set, screenshot is saved and path is returned"`
+	URL             string  `json:"url,omitempty" jsonschema:"http or https URL for open_url; opens a new Chromium window on it inside the desktop session"`
 }
 
 type Result struct {
@@ -87,16 +95,18 @@ func NewService(backend Relay, agentID string) *Service {
 func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 	switch input.Action {
 	case "screenshot":
+		if input.SavePath != "" {
+			// One capture serves the MCP image and the file: relaying the saved
+			// bytes back keeps the observation identical to what hit the disk.
+			data, png, err := s.relay.SaveScreenshot(ctx, input.SavePath)
+			if err != nil {
+				return Result{}, err
+			}
+			return Result{Text: "Screenshot saved to " + input.SavePath + ". " + string(data), PNG: png, MIMEType: "image/png"}, nil
+		}
 		png, err := s.relay.Screenshot(ctx)
 		if err != nil {
 			return Result{}, err
-		}
-		if input.SavePath != "" {
-			data, saveErr := s.relay.SaveScreenshot(ctx, input.SavePath)
-			if saveErr != nil {
-				return Result{Text: "Current desktop screenshot.", PNG: png, MIMEType: "image/png"}, saveErr
-			}
-			return Result{Text: "Screenshot saved to " + input.SavePath + ". " + string(data), PNG: png, MIMEType: "image/png"}, nil
 		}
 		return Result{Text: "Current desktop screenshot.", PNG: png, MIMEType: "image/png"}, nil
 	case "cursor_position":
@@ -141,13 +151,21 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		return Result{Text: fmt.Sprintf("Dragged from (%d, %d) to (%d, %d).", start[0], start[1], end[0], end[1])}, nil
 	case "left_mouse_down", "left_mouse_up":
 		state := strings.TrimPrefix(input.Action, "left_mouse_")
-		if err := s.relay.Apply(ctx, s.agentID, []relay.Action{{Type: "button", Button: "left", State: state}}); err != nil {
+		actions, target, err := s.moveToOptional(ctx, input.Coordinate, "coordinate")
+		if err != nil {
 			return Result{}, err
 		}
-		return Result{Text: "Left mouse button " + state + "."}, nil
+		actions = append(actions, relay.Action{Type: "button", Button: "left", State: state})
+		if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
+			return Result{}, err
+		}
+		if target != nil {
+			return Result{Text: fmt.Sprintf("Left mouse button %s at (%d, %d).", state, target[0], target[1])}, nil
+		}
+		return Result{Text: "Left mouse button " + state + " at the current pointer."}, nil
 	case "type":
-		if input.Text == "" || len(input.Text) > 4096 {
-			return Result{}, fmt.Errorf("text must contain between 1 and 4096 bytes")
+		if input.Text == "" || utf8.RuneCountInString(input.Text) > 4096 {
+			return Result{}, fmt.Errorf("text must contain between 1 and 4096 characters")
 		}
 		if err := s.streamText(ctx, input.Text); err != nil {
 			return Result{}, err
@@ -194,6 +212,15 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		return Result{Text: fmt.Sprintf("Waited %.3f seconds.", input.Duration)}, nil
 	case "wait_for_idle":
 		return s.waitForIdle(ctx, input.Duration)
+	case "open_url":
+		if input.URL == "" {
+			return Result{}, fmt.Errorf("open_url requires a url")
+		}
+		data, err := s.relay.OpenURL(ctx, input.URL)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Text: "Opened desktop browser window. " + string(data)}, nil
 	case "release_control":
 		if err := s.relay.Release(ctx, s.agentID); err != nil {
 			return Result{}, err
@@ -202,6 +229,12 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 	default:
 		return Result{}, fmt.Errorf("unsupported computer action %q", input.Action)
 	}
+}
+
+// ScreenshotFile returns a PNG previously saved under the relay screenshots
+// directory so MCP-only clients can fetch the raw framebuffer over HTTP.
+func (s *Service) ScreenshotFile(ctx context.Context, name string) ([]byte, error) {
+	return s.relay.ScreenshotFile(ctx, name)
 }
 
 func (s *Service) Inspect(ctx context.Context) (json.RawMessage, error) {
@@ -252,6 +285,23 @@ func (s *Service) DesktopInfo(ctx context.Context) (json.RawMessage, error) {
 	return combined, nil
 }
 
+// saveRenderWait bounds how long a SAVE_RECORDING call waits for the
+// background showcase render before returning a pollable "rendering" status.
+// It stays comfortably below the MCP listener write timeout and typical MCP
+// client deadlines; longer renders are followed up via RENDER_STATUS.
+var saveRenderWait = 80 * time.Second
+
+var saveRenderPoll = 2 * time.Second
+
+type renderJob struct {
+	Status     string `json:"status"`
+	Path       string `json:"path,omitempty"`
+	RawPath    string `json:"rawPath,omitempty"`
+	SizeBytes  int64  `json:"sizeBytes,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
 func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, error) {
 	switch input.Mode {
 	case "START_RECORDING":
@@ -263,7 +313,22 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 	case "SAVE_RECORDING":
 		data, err := s.relay.StopRecording(ctx, false)
 		if err != nil {
+			// A repeated save after the capture already stopped reports the
+			// tracked render instead of a bare conflict.
+			var apiErr *relay.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict {
+				if result, ok := s.lastRenderResult(ctx); ok {
+					return result, nil
+				}
+			}
 			return Result{}, err
+		}
+		status, err := stopStatus(data)
+		if err != nil {
+			return Result{}, err
+		}
+		if status == "rendering" {
+			return s.awaitRender(ctx, data)
 		}
 		return Result{Text: "Screen recording saved. " + string(data)}, nil
 	case "DISCARD_RECORDING":
@@ -272,6 +337,12 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 			return Result{}, err
 		}
 		return Result{Text: "Screen recording discarded. " + string(data)}, nil
+	case "RENDER_STATUS":
+		data, err := s.renderState(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Text: "Recording render status. " + data}, nil
 	case "RECOVERY":
 		data, err := s.relay.RecordingRecovery(ctx)
 		if err != nil {
@@ -279,8 +350,109 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 		}
 		return Result{Text: "Recording recovery info. " + string(data)}, nil
 	default:
-		return Result{}, fmt.Errorf("mode must be START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, or RECOVERY")
+		return Result{}, fmt.Errorf("mode must be START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, RENDER_STATUS, or RECOVERY")
 	}
+}
+
+func stopStatus(data []byte) (string, error) {
+	var document struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		return "", fmt.Errorf("parse recording stop response: %w", err)
+	}
+	return document.Status, nil
+}
+
+func renderFromState(state []byte) (*renderJob, error) {
+	var document struct {
+		Render *renderJob `json:"render"`
+	}
+	if err := json.Unmarshal(state, &document); err != nil {
+		return nil, fmt.Errorf("parse recording state: %w", err)
+	}
+	return document.Render, nil
+}
+
+// renderState returns the recorder state document (including any render job).
+func (s *Service) renderState(ctx context.Context) (string, error) {
+	state, err := s.relay.RecordingState(ctx)
+	if err != nil {
+		return "", err
+	}
+	return string(state), nil
+}
+
+func savedRenderResult(render *renderJob) Result {
+	payload, err := json.Marshal(render)
+	if err != nil {
+		return Result{Text: "Screen recording saved. " + render.Path}
+	}
+	return Result{Text: "Screen recording saved. " + string(payload)}
+}
+
+// awaitRender polls the render job a bounded time so a SAVE_RECORDING call
+// answers before MCP client deadlines even when the render still runs.
+func (s *Service) awaitRender(ctx context.Context, stopped []byte) (Result, error) {
+	deadline := time.Now().Add(saveRenderWait)
+	for {
+		render, err := s.currentRender(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		if result, ok := terminalRenderResult(render); ok {
+			return result, nil
+		}
+		if time.Now().After(deadline) {
+			return Result{Text: "Screen capture stopped; the showcase render is still running in the background. Poll it with record_screen mode=RENDER_STATUS until status is saved, then download the MP4 from /api/v1/recordings/<name>. " + string(stopped)}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		case <-time.After(saveRenderPoll):
+		}
+	}
+}
+
+func (s *Service) currentRender(ctx context.Context) (*renderJob, error) {
+	state, err := s.relay.RecordingState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return renderFromState(state)
+}
+
+func terminalRenderResult(render *renderJob) (Result, bool) {
+	if render == nil {
+		return Result{}, false
+	}
+	switch render.Status {
+	case "saved":
+		return savedRenderResult(render), true
+	case "failed":
+		return Result{
+			Text: "Showcase render failed; the raw framebuffer capture is retained. " +
+				render.Error + " Recover it with record_screen mode=RECOVERY, which reports a downloadPath.",
+		}, true
+	}
+	return Result{}, false
+}
+
+// lastRenderResult answers a repeated SAVE_RECORDING after the capture is
+// already stopped: report the tracked render when one exists.
+func (s *Service) lastRenderResult(ctx context.Context) (Result, bool) {
+	render, err := s.currentRender(ctx)
+	if err != nil || render == nil {
+		return Result{}, false
+	}
+	if result, ok := terminalRenderResult(render); ok {
+		return result, true
+	}
+	payload, err := json.Marshal(render)
+	if err != nil {
+		return Result{}, false
+	}
+	return Result{Text: "Recording already stopped; showcase render still in progress. Poll record_screen mode=RENDER_STATUS until status is saved. " + string(payload)}, true
 }
 
 func (s *Service) Terminal(ctx context.Context, input TerminalInput) (Result, error) {
@@ -310,10 +482,11 @@ func (s *Service) Terminal(ctx context.Context, input TerminalInput) (Result, er
 		}
 		return Result{Text: string(data)}, nil
 	case "send":
-		if input.Name == "" || input.Text == "" {
-			return Result{}, fmt.Errorf("name and text are required for send")
+		enter := input.Enter == nil || *input.Enter
+		if input.Name == "" || (input.Text == "" && !enter) {
+			return Result{}, fmt.Errorf("send requires a name and either text or enter=true")
 		}
-		data, err := s.relay.TerminalSend(ctx, input.Name, input.Text, input.Enter)
+		data, err := s.relay.TerminalSend(ctx, input.Name, input.Text, enter)
 		if err != nil {
 			return Result{}, err
 		}
@@ -699,6 +872,12 @@ func keys(value string) ([]string, error) {
 		resolved, err := keyName(part)
 		if err != nil {
 			return nil, err
+		}
+		if len(parts) > 1 && len(resolved) == 1 {
+			// In a chord a single uppercase letter means its base key:
+			// ctrl+L should act as ctrl+l, not ctrl+shift+l. The shifted
+			// keysym remains expressible as ctrl+shift+l.
+			resolved = strings.ToLower(resolved)
 		}
 		parts[index] = resolved
 	}

@@ -35,6 +35,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     DISPLAY=:0 \
     WIDTH=1440 \
     HEIGHT=900 \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
     XDG_RUNTIME_DIR=/run/user/1000 \
     DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
     NO_AT_BRIDGE=0 \

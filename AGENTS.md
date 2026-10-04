@@ -40,19 +40,28 @@ Manual handoff checklist: `docs/TESTING.md`.
    display size, lease, uptime, recording, and streaming backend.
 2. `ui_inspect` MCP tool (or `GET /api/v1/accessibility`) for structure; fall
    back to a screenshot when canvas / Electron surfaces lack AT-SPI detail.
-3. Screenshot with MCP `computer action=screenshot`; pass `save_path` (absolute
-   `.png` or bare filename → `/tmp/relay-screenshots/` inside the container) to
-   persist a frame, then fetch it with `docker cp` or the `terminal` tool.
+3. Screenshot with MCP `computer action=screenshot`; the image content block is
+   the raw, unzoomed 1440×900 framebuffer (showcase zoom only affects the
+   observer view and saved recordings). Pass `save_path` (absolute `.png` or
+   bare filename → `/tmp/relay-screenshots/` inside the container) to persist a
+   frame — saves under that dir return a `downloadPath`, fetchable via
+   `GET /api/v1/screenshots/{name}` (also proxied on the MCP listeners).
 4. `claim` agent lease, small action batch, observe again.
 5. `heartbeat` every ~8s during long turns; `release` when handing back. Use MCP
    `computer action=wait_for_idle` (default 30s, max 120s) to wait until no
    agent or human holds the lease (e.g. after triggering another agent's turn).
 6. `GET /api/v1/events` or `/api/v1/events/stream` for handoff and control activity when debugging.
-7. Use MCP `terminal` for bounded tmux shell work; use `record_screen` only after
-   human confirmation. If `SAVE_RECORDING` returns 503 (zoompan render limits on
-   very long takes), call `record_screen RECOVERY` (or
-   `GET /api/v1/recording/recovery`) for the retained raw `.source.mp4`, fetch it
-   via `GET /api/v1/recordings/<raw name>` with the operator token, and render or
-   trim it manually.
+7. Use MCP `terminal` for bounded tmux shell work; terminal shells run outside
+   the desktop session, so open browser/GUI windows with `computer
+   action=open_url url=...` instead of launching them from a terminal. Use
+   `record_screen` only after human confirmation. `SAVE_RECORDING` stops capture
+   immediately and renders
+   in the background for long takes: when it answers with a `rendering` status,
+   poll `record_screen RENDER_STATUS` (or `GET /api/v1/recording`, field
+   `render`) until it reports `saved` or `failed`. On `failed` (or a
+   `recording failed`/`SAVE_RECORDING` error), call `record_screen RECOVERY`
+   (or `GET /api/v1/recording/recovery`) for the retained raw `.source.mp4`,
+   fetch it via `GET /api/v1/recordings/<raw name>` with the operator token,
+   and render or trim it manually.
 
 Coordinates are always framebuffer pixels (default 1440×900), not browser scale.

@@ -31,16 +31,23 @@ export default async ({ page }) => {
     return;
   }
 
-  preparedContexts.add(context);
   const pages = context.pages();
   const startPage = pages.find((candidate) => isStartPage(candidate.url()));
   const bootPage = pages.find((candidate) => isBootPage(candidate.url()));
   const targetPage = startPage ?? bootPage;
 
-  // If Chromium restored only real work tabs, do not hijack one of them.
+  // If Chromium restored only real work tabs, do not hijack one of them; the
+  // initial state is settled. When the context has no pages yet, session
+  // restore is still materializing — leave the context unmarked so the next
+  // call retries normalization instead of missing it permanently.
   if (!targetPage) {
+    if (pages.length > 0) {
+      preparedContexts.add(context);
+    }
     return;
   }
+
+  preparedContexts.add(context);
 
   await Promise.all(
     pages

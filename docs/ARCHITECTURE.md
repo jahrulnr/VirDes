@@ -83,8 +83,9 @@ The Go MCP surface intentionally stays small:
 - `ui_inspect` returns a bounded AT-SPI accessibility snapshot.
 
 Showcase framing deliberately is not an MCP tool. The control runtime observes
-successful pointer actions and moves an activity-driven 200% presentation camera around the
-same coordinates, keeping camera decisions out of the model's tool-selection loop.
+successful `move`, `click`, `button`, and `drag` actions, but not `scroll`, and
+moves an activity-driven 200% presentation camera around the same coordinates,
+keeping camera decisions out of the model's tool-selection loop.
 
 Grounding is hybrid. The operator should inspect AT-SPI first, use Playwright
 snapshots for browser DOM/debug data, and use screenshots for canvas, images, or
@@ -92,7 +93,7 @@ incomplete Electron accessibility. Long pointer moves use a capped, blocking
 quintic smootherstep path with a short wait between points inside the Go service,
 so the model chooses an endpoint rather than generating animation frames. Text
 is delivered as separate bounded deltas that prefer word boundaries, and the
-controller types each character with a 50 ms delay. Discrete MCP clicks and key
+controller types each character with a 110 ms delay. Discrete MCP clicks and key
 chords add a short blocking settle pause; every X11 move waits for
 acknowledgement before the next point.
 
@@ -103,10 +104,10 @@ visible, but input cannot enter the desktop until the centered **Take control**
 action succeeds. The lease card, activity, tools, and Coddy task state are static
 sidebar content rather than floating overlays on the framebuffer. Connection and
 showcase camera state remain available to the service/API without redundant
-status badges in the user-facing shell. After each successful AI pointer action,
-the control API publishes a `showcase.camera` event and the web observer smoothly
-changes the transform origin to that framebuffer position with an interruptible
-240 ms ease-out. Retargeting starts from the currently rendered position. Screen
+status badges in the user-facing shell. After each successful AI `move`, `click`,
+`button`, or `drag` action (not `scroll`), the control API publishes a
+`showcase.camera` event and the web observer smoothly changes the transform origin
+to that framebuffer position with an interruptible 240 ms ease-out. Retargeting starts from the currently rendered position. Screen
 recording samples the same curve on the 30 fps timeline and applies it during
 mandatory FFmpeg post-processing, so the saved MP4 contains the framing while AI
 coordinates remain unchanged. Human takeover switches to 1:1 without a

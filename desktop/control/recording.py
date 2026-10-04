@@ -8,6 +8,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +29,18 @@ ZOOM_MAX_EXPRESSION_POINTS = 72
 ZOOM_KEYFRAME_PROBE_TIMEOUT_SECONDS = 60
 ZOOM_CONCAT_TIMEOUT_SECONDS = 300
 
+# Tolerances for the over-budget timeline simplification. A zoom chord
+# error of 0.01 displaces frame edges by <4 px; a 1 px crop error is
+# imperceptible next to encoder noise. Both are far tighter than the
+# uniform stride they replace, which stretched transitions by the stride.
+ZOOM_SIMPLIFY_TOLERANCE = 0.01
+CROP_SIMPLIFY_TOLERANCE = 1.0
+
+# stop() waits this long for the showcase render before returning a
+# "rendering" status. Short takes still answer "saved" in one call; longer
+# renders finish in the background and are reported through the render state.
+RENDER_SYNC_GRACE_SECONDS = 25
+
 
 def render_timeout_seconds(duration_seconds: float) -> int:
     """Bound rendering time while allowing long recordings to finish."""
@@ -47,6 +60,7 @@ class RecordingState:
     active: bool
     startedAtMs: int | None = None
     outputPath: str | None = None
+    render: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         payload: dict[str, object] = {"active": self.active}
@@ -54,6 +68,34 @@ class RecordingState:
             payload["startedAtMs"] = self.startedAtMs
         if self.outputPath is not None:
             payload["outputPath"] = self.outputPath
+        if self.render is not None:
+            payload["render"] = self.render
+        return payload
+
+
+@dataclass(frozen=True)
+class RenderState:
+    """Terminal-or-progress state of one showcase render job."""
+
+    status: str  # "rendering" | "saved" | "failed"
+    path: str | None = None
+    rawPath: str | None = None
+    sizeBytes: int | None = None
+    durationMs: int | None = None
+    error: str | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        payload: dict[str, object] = {"status": self.status}
+        if self.path is not None:
+            payload["path"] = self.path
+        if self.rawPath is not None:
+            payload["rawPath"] = self.rawPath
+        if self.sizeBytes is not None:
+            payload["sizeBytes"] = self.sizeBytes
+        if self.durationMs is not None:
+            payload["durationMs"] = self.durationMs
+        if self.error is not None:
+            payload["error"] = self.error
         return payload
 
 
@@ -81,12 +123,18 @@ def smooth_camera_keyframes(
 
     initial = ordered[0]
     samples = [CameraKeyframe(0.0, initial.crop_x, initial.crop_y, initial.zoom)]
-    transition_started = 0.0
-    transition_end = 0.0
-    transition_from = (float(initial.crop_x), float(initial.crop_y))
-    transition_to = transition_from
-    transition_from_zoom = float(initial.zoom)
-    transition_to_zoom = transition_from_zoom
+    # The crop chase retargets on every camera event, matching the live
+    # transform-origin animation. The zoom ramp only restarts when the target
+    # zoom changes, matching the CSS scale transition: re-emitting the same
+    # zoom value must not stretch the ramp across the whole pointer path.
+    pan_started = 0.0
+    pan_end = 0.0
+    pan_from = (float(initial.crop_x), float(initial.crop_y))
+    pan_to = pan_from
+    zoom_started = 0.0
+    zoom_end = 0.0
+    zoom_from = float(initial.zoom)
+    zoom_to = zoom_from
 
     def transition_end_for(timestamp: float) -> float:
         frame_index = math.floor(
@@ -94,29 +142,23 @@ def smooth_camera_keyframes(
         )
         return max(timestamp, frame_index / RECORDING_FRAME_RATE)
 
-    def position_at(timestamp: float) -> tuple[float, float]:
-        transition_duration = transition_end - transition_started
-        if transition_duration <= 0:
-            return transition_to
-        progress = min(
-            1.0,
-            max(0.0, (timestamp - transition_started) / transition_duration),
-        )
-        eased = 1.0 - (1.0 - progress) ** 3
-        return (
-            transition_from[0] + (transition_to[0] - transition_from[0]) * eased,
-            transition_from[1] + (transition_to[1] - transition_from[1]) * eased,
-        )
-
-    def progress_at(timestamp: float) -> float:
-        transition_duration = transition_end - transition_started
-        if transition_duration <= 0:
+    def eased(start: float, end: float, timestamp: float) -> float:
+        duration = end - start
+        if duration <= 0:
             return 1.0
-        return min(1.0, max(0.0, (timestamp - transition_started) / transition_duration))
+        progress = min(1.0, max(0.0, (timestamp - start) / duration))
+        return 1.0 - (1.0 - progress) ** 3
+
+    def position_at(timestamp: float) -> tuple[float, float]:
+        eased_progress = eased(pan_started, pan_end, timestamp)
+        return (
+            pan_from[0] + (pan_to[0] - pan_from[0]) * eased_progress,
+            pan_from[1] + (pan_to[1] - pan_from[1]) * eased_progress,
+        )
 
     def zoom_at(timestamp: float) -> float:
-        progress = progress_at(timestamp)
-        return transition_from_zoom + (transition_to_zoom - transition_from_zoom) * progress
+        eased_progress = eased(zoom_started, zoom_end, timestamp)
+        return zoom_from + (zoom_to - zoom_from) * eased_progress
 
     event_index = 1
     last_frame_index = max(
@@ -136,12 +178,16 @@ def smooth_camera_keyframes(
         ):
             event = ordered[event_index]
             event_time = max(0.0, event.elapsed_seconds)
-            transition_from = position_at(event_time)
-            transition_to = (float(event.crop_x), float(event.crop_y))
-            transition_from_zoom = zoom_at(event_time)
-            transition_to_zoom = float(event.zoom)
-            transition_started = event_time
-            transition_end = transition_end_for(event_time)
+            pan_from = position_at(event_time)
+            pan_to = (float(event.crop_x), float(event.crop_y))
+            pan_started = event_time
+            pan_end = transition_end_for(event_time)
+            target_zoom = float(event.zoom)
+            if target_zoom != zoom_to:
+                zoom_from = zoom_at(event_time)
+                zoom_to = target_zoom
+                zoom_started = event_time
+                zoom_end = transition_end_for(event_time)
             event_index += 1
 
         position = position_at(timestamp)
@@ -151,7 +197,8 @@ def smooth_camera_keyframes(
         settled_on_target = (
             event_index > 1
             and frame_index == final_frame_index
-            and timestamp >= transition_end
+            and timestamp >= pan_end
+            and timestamp >= zoom_end
         )
         if (
             (sample.crop_x, sample.crop_y) != (previous.crop_x, previous.crop_y)
@@ -192,26 +239,35 @@ class ScreenRecorder:
         self.output_dir = Path(os.environ.get("RELAY_RECORDING_DIR", str(self.OUTPUT_DIR)))
         self._lock = threading.RLock()
         self._process: subprocess.Popen[bytes] | None = None
-        self._rendering = False
         self._started_at = 0.0
         self._raw_path: Path | None = None
         self._output_path: Path | None = None
         self._camera_keyframes: list[CameraKeyframe] = []
+        self._render: RenderState | None = None
+        self._render_thread: threading.Thread | None = None
+        self.on_render_finished: Callable[[dict[str, object]], None] | None = None
 
     def state(self) -> RecordingState:
         with self._lock:
+            render = self._render.as_dict() if self._render is not None else None
             if self._process is None or self._process.poll() is not None:
-                return RecordingState(active=False)
+                return RecordingState(active=False, render=render)
             return RecordingState(
                 active=True,
                 startedAtMs=round(self._started_at * 1000),
                 outputPath=str(self._output_path) if self._output_path else None,
+                render=render,
             )
+
+    def _render_active_locked(self) -> bool:
+        return self._render is not None and self._render.status == "rendering"
 
     def start(self) -> RecordingState:
         with self._lock:
             self._cleanup_finished()
-            if self._rendering or (self._process is not None and self._process.poll() is None):
+            if self._render_active_locked() or (
+                self._process is not None and self._process.poll() is None
+            ):
                 raise RecordingConflictError("a recording is already active")
             self.output_dir.mkdir(parents=True, exist_ok=True)
             suffix = time.strftime("%Y%m%d-%H%M%S")
@@ -245,6 +301,8 @@ class ScreenRecorder:
             self._raw_path = raw_path
             self._output_path = output_path
             self._camera_keyframes = []
+            self._render = None
+            self._render_thread = None
             return self.state()
 
     def track_camera(self, state: dict[str, object]) -> None:
@@ -290,21 +348,64 @@ class ScreenRecorder:
             )
 
     def stop(self, *, save: bool) -> dict[str, object]:
+        """Stop capture and save or discard it.
+
+        Saving returns once the showcase render finishes or the sync grace
+        window elapses; longer renders continue in a background thread and are
+        reported through state()["render"]. Calling stop(save=True) again while
+        a render is in flight returns the live render status instead of a 409.
+        """
+        thread: threading.Thread | None = None
         with self._lock:
             process, raw_path, output_path, keyframes = self._stop_capture_locked()
-            duration_ms = round((time.monotonic() - self._started_at) * 1000)
             if process is None or output_path is None or raw_path is None:
-                raise RecordingConflictError("no recording is active")
-            self._rendering = True
+                if not self._render_active_locked():
+                    raise RecordingConflictError("no recording is active")
+                if not save:
+                    raise RecordingConflictError(
+                        "a recording render is still in progress"
+                    )
+                thread = self._render_thread
+            else:
+                duration_ms = round((time.monotonic() - self._started_at) * 1000)
+                if not save:
+                    raw_path.unlink(missing_ok=True)
+                    return {"status": "discarded"}
+                if process.returncode not in (0, None) and not raw_path.exists():
+                    raise RecordingError("recording process failed before saving")
+                if not raw_path.exists() or raw_path.stat().st_size <= 0:
+                    raise RecordingError("recording produced an empty file")
+                self._render = RenderState(
+                    status="rendering",
+                    path=str(output_path),
+                    rawPath=str(raw_path),
+                    durationMs=duration_ms,
+                )
+                thread = threading.Thread(
+                    target=self._finish_render,
+                    args=(raw_path, output_path, keyframes, duration_ms),
+                    daemon=True,
+                )
+                self._render_thread = thread
+                thread.start()
+        if thread is not None:
+            thread.join(RENDER_SYNC_GRACE_SECONDS)
+        with self._lock:
+            render = self._render
+        if render is None:
+            raise RecordingConflictError("no recording is active")
+        if render.status == "failed":
+            raise RecordingError(render.error or "showcase render failed")
+        return render.as_dict()
 
+    def _finish_render(
+        self,
+        raw_path: Path,
+        output_path: Path,
+        keyframes: list[CameraKeyframe],
+        duration_ms: int,
+    ) -> None:
         try:
-            if not save:
-                raw_path.unlink(missing_ok=True)
-                return {"status": "discarded"}
-            if process.returncode not in (0, None) and not raw_path.exists():
-                raise RecordingError("recording process failed before saving")
-            if not raw_path.exists() or raw_path.stat().st_size <= 0:
-                raise RecordingError("recording produced an empty file")
             self._render_showcase(
                 raw_path,
                 output_path,
@@ -319,15 +420,37 @@ class ScreenRecorder:
                 output_path.unlink(missing_ok=True)
                 raise RecordingError("recording exceeded the 512 MiB limit")
             raw_path.unlink(missing_ok=True)
-            return {
-                "status": "saved",
-                "path": str(output_path),
-                "sizeBytes": size,
-                "durationMs": duration_ms,
-            }
-        finally:
-            with self._lock:
-                self._rendering = False
+            result = RenderState(
+                status="saved",
+                path=str(output_path),
+                rawPath=str(raw_path),
+                sizeBytes=size,
+                durationMs=duration_ms,
+            )
+        except RecordingError as error:
+            result = RenderState(
+                status="failed",
+                path=str(output_path),
+                rawPath=str(raw_path),
+                durationMs=duration_ms,
+                error=str(error),
+            )
+        except Exception as error:
+            result = RenderState(
+                status="failed",
+                path=str(output_path),
+                rawPath=str(raw_path),
+                durationMs=duration_ms,
+                error=f"showcase render failed: {error}",
+            )
+        with self._lock:
+            self._render = result
+        callback = self.on_render_finished
+        if callback is not None:
+            try:
+                callback(result.as_dict())
+            except Exception:
+                pass
 
     def _render_showcase(
         self,
@@ -359,6 +482,7 @@ class ScreenRecorder:
         chunk_paths: list[Path] = []
         list_path = output_path.with_name(f".{output_path.stem}.chunks.txt")
         rendering_path = output_path.with_name(f".{output_path.stem}.rendering.mp4")
+        keyframe_frames: list[float] | None = None
         try:
             for segment_index in range(0, len(points), ZOOM_MAX_EXPRESSION_POINTS):
                 segment = points[segment_index : segment_index + ZOOM_MAX_EXPRESSION_POINTS]
@@ -373,11 +497,12 @@ class ScreenRecorder:
                 start_seconds = start_frame / RECORDING_FRAME_RATE
                 duration = (end_frame - start_frame) / RECORDING_FRAME_RATE
 
-                keyframe_frames = (
-                    self._probe_keyframes(raw_path) if start_frame > 0 else []
-                )
+                # ffprobe rescans the whole capture per call; probe once and
+                # reuse it now that long timelines render many segments.
+                if keyframe_frames is None and start_frame > 0:
+                    keyframe_frames = self._probe_keyframes(raw_path)
                 seek_seconds = self._seek_before(
-                    keyframe_frames,
+                    keyframe_frames or [],
                     start_frame,
                     duration,
                 )
@@ -474,7 +599,15 @@ class ScreenRecorder:
         motion: list[CameraKeyframe],
         duration_seconds: float,
     ) -> list[tuple[int, float, int, int]]:
-        """Collapse eased motion to (frame, zoom, x, y) samples within budget."""
+        """Collapse eased motion to (frame, zoom, x, y) samples.
+
+        Two fidelity rules keep the rendered camera at live-transition speed:
+        settled spans get a hold anchor just before motion resumes (the ramp
+        expressions interpolate linearly, so an unanchored gap would smear
+        the next transition backwards), and over-budget timelines are
+        simplified by interpolation error instead of a uniform stride that
+        used to stretch every transition.
+        """
         points: list[tuple[int, float, int, int]] = []
         for frame in motion:
             frame_index = max(0, round(frame.elapsed_seconds * RECORDING_FRAME_RATE))
@@ -487,23 +620,96 @@ class ScreenRecorder:
             points.append((0, SHOWCASE_IDLE_ZOOM, 0, 0))
         if points[0][0] != 0:
             points.insert(0, (0, points[0][1], points[0][2], points[0][3]))
+        points = ScreenRecorder._hold_anchors(points)
         if len(points) > ZOOM_MAX_EXPRESSION_POINTS:
-            stride = math.ceil(len(points) / ZOOM_MAX_EXPRESSION_POINTS)
-            points = points[::stride]
-            original_last = (
-                max(0, round(motion[-1].elapsed_seconds * RECORDING_FRAME_RATE)),
-                float(motion[-1].zoom),
-                motion[-1].crop_x,
-                motion[-1].crop_y,
+            points = ScreenRecorder._simplify_points(
+                points,
+                zoom_tolerance=ZOOM_SIMPLIFY_TOLERANCE,
+                crop_tolerance=CROP_SIMPLIFY_TOLERANCE,
             )
-            if points[-1] != original_last:
-                # keep the terminal value so the final crop holds to the end;
-                # snap the last kept sample when the budget is already full
-                if len(points) >= ZOOM_MAX_EXPRESSION_POINTS:
-                    points[-1] = original_last
-                else:
-                    points.append(original_last)
         return points
+
+    @staticmethod
+    def _hold_anchors(
+        points: list[tuple[int, float, int, int]],
+    ) -> list[tuple[int, float, int, int]]:
+        """Pin a settled value until the frame before motion resumes.
+
+        The piecewise-linear ramp expressions interpolate between consecutive
+        points, so without an anchor a (deduplicated) hold of N frames would
+        be rendered as a slow drift into the next transition.
+        """
+        anchored: list[tuple[int, float, int, int]] = []
+        for index, point in enumerate(points):
+            if index > 0:
+                previous = anchored[-1]
+                if point[0] - previous[0] > 1 and point[1:] != previous[1:]:
+                    anchored.append(
+                        (point[0] - 1, previous[1], previous[2], previous[3])
+                    )
+            anchored.append(point)
+        return anchored
+
+    @staticmethod
+    def _simplify_points(
+        points: list[tuple[int, float, int, int]],
+        *,
+        zoom_tolerance: float,
+        crop_tolerance: float,
+    ) -> list[tuple[int, float, int, int]]:
+        """Drop samples a linear chord reproduces within tight tolerances.
+
+        Unlike the old uniform stride, this preserves every ramp: eased
+        transitions curve too sharply to survive a chord check, so they keep
+        their per-frame samples, while steady pans and holds collapse.
+        The result may still exceed the per-expression budget; segmentation
+        bounds each rendered chunk instead of stretching motion.
+        """
+        if len(points) <= 2:
+            return points
+        kept = [points[0]]
+        anchor = 0
+        while anchor < len(points) - 1:
+            far = anchor + 1
+            probe = anchor + 2
+            while probe < len(points) and ScreenRecorder._chord_within(
+                points,
+                anchor,
+                probe,
+                zoom_tolerance=zoom_tolerance,
+                crop_tolerance=crop_tolerance,
+            ):
+                far = probe
+                probe += 1
+            kept.append(points[far])
+            anchor = far
+        return kept
+
+    @staticmethod
+    def _chord_within(
+        points: list[tuple[int, float, int, int]],
+        start: int,
+        end: int,
+        *,
+        zoom_tolerance: float,
+        crop_tolerance: float,
+    ) -> bool:
+        """True when every interior sample stays on the start→end chord."""
+        frame_start, zoom_start, x_start, y_start = points[start]
+        frame_end, zoom_end, x_end, y_end = points[end]
+        span = frame_end - frame_start
+        if span <= 0:
+            return False
+        for index in range(start + 1, end):
+            frame, zoom, x, y = points[index]
+            progress = (frame - frame_start) / span
+            if abs(zoom_start + (zoom_end - zoom_start) * progress - zoom) > zoom_tolerance:
+                return False
+            if abs(x_start + (x_end - x_start) * progress - x) > crop_tolerance:
+                return False
+            if abs(y_start + (y_end - y_start) * progress - y) > crop_tolerance:
+                return False
+        return True
 
     def _segment_filter_graph(
         self,
@@ -613,24 +819,30 @@ class ScreenRecorder:
         """Return raw recording file status without stopping anything.
 
         Used when a showcase render fails so the agent can recover the raw
-        capture file instead of losing the recording entirely. The
+        capture file instead of losing the recording entirely. While a
+        capture is live this reports the growing raw file; after stop() it
+        reports the raw file tracked by the in-flight or failed render. The
         downloadPath is served by the control API (operator token) so the
         raw file can be fetched without docker cp.
         """
         with self._lock:
-            if self._raw_path and self._raw_path.exists():
+            active = self._process is not None and self._process.poll() is None
+            raw_path = self._raw_path
+            if raw_path is None and self._render is not None and self._render.rawPath:
+                raw_path = Path(self._render.rawPath)
+            if raw_path and raw_path.exists():
                 return {
-                    "rawPath": str(self._raw_path),
+                    "rawPath": str(raw_path),
                     "exists": True,
-                    "sizeBytes": self._raw_path.stat().st_size,
-                    "recordingActive": self._process is not None and self._process.poll() is None,
-                    "downloadPath": f"/api/v1/recordings/{self._raw_path.name}",
+                    "sizeBytes": raw_path.stat().st_size,
+                    "recordingActive": active,
+                    "downloadPath": f"/api/v1/recordings/{raw_path.name}",
                 }
             return {
                 "rawPath": None,
                 "exists": False,
                 "sizeBytes": 0,
-                "recordingActive": False,
+                "recordingActive": bool(active),
                 "downloadPath": None,
             }
 

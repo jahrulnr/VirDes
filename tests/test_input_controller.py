@@ -1,7 +1,8 @@
 import unittest
+from unittest.mock import patch
 
 from desktop.control.domain import ConflictError, ControlLease, ValidationError
-from desktop.control.input_controller import InputController
+from desktop.control.input_controller import InputController, SubprocessRunner
 
 
 class FakeClock:
@@ -55,8 +56,34 @@ class InputControllerTests(unittest.TestCase):
 
         self.assertEqual(
             activities,
-            [(120, 240), (None, None), (None, None), (400, 500)],
+            [(120, 240), (None, None), (400, 500)],
         )
+
+    def test_scroll_does_not_wake_the_showcase_camera(self):
+        # Scrolling never moves the pointer, so letting it activate or
+        # re-pivot the showcase camera zooms the observer view for no reason.
+        activities = []
+        self.controller.set_pointer_observer(
+            lambda x, y: activities.append((x, y))
+        )
+
+        self.controller.apply(
+            "agent-1",
+            [{"type": "scroll", "direction": "down", "delta": -2}],
+        )
+
+        self.assertEqual(activities, [])
+        self.assertEqual(
+            self.runner.commands,
+            [["xdotool", "click", "--repeat", "2", "--delay", "35", "5"]],
+        )
+
+    def test_text_typing_paces_each_character_for_a_human_viewer(self):
+        # xdotool in the desktop image halves --delay across key-down and
+        # key-up, so the wire value is doubled to keep the effective
+        # inter-character delay at the user-facing target.
+        self.assertEqual(InputController.TEXT_DELAY_MS, 110)
+        self.assertEqual(InputController.XDOTOOL_TEXT_DELAY_MS, 220)
 
     def test_camera_failure_does_not_turn_a_completed_click_into_a_retryable_error(self):
         def broken_camera(_x, _y):
@@ -92,11 +119,11 @@ class InputControllerTests(unittest.TestCase):
                     "type",
                     "--clearmodifiers",
                     "--delay",
-                    "100",
+                    "220",
                     "--",
                     "hello; $(touch /tmp/nope)",
                 ],
-                ["xdotool", "key", "--clearmodifiers", "ctrl+L"],
+                ["xdotool", "key", "--clearmodifiers", "ctrl+l"],
             ],
         )
 
@@ -171,7 +198,7 @@ class InputControllerTests(unittest.TestCase):
             [
                 ["xdotool", "key", "--clearmodifiers", "Return"],
                 ["xdotool", "key", "--clearmodifiers", "Escape"],
-                ["xdotool", "key", "--clearmodifiers", "ctrl+L"],
+                ["xdotool", "key", "--clearmodifiers", "ctrl+l"],
                 ["xdotool", "key", "--clearmodifiers", "Prior"],
                 ["xdotool", "key", "--clearmodifiers", "shift+Insert"],
                 ["xdotool", "keydown", "BackSpace", "sleep", "0.100", "keyup", "BackSpace"],
@@ -198,6 +225,64 @@ class InputControllerTests(unittest.TestCase):
                 ["xdotool", "key", "--clearmodifiers", "KP_Enter"],
                 ["xdotool", "key", "--clearmodifiers", "F5"],
                 ["xdotool", "key", "--clearmodifiers", "Caps_Lock"],
+            ],
+        )
+
+    def test_folds_single_uppercase_letters_in_chords_to_the_base_key(self):
+        # ctrl+L must act as ctrl+l, not ctrl+shift+l; the shifted keysym
+        # stays expressible as ctrl+shift+l and a bare "L" keeps keysym case.
+        self.controller.apply(
+            "agent-1",
+            [
+                {"type": "key", "keys": ["ctrl", "L"]},
+                {"type": "key", "keys": ["ctrl", "shift", "L"]},
+                {"type": "key", "keys": ["L"]},
+            ],
+        )
+        self.assertEqual(
+            self.runner.commands,
+            [
+                ["xdotool", "key", "--clearmodifiers", "ctrl+l"],
+                ["xdotool", "key", "--clearmodifiers", "ctrl+shift+l"],
+                ["xdotool", "key", "--clearmodifiers", "L"],
+            ],
+        )
+
+    def test_type_sends_non_ascii_through_unicode_keysyms(self):
+        self.controller.apply(
+            "agent-1",
+            [{"type": "text", "text": "café日x"}],
+        )
+        self.assertEqual(
+            self.runner.commands,
+            [
+                [
+                    "xdotool", "type", "--clearmodifiers", "--delay", "220",
+                    "--", "caf",
+                ],
+                [
+                    "xdotool", "key", "--clearmodifiers", "--delay", "220",
+                    "U00E9", "U65E5",
+                ],
+                [
+                    "xdotool", "type", "--clearmodifiers", "--delay", "220",
+                    "--", "x",
+                ],
+            ],
+        )
+
+    def test_type_batches_consecutive_unicode_and_supports_emoji(self):
+        self.controller.apply(
+            "agent-1",
+            [{"type": "text", "text": "✓✓😀"}],
+        )
+        self.assertEqual(
+            self.runner.commands,
+            [
+                [
+                    "xdotool", "key", "--clearmodifiers", "--delay", "220",
+                    "U2713", "U2713", "U1F600",
+                ],
             ],
         )
 
@@ -366,6 +451,18 @@ class InputControllerTests(unittest.TestCase):
 
         self.assertEqual(len(controller.runner.commands), 2)
         self.assertEqual(lease.state()["owner"], "agent")
+
+
+class SubprocessRunnerTests(unittest.TestCase):
+    @patch("desktop.control.input_controller.subprocess.Popen")
+    def test_runs_children_under_a_utf8_locale(self, popen):
+        # xdotool drops non-ASCII input under a POSIX locale; the runner must
+        # hand it a UTF-8 locale regardless of the daemon's environment.
+        popen.return_value.wait.return_value = 0
+        SubprocessRunner().run(["xdotool", "getmouselocation"])
+        env = popen.call_args.kwargs["env"]
+        self.assertEqual(env["LC_ALL"], "C.UTF-8")
+        self.assertEqual(env["LANG"], "C.UTF-8")
 
 
 if __name__ == "__main__":
