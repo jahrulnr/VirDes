@@ -12,4 +12,7 @@ node_modules/
 .playwright-mcp/
 .nusashell/
 .DS_Store
+
+# Generated showcase previews are local artifacts, not source files.
+/artifacts/*.mp4
 tasks/
