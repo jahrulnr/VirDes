@@ -13,6 +13,21 @@ debug inspection; they operate the headed browser visible in the same framebuffe
 Never use shell commands to bypass the control lease or call Relay's private HTTP
 API directly.
 
+## Storage lifetime
+
+The default desktop is disposable: recreating the container loses its workspace,
+browser profile, installed apps, and other state outside separately mounted paths.
+Restarting the same container keeps its writable layer. To check whether the home
+itself is mounted, run this in a desktop shell:
+
+```sh
+awk '$5 == "/home/desktop" { found=1 } END { print found ? "home mounted: confirm persistence with operator" : "home on writable layer: disposable on recreation" }' /proc/self/mountinfo
+```
+
+A mount alone does not prove durability; ask the operator if its lifetime is
+unclear. In persistent mode, create a new folder for each project and leave
+existing folders alone unless asked to change them.
+
 ## Reliable operating loop
 
 1. Observe with `ui_inspect`; take a `computer` screenshot whenever the tree is

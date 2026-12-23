@@ -2,6 +2,7 @@
 set -eu
 
 /opt/relay/scripts/validate-config.sh
+/opt/relay/scripts/project-setup.sh
 
 install -d -m 0710 -o desktop -g relayapi /run/user/1000
 install -d -m 0710 -o desktop -g relayapi /run/user/1000/at-spi
@@ -37,7 +38,10 @@ cp -a /opt/relay/home-template/.agents/skills/os-operator \
 if [ ! -e /home/desktop/.relay-initialized ]; then
   touch /home/desktop/.relay-initialized
 fi
-chown -R desktop:desktop /home/desktop
+# Home ownership uses an explicit traversal that prunes the project path
+# only while it is an actual mount, so host files are never chowned even when
+# a bind mount shares the container's device.
+/opt/relay/scripts/home-ownership.sh
 chown -R coddy:coddy /var/lib/coddy
 chmod 2775 /home/desktop/workspace
 

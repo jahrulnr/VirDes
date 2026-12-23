@@ -47,18 +47,9 @@ services:
       OPENAI_BASE_URL: "${OPENAI_BASE_URL:-https://api.openai.com/v1}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       OPENAI_MODEL: "${OPENAI_MODEL:-gpt-4o}"
-    # volumes:
-    #   - desktop-home:/home/desktop
-    #   - desktop-state:/var/lib/relay
-    #   - coddy-state:/var/lib/coddy
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "/opt/relay/scripts/healthcheck.sh"]
       interval: 5s
       timeout: 3s
       retries: 30
-
-# volumes:
-#   desktop-home:
-#   desktop-state:
-#   coddy-state:

@@ -1,8 +1,7 @@
 # Architecture
 
 Relay gives a human and an AI operator one shared Linux desktop. The browser is
-embeddable, takeover does not create a second session, and applications installed
-for a demo survive an ordinary container recreation.
+embeddable, takeover does not create a second session, and persistent storage is an explicit choice rather than the default.
 
 The implementation assumes a community project used locally by one person or a
 small demo group. Identity, fleet scheduling, GPU acceleration, audio, and WAN
@@ -40,7 +39,7 @@ without carrying an expired transport session ID. This directly avoids the stale
 `session not found` failure that motivated the single-container rebuild.
 
 The headed Playwright MCP server is a separate loopback service in the same
-container. It launches the system Chromium executable with the persistent
+container. It launches the system Chromium executable with the
 desktop profile and debug capabilities, so browser DOM/console/network
 observations and the noVNC framebuffer refer to one visible browser. Its init
 page opens the local `index.html` start page, and startup profile preparation
@@ -130,17 +129,34 @@ while the human lease is live.
 
 ## Persistence
 
-Three named volumes keep useful community-demo state while the runtime remains one
-container:
+By default the home directory, install state and Coddy state live in the
+container writable layer. A restart keeps that layer; recreation discards it.
+Separate mounts retain their own data. To opt in, use `compose.persist.yaml`
+with `compose.yaml` and the same Compose project name as any existing volumes:
 
 - `desktop-home` stores files, Downloads, browser data, user-local apps, and the
   shared agent workspace at `/home/desktop/workspace` (also `/workspace`);
 - `desktop-state` stores successful approved-install plans for replay;
 - `coddy-state` stores conversations and transcripts.
 
-`docker compose down` preserves all three. `docker compose down -v` is the explicit
-full reset. A local `.deb` replay also verifies its path and SHA-256 digest before
-installation.
+With the override selected, Compose `down` preserves these volumes and `down -v`
+explicitly deletes their contents. Switching modes does not delete old volumes.
+A local `.deb` replay also verifies its path and SHA-256 digest before installation.
+See the README for exact commands and the data-loss warning.
+
+## Host project mount
+
+`compose.project.yaml` optionally mounts one existing host directory at
+`/home/desktop/workspace/host-project`. The source comes from
+`RELAY_PROJECT_PATH` and Compose refuses to create a missing host directory.
+Startup excludes the mounted path from home ownership repair, including a bind
+mount backed by the same filesystem. Linux users can select the desktop UID and
+GID using `RELAY_DESKTOP_UID` and `RELAY_DESKTOP_GID`; these default to 1000 and
+must not conflict with another container account or group. Startup fails if the
+mount is missing or not writable. It never adjusts host project permissions.
+The mount can be combined with the optional persistent home volume; it retains
+its own lifetime independently of the container. See the README for setup and
+platform caveats.
 
 ## Desktop storage layout
 

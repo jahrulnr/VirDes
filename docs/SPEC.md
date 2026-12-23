@@ -34,13 +34,13 @@ runtime-installed Electron apps.
   same movement. Human takeover must restore 1:1 framing before input becomes
   available.
 - Launch the visible browser through a headed Playwright MCP server with a
-  persistent profile and debug-capable browser tools, rather than starting a
+  desktop profile and debug-capable browser tools, rather than starting a
   separate Chromium process directly.
 - Share clipboard text between the browser and the desktop while a human lease is
   active.
 - Allow approved APT packages and local `.deb` files to be installed at runtime.
-- Persist desktop files, a shared `~/workspace`, successful install plans, and
-  Coddy conversations across normal container recreation.
+- Offer opt-in persistence for desktop files, `~/workspace`, successful install
+  plans, and Coddy conversations across container recreation.
 - Provide a browser-visible agent timeline and OpenAI-compatible provider config.
 - Reset all persisted state with one documented command.
 - Operate as one Docker Compose service and one runtime container.
@@ -58,8 +58,8 @@ runtime-installed Electron apps.
 
 ## Scope decisions
 
-- **Persistence:** enabled by default because installed demo apps, conversations,
-  and files should survive `compose down` / `up`.
+- **Persistence:** disposable by default; named volumes are opt-in via
+  `compose.persist.yaml`. Container recreation discards unmounted state.
 - **Packaging:** Coddy, computer MCP, streaming, desktop, and gateway processes run
   in one image under Supervisor. Their internal HTTP interfaces remain separate.
 - **MCP lifecycle:** Streamable HTTP is stateless. Persisted Coddy conversations
@@ -88,7 +88,7 @@ runtime-installed Electron apps.
 - Coddy Agent pinned as the temporary Go harness
 - Go MCP server exposing `computer` and `ui_inspect`
 - Control runtime embedding an automatic pointer-following showcase camera
-- Docker Compose with `desktop-home`, `desktop-state`, and `coddy-state` volumes
+- Docker Compose with optional `desktop-home`, `desktop-state`, and `coddy-state` volumes
 
 ## Project structure
 
@@ -113,8 +113,9 @@ make smoke
 make logs
 ```
 
-Stop without erasing state using `docker compose down`. Reset all named volumes
-with `docker compose down -v`.
+By default, `docker compose down` removes the container and its writable-layer
+state. For opt-in persistence and the explicit volume reset command, see the
+README.
 
 ## Success criteria
 

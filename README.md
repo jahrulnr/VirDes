@@ -36,11 +36,11 @@ audience needs to see what the agent sees—and step in when judgment matters.
   activity live in a sidebar, while an automatic 200% showcase camera follows
   AI pointer movement, clicks, drags, and button actions, but not scrolling,
   without adding another agent tool.
-- Persistent home, a shared `~/workspace` the human can browse, approved-install
-  state, and Coddy conversations across normal container recreation.
+- A shared `~/workspace` the human can browse, with opt-in persistence for
+  home, approved-install state, and Coddy conversations.
 - An in-container `os-operator` skill and `relayctl.py` client for AI agents.
 - A pinned [Coddy Agent](https://github.com/coddy-project/coddy-agent) Go binary,
-  persistent conversations, and a first-party Go MCP computer server.
+  optional persistent conversations, and a first-party Go MCP computer server.
 - A tablet/desktop Coddy flight-recorder panel with task streaming, tool
   activity, stop controls, and explicit permission decisions.
 
@@ -143,7 +143,7 @@ For browser work, Coddy also has a `playwright` MCP server on container loopback
 Use it for DOM locators, browser console/network inspection, and browser-level
 debugging; use `computer` for the shared OS surface. Playwright launches the
 headed Chromium window visible in the same framebuffer and keeps its profile in
-the persistent desktop home volume.
+the desktop home directory.
 
 Coddy handles model, session, and tool orchestration while the small Go MCP
 process owns the stable computer-use contract. Both run in the desktop container,
@@ -189,23 +189,73 @@ controls, approves an exact APT package list or a `.deb` already located under
 The approval is single-use, expires after two minutes, and—for local packages—is
 bound to the file's SHA-256 digest.
 
-Successful install plans are recorded in a root-owned volume and replayed when a
-fresh container is created. This makes demo machines convenient without turning
-the control API into a root shell.
+Successful install plans are recorded under `/var/lib/relay` and replayed on
+startup when that state is persisted. This does not turn the control API into a
+root shell.
 
 ## Persistence and reset
 
-`docker compose down` preserves the desktop home directory, browser profile,
-Downloads, the shared `workspace` folder, user-local applications, approved-install
-manifest, and Coddy session history. Bring the same session back with
-`docker compose up -d`.
+By default, Relay stores state in the container writable layer. `docker compose
+restart` and stop/start keep it, but **container recreation loses it**, including
+the workspace, Downloads, browser profile, installed apps, install manifest, and
+Coddy conversations. Export anything you need before `down`, rebuild, or
+`up --force-recreate`. Separately mounted paths retain their own data.
 
-To deliberately erase all named volumes:
+To opt in to named volumes, use the same Compose project name as your existing
+installation and include the override in every lifecycle command:
 
 ```bash
-docker compose down -v
-docker compose up -d --build
+docker compose -f compose.yaml -f compose.persist.yaml up -d --build
+docker compose -f compose.yaml -f compose.persist.yaml down
 ```
+
+This uses the existing `desktop-home`, `desktop-state`, and `coddy-state`
+volume names within that Compose project. `down` preserves them. To **delete all
+three volumes and their data**, explicitly run:
+
+```bash
+docker compose -f compose.yaml -f compose.persist.yaml down -v
+```
+
+This is irreversible. Switching to disposable mode does not delete old volumes.
+
+## Mount one host project
+
+To work on an existing host project without copying it into the container, set
+`RELAY_PROJECT_PATH` to that project's existing directory and enable the project
+override. The bind mount appears as `/home/desktop/workspace/host-project` (also
+`/workspace/host-project`); edits affect the real host files immediately and
+survive container recreation. Startup does not change ownership or permissions
+inside this mount. Only mount a project you intend to give the agent access to.
+
+On Linux Docker Engine, match the desktop identity to your host user so new files
+have usable ownership:
+
+```bash
+export RELAY_PROJECT_PATH="/absolute/path/to/project"
+export RELAY_DESKTOP_UID="$(id -u)"
+export RELAY_DESKTOP_GID="$(id -g)"
+docker compose -f compose.yaml -f compose.project.yaml up -d --build
+```
+
+Run these commands from the Relay repository (or use absolute `-f` paths). Use the same files for later Compose
+commands. To combine the project mount with persistent desktop state, also add
+`-f compose.persist.yaml` before `-f compose.project.yaml`. Without the project
+override no host project is mounted.
+
+The source must exist, be a directory, and be writable by the desktop identity;
+Compose does not create a missing source. Linux UID/GID settings default to 1000
+when omitted; zero, invalid IDs, or IDs already used by another container account
+or group are rejected. The mount must already grant that identity access; Relay
+does not change host permissions to make it writable. On Docker Desktop for
+macOS and Windows, use an absolute host path supported by Docker Desktop and
+allow file sharing if required; leave the identity defaults unless your Docker
+setup requires otherwise. On WSL, use an absolute path visible to the Docker
+engine and use the Linux UID/GID of the user editing the project. Docker Desktop
+and Docker in WSL have not yet been tested for this mount. When a project is
+shared across Linux and macOS or Windows, install platform-specific dependencies
+such as `node_modules` separately for the container rather than assuming host
+binaries are compatible.
 
 ## Architecture at a glance
 
@@ -216,7 +266,7 @@ browser ── task/SSE ────────┼── one desktop container
                              ├── noVNC + bounded control API
                              ├── Go computer MCP
                              ├── headed Playwright MCP + Chromium
-                             └── Coddy + persistent sessions
+                             └── Coddy + sessions
 ```
 
 Nginx exposes one loopback origin. x11vnc, the Go MCP process, Coddy, and the AI

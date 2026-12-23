@@ -1,0 +1,15 @@
+# Optional persistence override: `docker compose -f compose.yaml -f compose.persist.yaml up -d`.
+# Reuses the historical named-volume keys, so volumes created under the same
+# Compose project name stay reachable. The default compose.yaml stays
+# disposable; nothing here is enabled unless this file is passed explicitly.
+services:
+  desktop:
+    volumes:
+      - desktop-home:/home/desktop
+      - desktop-state:/var/lib/relay
+      - coddy-state:/var/lib/coddy
+
+volumes:
+  desktop-home:
+  desktop-state:
+  coddy-state:

@@ -1,0 +1,18 @@
+# Optional host-project mount: requires RELAY_PROJECT_PATH pointing at an
+# existing project directory. Compose fails on a missing source
+# (bind.create_host_path: false) instead of silently creating an empty folder.
+# Layers on top of compose.yaml or compose.yaml + compose.persist.yaml; the
+# mounted folder is separate from the disposable writable layer at
+# /home/desktop/workspace/host-project.
+services:
+  desktop:
+    environment:
+      RELAY_PROJECT_MOUNT: "true"
+      RELAY_DESKTOP_UID: "${RELAY_DESKTOP_UID:-1000}"
+      RELAY_DESKTOP_GID: "${RELAY_DESKTOP_GID:-1000}"
+    volumes:
+      - type: bind
+        source: ${RELAY_PROJECT_PATH:?Set RELAY_PROJECT_PATH to an existing project directory}
+        target: /home/desktop/workspace/host-project
+        bind:
+          create_host_path: false

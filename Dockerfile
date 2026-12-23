@@ -140,7 +140,6 @@ RUN chmod 0755 /opt/relay/scripts/*.sh /opt/relay/control/*.py /opt/relay/broker
     && rm -f /etc/nginx/sites-enabled/default
 
 EXPOSE 8080
-VOLUME ["/home/desktop", "/var/lib/relay", "/var/lib/coddy"]
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=6 \
   CMD /opt/relay/scripts/healthcheck.sh
 

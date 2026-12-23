@@ -5,6 +5,7 @@ python3 -m unittest discover -s tests -v
 python3 -m compileall -q desktop
 if command -v docker >/dev/null 2>&1; then
   docker compose config -q
+  docker compose -f compose.yaml -f compose.persist.yaml config -q
   docker compose config --format json | python3 -c '
 import json
 import sys
@@ -15,7 +16,76 @@ environment = config["services"]["desktop"]["environment"]
 assert len(environment["VNC_PASSWORD"]) >= 8, "default VNC_PASSWORD must be at least 8 characters"
 assert len(environment["CONTROL_TOKEN"]) >= 12, "default CONTROL_TOKEN must be at least 12 characters"
 assert len(environment["CODDY_HTTP_TOKEN"]) >= 16
+desktop = config["services"]["desktop"]
+assert not desktop.get("volumes"), "default compose must not mount volumes"
+assert not config.get("volumes"), "default compose must not declare volumes"
 '
+  docker compose -f compose.yaml -f compose.persist.yaml config --format json | python3 -c '
+import json
+import sys
+
+config = json.load(sys.stdin)
+mounts = config["services"]["desktop"].get("volumes") or []
+pairs = sorted((m.get("source"), m.get("target")) for m in mounts)
+assert pairs == [
+    ("coddy-state", "/var/lib/coddy"),
+    ("desktop-home", "/home/desktop"),
+    ("desktop-state", "/var/lib/relay"),
+], pairs
+assert set(config.get("volumes") or {}) == {"desktop-home", "desktop-state", "coddy-state"}
+'
+  relay_project_dir=$(mktemp -d)
+  relay_empty_env="$relay_project_dir/empty.env"
+  : > "$relay_empty_env"
+  RELAY_PROJECT_PATH="$relay_project_dir" RELAY_DESKTOP_UID=1000 RELAY_DESKTOP_GID=1000 \
+    docker compose --env-file "$relay_empty_env" -f compose.yaml -f compose.project.yaml config --format json | python3 -c '
+import json
+import sys
+
+config = json.load(sys.stdin)
+mounts = config["services"]["desktop"].get("volumes") or []
+assert len(mounts) == 1, mounts
+mount = mounts[0]
+assert mount["type"] == "bind", mount
+assert mount["source"] == sys.argv[1], mount
+assert mount["target"] == "/home/desktop/workspace/host-project", mount
+assert mount["bind"].get("create_host_path") is not True, mount
+env = config["services"]["desktop"]["environment"]
+assert env["RELAY_PROJECT_MOUNT"] == "true"
+assert env["RELAY_DESKTOP_UID"] == "1000"
+assert env["RELAY_DESKTOP_GID"] == "1000"
+' "$relay_project_dir"
+  RELAY_PROJECT_PATH="$relay_project_dir" \
+    docker compose --env-file "$relay_empty_env" -f compose.yaml -f compose.persist.yaml -f compose.project.yaml config --format json | python3 -c '
+import json
+import os
+import sys
+
+config = json.load(sys.stdin)
+mounts = config["services"]["desktop"].get("volumes") or []
+pairs = sorted((m.get("type"), m.get("source"), m.get("target")) for m in mounts)
+assert pairs == [
+    ("bind", sys.argv[1], "/home/desktop/workspace/host-project"),
+    ("volume", "coddy-state", "/var/lib/coddy"),
+    ("volume", "desktop-home", "/home/desktop"),
+    ("volume", "desktop-state", "/var/lib/relay"),
+], pairs
+assert set(config.get("volumes") or {}) == {"desktop-home", "desktop-state", "coddy-state"}
+' "$relay_project_dir"
+  RELAY_PROJECT_PATH="$relay_project_dir" RELAY_DESKTOP_UID=12345 RELAY_DESKTOP_GID=12346 \
+    docker compose --env-file "$relay_empty_env" -f compose.yaml -f compose.project.yaml config --format json | python3 -c '
+import json
+import sys
+
+env = json.load(sys.stdin)["services"]["desktop"]["environment"]
+assert env["RELAY_DESKTOP_UID"] == "12345"
+assert env["RELAY_DESKTOP_GID"] == "12346"
+'
+  if env -u RELAY_PROJECT_PATH docker compose --env-file "$relay_empty_env" -f compose.yaml -f compose.project.yaml config -q >/dev/null 2>&1; then
+    echo "compose.project.yaml must require RELAY_PROJECT_PATH" >&2
+    exit 1
+  fi
+  rm -rf "$relay_project_dir"
 else
   python3 -c '
 import pathlib
@@ -27,6 +97,43 @@ assert re.search(r"CONTROL_TOKEN:.*test-control-token", text)
 assert "CODDY_HTTP_TOKEN" in text
 print("compose.yaml fixtures checked without docker")
 '
+fi
+if rg -n '^VOLUME' Dockerfile; then
+  echo "image must not declare VOLUME; the writable layer is the default store" >&2
+  exit 1
+fi
+if rg -n '^\s*(#\s*)?volumes:' compose.yaml; then
+  echo "compose.yaml must not declare volumes; persistence is opt-in via compose.persist.yaml" >&2
+  exit 1
+fi
+rg -q 'desktop-home:/home/desktop' compose.persist.yaml
+rg -q 'desktop-state:/var/lib/relay' compose.persist.yaml
+rg -q 'coddy-state:/var/lib/coddy' compose.persist.yaml
+rg -q '^volumes:' compose.persist.yaml
+rg -q '^  desktop-home:' compose.persist.yaml
+rg -q '^  desktop-state:' compose.persist.yaml
+rg -q '^  coddy-state:' compose.persist.yaml
+rg -q 'host-project' compose.project.yaml
+rg -q 'create_host_path: false' compose.project.yaml
+rg -q 'RELAY_PROJECT_MOUNT' compose.project.yaml
+rg -q 'RELAY_DESKTOP_UID' compose.project.yaml
+rg -q 'RELAY_DESKTOP_GID' compose.project.yaml
+rg -q 'RELAY_PROJECT_PATH:?' compose.project.yaml
+rg -q 'project-setup.sh' desktop/scripts/entrypoint.sh
+rg -q 'home-ownership.sh' desktop/scripts/entrypoint.sh
+rg -q 'RELAY_PROJECT_MOUNT' desktop/scripts/project-setup.sh
+rg -q 'mountpoint -q' desktop/scripts/project-setup.sh
+rg -q 'runuser -u desktop' desktop/scripts/project-setup.sh
+rg -q 'invalid desktop UID or GID' desktop/scripts/project-setup.sh
+rg -q 'conflicts with an existing account or group' desktop/scripts/project-setup.sh
+rg -q 'project mount is missing or not writable by the desktop user' desktop/scripts/project-setup.sh
+rg -q '4294967294' desktop/scripts/project-setup.sh
+rg -q 'mountpoint -q /home/desktop/workspace/host-project' desktop/scripts/home-ownership.sh
+rg -q 'path /home/desktop/workspace/host-project -prune' desktop/scripts/home-ownership.sh
+rg -q 'chown -h desktop:desktop' desktop/scripts/home-ownership.sh
+if rg -n 'chown -R desktop:desktop /home/desktop' desktop/scripts/entrypoint.sh desktop/scripts/home-ownership.sh; then
+  echo "recursive home chown must not traverse the project mount" >&2
+  exit 1
 fi
 VNC_PASSWORD=test CONTROL_TOKEN=test-control-token CODDY_HTTP_TOKEN=test-coddy-http-token-change-me \
   desktop/scripts/validate-config.sh >/dev/null 2>&1 && {
