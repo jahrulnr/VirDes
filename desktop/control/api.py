@@ -32,6 +32,10 @@ from .tmux_bridge import (
     TerminalNotFoundError,
     TerminalValidationError,
     TmuxBridge,
+    resolve_terminal_cwd,
+    validate_capture_lines,
+    validate_session_name,
+    validate_terminal_input,
 )
 
 
@@ -49,10 +53,19 @@ class AccessibilitySource(Protocol):
 
 class LauncherSource(Protocol):
     def open_url(self, url: str) -> dict[str, object]: ...
+    def browser_status(self) -> dict[str, object]: ...
 
 
 class CursorSource(Protocol):
     def position(self) -> dict[str, int]: ...
+
+
+class TerminalBackend(Protocol):
+    def list_sessions(self) -> list[dict[str, object]]: ...
+    def create(self, name: str, *, cwd: str | None = None) -> dict[str, object]: ...
+    def destroy(self, name: str) -> dict[str, object]: ...
+    def capture(self, name: str, lines: int = 100) -> dict[str, object]: ...
+    def send(self, name: str, text: str, *, enter: bool = True) -> dict[str, object]: ...
 
 
 class SessionAdapterError(Exception):
@@ -153,6 +166,119 @@ class SocketLauncher:
             raise SessionAdapterError("session adapter returned an invalid response")
         return data
 
+    def browser_status(self) -> dict[str, object]:
+        """Last observed browser launch state from the session adapter.
+
+        Bounded tightly: health calls this on every request, so a stuck
+        adapter must degrade to unavailable rather than stall the endpoint.
+        """
+        request = json.dumps({"op": "browser_status"}).encode("utf-8") + b"\n"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(0.5)
+            client.connect(self.path)
+            client.sendall(request)
+            response = bytearray()
+            while not response.endswith(b"\n") and len(response) <= 65536:
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                response.extend(chunk)
+        document = json.loads(response)
+        if not document.get("ok"):
+            raise SessionAdapterError("session adapter rejected the request")
+        data = document.get("data")
+        if not isinstance(data, dict):
+            raise SessionAdapterError("session adapter returned an invalid response")
+        return data
+
+
+TERMINAL_RESPONSE_LIMIT = 1024 * 1024
+TERMINAL_SOCKET_TIMEOUT = 25
+
+
+class SocketTerminals:
+    """Terminal backend that dispatches ops to the desktop-user session adapter.
+
+    Every method applies the same validation as TmuxBridge before touching
+    the socket, so malformed input fails as a 422 without a round trip; the
+    adapter then validates independently through its own TmuxBridge. Socket
+    failures and malformed replies surface as TerminalError (503), never as
+    a silent fallback to a local tmux run.
+    """
+
+    def __init__(self, path: str, *, home: Path | None = None) -> None:
+        self.path = path
+        self.home = home or Path(os.environ.get("RELAY_DESKTOP_HOME", "/home/desktop"))
+
+    def _request(self, document: dict[str, object]) -> dict[str, object]:
+        payload = json.dumps(document).encode("utf-8") + b"\n"
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(TERMINAL_SOCKET_TIMEOUT)
+                client.connect(self.path)
+                client.sendall(payload)
+                response = bytearray()
+                while not response.endswith(b"\n") and len(response) <= TERMINAL_RESPONSE_LIMIT:
+                    chunk = client.recv(65536)
+                    if not chunk:
+                        break
+                    response.extend(chunk)
+        except OSError as error:
+            raise TerminalError(f"session adapter request failed: {error}") from error
+        if len(response) > TERMINAL_RESPONSE_LIMIT:
+            raise TerminalError("session adapter response is too large")
+        try:
+            reply = json.loads(response)
+        except json.JSONDecodeError as error:
+            raise TerminalError("session adapter returned malformed JSON") from error
+        if not isinstance(reply, dict) or reply.get("ok") is not True:
+            error = reply.get("error") if isinstance(reply, dict) else None
+            code = error.get("code") if isinstance(error, dict) else None
+            message = (
+                error.get("message", "session adapter rejected the request")
+                if isinstance(error, dict)
+                else "session adapter rejected the request"
+            )
+            if code == "TERMINAL_VALIDATION":
+                raise TerminalValidationError(str(message))
+            if code == "TERMINAL_NOT_FOUND":
+                raise TerminalNotFoundError(str(message))
+            raise TerminalError(str(message))
+        data = reply.get("data")
+        if not isinstance(data, dict):
+            raise TerminalError("session adapter returned an invalid response")
+        return data
+
+    def list_sessions(self) -> list[dict[str, object]]:
+        data = self._request({"op": "terminal_list"})
+        sessions = data.get("sessions")
+        if not isinstance(sessions, list):
+            raise TerminalError("session adapter returned an invalid response")
+        return sessions
+
+    def create(self, name: str, *, cwd: str | None = None) -> dict[str, object]:
+        name = validate_session_name(name)
+        workdir = resolve_terminal_cwd(self.home, cwd)
+        return self._request(
+            {"op": "terminal_create", "name": name, "cwd": str(workdir)}
+        )
+
+    def destroy(self, name: str) -> dict[str, object]:
+        name = validate_session_name(name)
+        return self._request({"op": "terminal_destroy", "name": name})
+
+    def capture(self, name: str, lines: int = 100) -> dict[str, object]:
+        name = validate_session_name(name)
+        lines = validate_capture_lines(lines)
+        return self._request({"op": "terminal_capture", "name": name, "lines": lines})
+
+    def send(self, name: str, text: str, *, enter: bool = True) -> dict[str, object]:
+        name = validate_session_name(name)
+        validate_terminal_input(text, enter)
+        return self._request(
+            {"op": "terminal_send", "name": name, "text": text, "enter": enter}
+        )
+
 
 class XdotoolCursor:
     FIELDS = {"X": "x", "Y": "y", "SCREEN": "screen", "WINDOW": "window"}
@@ -199,6 +325,10 @@ SCREENSHOT_DIR = Path(
 # inside it, or the client drops the response after the file was written.
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
+# Browser states the session adapter can legitimately report through
+# browser_status; anything else means the response was malformed.
+BROWSER_HEALTH_STATES = frozenset({"unknown", "ready", "failed"})
+
 
 def file_response(path: Path, content_type: str = "video/mp4") -> Response:
     """Serve a media file as a streamed download response."""
@@ -227,7 +357,7 @@ class ControlApplication:
         events: EventLog | None = None,
         metrics: MetricsRegistry | None = None,
         recorder: ScreenRecorder | None = None,
-        terminals: TmuxBridge | None = None,
+        terminals: TerminalBackend | None = None,
         launcher: LauncherSource | None = None,
     ) -> None:
         if len(token) < 12:
@@ -251,13 +381,30 @@ class ControlApplication:
             self.recorder.on_render_finished = self._recording_render_finished
         except AttributeError:
             pass
-        self.terminals = terminals or TmuxBridge()
+        self.terminals = terminals or SocketTerminals("/run/relay-access/a11y.sock")
         self.launcher = launcher or SocketLauncher("/run/relay-access/a11y.sock")
         self.showcase = ShowcaseCamera(width=width, height=height)
         self.showcase.subscribe(self._showcase_changed)
         set_pointer_observer = getattr(self.input, "set_pointer_observer", None)
         if callable(set_pointer_observer):
             set_pointer_observer(self._showcase_pointer_activity)
+
+    def _browser_status(self) -> dict[str, object]:
+        """Last observed browser launch state for the public health document.
+
+        Last-observed, not a live probe: the session adapter reports the
+        outcome of the most recent validated open_url. Any socket, timeout,
+        or malformed-response failure degrades to unavailable so the rest of
+        health stays useful while the adapter is busy or down.
+        """
+        try:
+            status = self.launcher.browser_status()
+        except Exception:
+            return {"status": "unavailable"}
+        value = status.get("status") if isinstance(status, dict) else None
+        if not isinstance(value, str) or value not in BROWSER_HEALTH_STATES:
+            return {"status": "unavailable"}
+        return {"status": value}
 
     def _emit(self, kind: str, title: str, detail: dict[str, object] | None = None) -> None:
         self.events.emit(kind, title, detail)
@@ -305,6 +452,7 @@ class ControlApplication:
                         "backend": streaming_backend,
                         "selkiesPath": "/selkies/" if streaming_backend == "selkies" else None,
                     },
+                    "browser": self._browser_status(),
                     "showcase": self.showcase.state(),
                 },
             )
@@ -739,6 +887,21 @@ class ControlHTTPServer(ThreadingHTTPServer):
         super().__init__(address, ControlRequestHandler)
 
 
+def select_terminals(socket_path: str) -> TmuxBridge | SocketTerminals:
+    """Pick the terminal backend for this process.
+
+    RELAY_NATIVE=1 runs on the same host user with no session adapter, so it
+    keeps the local TmuxBridge. The container control API runs as relayapi
+    and must reach tmux through the desktop-user adapter instead; there is
+    no local fallback when the adapter is unavailable.
+    """
+    if os.environ.get("RELAY_NATIVE") == "1":
+        bridge = TmuxBridge()
+        bridge.ensure_server()
+        return bridge
+    return SocketTerminals(socket_path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
@@ -754,8 +917,7 @@ def main() -> None:
     human_token = Path(args.human_token_file).read_text(encoding="utf-8").strip()
     events = EventLog()
     metrics = MetricsRegistry()
-    terminals = TmuxBridge()
-    terminals.ensure_server()
+    terminals = select_terminals(args.accessibility_socket)
     lease = ControlLease()
     input_controller = InputController(
         width=args.width,

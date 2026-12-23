@@ -1,9 +1,24 @@
+import contextlib
+import grp
 import io
 import json
+import os
+import socket
+import socketserver
+import tempfile
+import threading
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from desktop.control import a11y_service
+from desktop.control.tmux_bridge import (
+    TerminalError,
+    TerminalNotFoundError,
+    TerminalValidationError,
+    TmuxBridge,
+)
 
 
 class ValidateUrlTests(unittest.TestCase):
@@ -42,6 +57,46 @@ class BrowserArgsTests(unittest.TestCase):
             self.assertEqual(a11y_service._browser_args(), a11y_service.DEFAULT_BROWSER_ARGS)
 
 
+class ChromiumLogTests(unittest.TestCase):
+    def setUp(self):
+        self._log_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._log_dir.cleanup)
+        self.log_path = Path(self._log_dir.name) / "chromium.log"
+        patcher = patch.object(a11y_service, "CHROMIUM_LOG_PATH", self.log_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_log(self, content: bytes) -> int:
+        self.log_path.write_bytes(content)
+        return self.log_path.stat().st_size
+
+    def test_returns_last_nonempty_line_written_after_offset(self):
+        offset = self.write_log(b"old launch noise\n")
+        with self.log_path.open("ab") as log:
+            log.write(b"first detail\n\nlast useful error\n")
+        self.assertEqual(
+            a11y_service._last_chromium_log_line(offset), "last useful error"
+        )
+
+    def test_lines_before_the_64kib_tail_are_not_read(self):
+        # The only nonempty line sits before the last 64 KiB of appended
+        # output, so the bounded read never sees it.
+        self.write_log(b"only-early-line\n" + b" " * (70 * 1024))
+        self.assertEqual(
+            a11y_service._last_chromium_log_line(0), "no browser output"
+        )
+
+    def test_line_inside_the_tail_is_found_despite_verbose_output(self):
+        self.write_log(b"y" * (70 * 1024) + b"\nreal-error\n")
+        self.assertEqual(a11y_service._last_chromium_log_line(0), "real-error")
+
+    def test_reported_line_is_capped_at_1024_chars(self):
+        self.write_log(b"H" * 2000 + b"T" * 1024 + b"\n")
+        result = a11y_service._last_chromium_log_line(0)
+        self.assertEqual(len(result), 1024)
+        self.assertEqual(result, "T" * 1024)
+
+
 class FakeProcess:
     def __init__(self, command, **_kwargs):
         self.command = command
@@ -57,6 +112,14 @@ class ExitedProcess(FakeProcess):
     def __init__(self, command, **_kwargs):
         super().__init__(command)
         self.returncode = 0
+
+
+class FailedProcess(FakeProcess):
+    """A chromium CLI that exited before any window could appear."""
+
+    def __init__(self, command, returncode=1, **_kwargs):
+        super().__init__(command)
+        self.returncode = returncode
 
 
 def fake_run_factory(window_ids=({7},), active_window=7, stacking=()):
@@ -89,6 +152,14 @@ def fake_run_factory(window_ids=({7},), active_window=7, stacking=()):
 
 
 class OpenUrlTests(unittest.TestCase):
+    def setUp(self):
+        self._log_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._log_dir.cleanup)
+        self.chromium_log = Path(self._log_dir.name) / "chromium.log"
+        patcher = patch.object(a11y_service, "CHROMIUM_LOG_PATH", self.chromium_log)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_rejects_bad_url_before_launch(self):
         with self.assertRaises(ValueError), patch.object(
             a11y_service.subprocess, "Popen", side_effect=AssertionError("must not launch")
@@ -138,6 +209,76 @@ class OpenUrlTests(unittest.TestCase):
         ):
             with self.assertRaises(a11y_service.LaunchError):
                 a11y_service.open_url({"url": "http://example.com"})
+
+    def test_nonzero_exit_reports_code_and_last_new_log_line(self):
+        self.chromium_log.write_bytes(b"noise from an earlier launch\n")
+
+        def fake_popen(command, **_kwargs):
+            with self.chromium_log.open("ab") as log:
+                log.write(b"browser detail\nlast useful error\n")
+            return FailedProcess(command, 1)
+
+        with (
+            patch.object(a11y_service.subprocess, "Popen", side_effect=fake_popen),
+            patch.object(a11y_service.subprocess, "run", side_effect=fake_run_factory(())),
+            patch.object(a11y_service.time, "sleep"),
+        ):
+            with self.assertRaises(a11y_service.LaunchError) as raised:
+                a11y_service.open_url({"url": "http://example.com"})
+
+        self.assertEqual(
+            str(raised.exception),
+            "chromium exited with code 1: last useful error",
+        )
+
+    def test_nonzero_exit_without_output_reports_no_browser_output(self):
+        def fake_popen(command, **_kwargs):
+            return FailedProcess(command, 1)
+
+        with (
+            patch.object(a11y_service.subprocess, "Popen", side_effect=fake_popen),
+            patch.object(a11y_service.subprocess, "run", side_effect=fake_run_factory(())),
+            patch.object(a11y_service.time, "sleep"),
+        ):
+            with self.assertRaises(a11y_service.LaunchError) as raised:
+                a11y_service.open_url({"url": "http://example.com"})
+
+        self.assertEqual(
+            str(raised.exception), "chromium exited with code 1: no browser output"
+        )
+
+    def test_zero_exit_keeps_waiting_for_a_window(self):
+        # Exit 0 can be delegation to a running instance; the launch keeps
+        # waiting and still returns the window when one appears.
+        fake_run = fake_run_factory((set(), set(), {11}))
+
+        def fake_popen(command, **_kwargs):
+            return ExitedProcess(command)
+
+        with (
+            patch.object(a11y_service.subprocess, "Popen", side_effect=fake_popen),
+            patch.object(a11y_service.subprocess, "run", side_effect=fake_run),
+            patch.object(a11y_service.time, "sleep"),
+        ):
+            result = a11y_service.open_url({"url": "http://example.com"})
+
+        self.assertEqual(result["windowId"], 11)
+
+    def test_zero_exit_without_window_keeps_timeout_error(self):
+        with (
+            patch.object(
+                a11y_service.subprocess,
+                "Popen",
+                side_effect=lambda *a, **k: ExitedProcess(a[0]),
+            ),
+            patch.object(a11y_service.subprocess, "run", side_effect=fake_run_factory(())),
+            patch.object(a11y_service.time, "sleep"),
+            patch.object(a11y_service.time, "monotonic", side_effect=[0, 11]),
+        ):
+            with self.assertRaises(a11y_service.LaunchError) as raised:
+                a11y_service.open_url({"url": "http://example.com"})
+
+        self.assertEqual(str(raised.exception), "chromium window did not appear")
 
     def assert_presents_window(self, presented, window_id):
         wanted = [
@@ -200,6 +341,95 @@ class OpenUrlTests(unittest.TestCase):
         self.assertEqual(command, ["chromium", "http://example.com"])
         self.assertEqual(result["windowId"], 10)
         self.assert_presents_window(fake_run.presented, 10)
+
+
+class BrowserStatusTests(unittest.TestCase):
+    def setUp(self):
+        self._log_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._log_dir.cleanup)
+        patcher = patch.object(
+            a11y_service, "CHROMIUM_LOG_PATH", Path(self._log_dir.name) / "chromium.log"
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        state = patch.object(a11y_service, "_browser_state", "unknown")
+        state.start()
+        self.addCleanup(state.stop)
+
+    def status(self):
+        return a11y_service.browser_status()["status"]
+
+    def test_unknown_before_any_launch(self):
+        self.assertEqual(self.status(), "unknown")
+
+    def test_validation_error_does_not_change_state(self):
+        with patch.object(a11y_service, "_browser_state", "ready"):
+            with self.assertRaises(ValueError):
+                a11y_service.open_url({"url": "file:///etc/passwd"})
+            self.assertEqual(self.status(), "ready")
+
+    def test_failed_launch_marks_failed(self):
+        with (
+            patch.object(
+                a11y_service.subprocess,
+                "Popen",
+                side_effect=lambda *a, **k: FailedProcess(a[0], 1),
+            ),
+            patch.object(a11y_service.subprocess, "run", side_effect=fake_run_factory(())),
+            patch.object(a11y_service.time, "sleep"),
+        ):
+            with self.assertRaises(a11y_service.LaunchError):
+                a11y_service.open_url({"url": "http://example.com"})
+        self.assertEqual(self.status(), "failed")
+
+    def test_successful_launch_marks_ready(self):
+        with (
+            patch.object(
+                a11y_service.subprocess,
+                "Popen",
+                side_effect=lambda *a, **k: FakeProcess(a[0]),
+            ),
+            patch.object(
+                a11y_service.subprocess,
+                "run",
+                side_effect=fake_run_factory((set(), set(), {21})),
+            ),
+            patch.object(a11y_service.time, "sleep"),
+        ):
+            result = a11y_service.open_url({"url": "http://example.com"})
+        self.assertEqual(result["windowId"], 21)
+        self.assertEqual(self.status(), "ready")
+
+    def test_failed_then_successful_launch_recovers_to_ready(self):
+        processes = iter(
+            [FailedProcess(["chromium"], 1), FakeProcess(["chromium"])]
+        )
+        with (
+            patch.object(
+                a11y_service.subprocess, "Popen", side_effect=lambda *a, **k: next(processes)
+            ),
+            patch.object(
+                a11y_service.subprocess,
+                "run",
+                side_effect=fake_run_factory((set(), set(), set(), set(), {22})),
+            ),
+            patch.object(a11y_service.time, "sleep"),
+        ):
+            with self.assertRaises(a11y_service.LaunchError):
+                a11y_service.open_url({"url": "http://example.com"})
+            self.assertEqual(self.status(), "failed")
+            result = a11y_service.open_url({"url": "http://example.com"})
+        self.assertEqual(result["windowId"], 22)
+        self.assertEqual(self.status(), "ready")
+
+    def test_adapter_serves_requests_on_worker_threads(self):
+        # A slow open_url must not stall browser_status lookups.
+        self.assertTrue(
+            issubclass(a11y_service.SessionAdapterServer, socketserver.ThreadingMixIn)
+        )
+        self.assertTrue(
+            issubclass(a11y_service.SessionAdapterServer, socketserver.UnixStreamServer)
+        )
 
 
 class SessionHandlerTests(unittest.TestCase):
@@ -283,11 +513,450 @@ class SessionHandlerTests(unittest.TestCase):
             handler.rfile.tell(), a11y_service.MAX_REQUEST_BYTES + 1
         )
 
+    def test_browser_status_op_returns_adapter_state(self):
+        with patch.object(a11y_service, "_browser_state", "failed"):
+            response = self.run_handler(b'{"op":"browser_status"}\n')
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(response["data"], {"status": "failed"})
+
     def test_empty_and_malformed_requests_are_validation_errors(self):
         for payload in (b"", b"not json\n", b'{"op":"bogus"}\n'):
             response = self.run_handler(payload)
             self.assertFalse(response["ok"], payload)
             self.assertEqual(response["error"]["code"], "VALIDATION")
+
+
+class AdapterConcurrencyTests(unittest.TestCase):
+    """The threaded adapter keeps the old single-threaded ordering: snapshot
+    and open_url never run concurrently, while browser_status stays
+    responsive because it never takes the launch lock."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._log_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._log_dir.cleanup)
+        patcher = patch.object(
+            a11y_service,
+            "CHROMIUM_LOG_PATH",
+            Path(self._log_dir.name) / "chromium.log",
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        state = patch.object(a11y_service, "_browser_state", "unknown")
+        state.start()
+        self.addCleanup(state.stop)
+        group = grp.getgrgid(os.getegid()).gr_name
+        self.socket_path = str(Path(self._tmp.name) / "a11y.sock")
+        self.server = a11y_service.SessionAdapterServer(self.socket_path, group)
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(self.server.server_close)
+
+    def request(self, payload: dict, timeout: float = 10.0) -> dict:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(timeout)
+            client.connect(self.socket_path)
+            client.sendall(json.dumps(payload).encode() + b"\n")
+            response = bytearray()
+            while not response.endswith(b"\n"):
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                response.extend(chunk)
+        return json.loads(response)
+
+    def request_async(self, payload: dict) -> tuple[threading.Thread, dict]:
+        result: dict = {}
+
+        def call():
+            result["response"] = self.request(payload)
+
+        thread = threading.Thread(target=call, daemon=True)
+        thread.start()
+        return thread, result
+
+    def open_url_success_patches(self, frontmost) -> contextlib.ExitStack:
+        """Patches that let a reuse-path open_url complete without a desktop."""
+        stack = contextlib.ExitStack()
+        stack.enter_context(
+            patch.object(a11y_service, "_frontmost_chromium_window", side_effect=frontmost)
+        )
+        stack.enter_context(
+            patch.object(
+                a11y_service.subprocess,
+                "Popen",
+                side_effect=lambda *a, **k: ExitedProcess(a[0]),
+            )
+        )
+        stack.enter_context(
+            patch.object(
+                a11y_service.subprocess,
+                "run",
+                side_effect=fake_run_factory((set(),)),
+            )
+        )
+        stack.enter_context(patch.object(a11y_service.time, "sleep"))
+        return stack
+
+    def test_snapshot_and_open_url_never_run_concurrently(self):
+        snapshot_entered = threading.Event()
+        snapshot_release = threading.Event()
+
+        def blocking_snapshot(_request):
+            snapshot_entered.set()
+            snapshot_release.wait(timeout=10)
+            return {"nodes": []}
+
+        open_entered = threading.Event()
+
+        def frontmost():
+            open_entered.set()
+            return 7
+
+        with (
+            patch.object(a11y_service, "snapshot", side_effect=blocking_snapshot),
+            self.open_url_success_patches(frontmost),
+        ):
+            snap_thread, snap_result = self.request_async({"op": "snapshot"})
+            self.assertTrue(snapshot_entered.wait(timeout=5))
+            open_thread, open_result = self.request_async(
+                {"op": "open_url", "url": "http://example.com"}
+            )
+            # The launch must still be queued behind the snapshot.
+            self.assertFalse(open_entered.wait(timeout=0.3))
+            snapshot_release.set()
+            snap_thread.join(timeout=5)
+            open_thread.join(timeout=5)
+
+        self.assertTrue(snap_result["response"]["ok"], snap_result)
+        self.assertTrue(open_result["response"]["ok"], open_result)
+
+    def test_two_snapshots_do_not_run_concurrently(self):
+        calls = []
+        first_entered = threading.Event()
+        second_entered = threading.Event()
+        release = threading.Event()
+
+        def blocking_snapshot(_request):
+            index = len(calls)
+            calls.append(1)
+            (first_entered if index == 0 else second_entered).set()
+            release.wait(timeout=10)
+            return {"nodes": []}
+
+        with patch.object(a11y_service, "snapshot", side_effect=blocking_snapshot):
+            first_thread, first_result = self.request_async({"op": "snapshot"})
+            self.assertTrue(first_entered.wait(timeout=5))
+            second_thread, second_result = self.request_async({"op": "snapshot"})
+            self.assertFalse(second_entered.wait(timeout=0.3))
+            release.set()
+            first_thread.join(timeout=5)
+            second_thread.join(timeout=5)
+
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(first_result["response"]["ok"], first_result)
+        self.assertTrue(second_result["response"]["ok"], second_result)
+
+    def test_browser_status_responds_while_open_url_is_blocked(self):
+        open_entered = threading.Event()
+        open_release = threading.Event()
+
+        def frontmost():
+            open_entered.set()
+            open_release.wait(timeout=10)
+            return 7
+
+        with self.open_url_success_patches(frontmost):
+            open_thread, open_result = self.request_async(
+                {"op": "open_url", "url": "http://example.com"}
+            )
+            self.assertTrue(open_entered.wait(timeout=5))
+            status = self.request({"op": "browser_status"}, timeout=5)
+            open_release.set()
+            open_thread.join(timeout=5)
+
+        self.assertTrue(status["ok"], status)
+        self.assertIn("status", status["data"])
+        self.assertTrue(open_result["response"]["ok"], open_result)
+
+    def test_two_open_urls_stay_serialized(self):
+        calls = []
+        first_entered = threading.Event()
+        second_entered = threading.Event()
+        release = threading.Event()
+
+        def frontmost():
+            index = len(calls)
+            calls.append(1)
+            (first_entered if index == 0 else second_entered).set()
+            if index == 0:
+                release.wait(timeout=10)
+            return 7
+
+        with self.open_url_success_patches(frontmost):
+            first_thread, first_result = self.request_async(
+                {"op": "open_url", "url": "http://example.com"}
+            )
+            self.assertTrue(first_entered.wait(timeout=5))
+            second_thread, second_result = self.request_async(
+                {"op": "open_url", "url": "http://example.com/2"}
+            )
+            self.assertFalse(second_entered.wait(timeout=0.3))
+            release.set()
+            first_thread.join(timeout=5)
+            second_thread.join(timeout=5)
+
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(first_result["response"]["ok"], first_result)
+        self.assertTrue(second_result["response"]["ok"], second_result)
+
+    def test_terminal_ops_serialize_with_each_other(self):
+        calls = []
+        first_entered = threading.Event()
+        second_entered = threading.Event()
+        release = threading.Event()
+
+        def hook():
+            index = len(calls)
+            calls.append(1)
+            (first_entered if index == 0 else second_entered).set()
+            if index == 0:
+                release.wait(timeout=10)
+
+        bridge = FakeTerminalBridge()
+        bridge.create_hook = hook
+        with patch.object(a11y_service, "_terminal_bridge", bridge):
+            first_thread, first_result = self.request_async(
+                {"op": "terminal_create", "name": "s1", "cwd": None}
+            )
+            self.assertTrue(first_entered.wait(timeout=5))
+            second_thread, second_result = self.request_async(
+                {"op": "terminal_create", "name": "s2", "cwd": None}
+            )
+            self.assertFalse(second_entered.wait(timeout=0.3))
+            release.set()
+            first_thread.join(timeout=5)
+            second_thread.join(timeout=5)
+
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(first_result["response"]["ok"], first_result)
+        self.assertTrue(second_result["response"]["ok"], second_result)
+
+    def test_terminal_list_runs_while_snapshot_holds_launch_lock(self):
+        snapshot_entered = threading.Event()
+        snapshot_release = threading.Event()
+
+        def blocking_snapshot(_request):
+            snapshot_entered.set()
+            snapshot_release.wait(timeout=10)
+            return {"nodes": []}
+
+        with (
+            patch.object(a11y_service, "snapshot", side_effect=blocking_snapshot),
+            patch.object(a11y_service, "_terminal_bridge", FakeTerminalBridge()),
+        ):
+            snap_thread, snap_result = self.request_async({"op": "snapshot"})
+            self.assertTrue(snapshot_entered.wait(timeout=5))
+            status = self.request({"op": "terminal_list"}, timeout=5)
+            snapshot_release.set()
+            snap_thread.join(timeout=5)
+
+        self.assertTrue(status["ok"], status)
+        self.assertEqual(status["data"]["sessions"][0]["name"], "demo")
+        self.assertTrue(snap_result["response"]["ok"], snap_result)
+
+    def test_blocked_terminal_op_does_not_block_open_url(self):
+        terminal_entered = threading.Event()
+        terminal_release = threading.Event()
+
+        def frontmost():
+            return 7
+
+        bridge = FakeTerminalBridge()
+
+        def hook():
+            terminal_entered.set()
+            terminal_release.wait(timeout=10)
+
+        bridge.create_hook = hook
+        with (
+            patch.object(a11y_service, "_terminal_bridge", bridge),
+            self.open_url_success_patches(frontmost),
+        ):
+            terminal_thread, terminal_result = self.request_async(
+                {"op": "terminal_create", "name": "s1", "cwd": None}
+            )
+            self.assertTrue(terminal_entered.wait(timeout=5))
+            opened = self.request(
+                {"op": "open_url", "url": "http://example.com"}, timeout=5
+            )
+            terminal_release.set()
+            terminal_thread.join(timeout=5)
+
+        self.assertTrue(opened["ok"], opened)
+        self.assertTrue(terminal_result["response"]["ok"], terminal_result)
+
+
+class FakeTerminalBridge:
+    """Records terminal ops for adapter dispatch tests; can block or raise."""
+
+    def __init__(self):
+        self.calls = []
+        self.create_hook = None
+        self.raise_error = None
+
+    def _gate(self):
+        if self.create_hook is not None:
+            self.create_hook()
+        if self.raise_error is not None:
+            raise self.raise_error
+
+    def list_sessions(self):
+        self.calls.append("list")
+        return [{"name": "demo", "createdAt": 1, "lastActivityAt": 2}]
+
+    def create(self, name, *, cwd=None):
+        self.calls.append(("create", name, cwd))
+        self._gate()
+        return {"name": name, "cwd": cwd or "/home/desktop"}
+
+    def destroy(self, name):
+        self.calls.append(("destroy", name))
+        self._gate()
+        return {"name": name, "status": "destroyed"}
+
+    def capture(self, name, lines=100):
+        self.calls.append(("capture", name, lines))
+        self._gate()
+        return {"name": name, "output": "hello\n", "truncated": False}
+
+    def send(self, name, text, *, enter=True):
+        self.calls.append(("send", name, text, enter))
+        self._gate()
+        return {
+            "name": name,
+            "bytesSent": len(text.encode("utf-8")),
+            "enter": enter,
+        }
+
+
+class TerminalOpsTests(unittest.TestCase):
+    """terminal_* ops dispatch to the desktop-user TmuxBridge and map its
+    errors onto the settled wire codes."""
+
+    def setUp(self):
+        self.bridge = FakeTerminalBridge()
+        patcher = patch.object(
+            a11y_service, "_terminals", return_value=self.bridge
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_handler(self, payload: bytes) -> dict[str, object]:
+        handler = a11y_service.SessionHandler.__new__(a11y_service.SessionHandler)
+        handler.rfile = io.BytesIO(payload)
+        handler.wfile = io.BytesIO()
+        handler.handle()
+        return json.loads(handler.wfile.getvalue())
+
+    def test_terminal_list_returns_sessions(self):
+        response = self.run_handler(b'{"op":"terminal_list"}\n')
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(
+            response["data"],
+            {"sessions": [{"name": "demo", "createdAt": 1, "lastActivityAt": 2}]},
+        )
+        self.assertEqual(self.bridge.calls, ["list"])
+
+    def test_terminal_create_forwards_name_and_cwd(self):
+        response = self.run_handler(
+            b'{"op":"terminal_create","name":"s1","cwd":"/home/desktop/x"}\n'
+        )
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(response["data"]["cwd"], "/home/desktop/x")
+        self.assertEqual(self.bridge.calls, [("create", "s1", "/home/desktop/x")])
+
+    def test_terminal_create_defaults_missing_cwd_to_none(self):
+        response = self.run_handler(b'{"op":"terminal_create","name":"s1"}\n')
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(self.bridge.calls, [("create", "s1", None)])
+
+    def test_terminal_destroy_capture_send_forward_arguments(self):
+        cases = [
+            (
+                b'{"op":"terminal_destroy","name":"s1"}\n',
+                ("destroy", "s1"),
+            ),
+            (
+                b'{"op":"terminal_capture","name":"s1","lines":50}\n',
+                ("capture", "s1", 50),
+            ),
+            (
+                b'{"op":"terminal_send","name":"s1","text":"ls","enter":false}\n',
+                ("send", "s1", "ls", False),
+            ),
+        ]
+        for payload, expected in cases:
+            response = self.run_handler(payload)
+            self.assertTrue(response["ok"], (payload, response))
+            self.assertEqual(self.bridge.calls[-1], expected)
+
+    def test_terminal_send_defaults_enter_to_true(self):
+        response = self.run_handler(
+            b'{"op":"terminal_send","name":"s1","text":"ls"}\n'
+        )
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(self.bridge.calls[-1], ("send", "s1", "ls", True))
+
+    def test_terminal_bridge_errors_map_to_wire_codes(self):
+        cases = [
+            (TerminalValidationError("bad name"), "TERMINAL_VALIDATION"),
+            (TerminalNotFoundError("can't find session"), "TERMINAL_NOT_FOUND"),
+            (TerminalError("tmux exploded"), "TERMINAL_FAILED"),
+            (RuntimeError("unexpected"), "ADAPTER_FAILED"),
+        ]
+        for error, code in cases:
+            with patch.object(self.bridge, "capture", side_effect=error):
+                response = self.run_handler(
+                    b'{"op":"terminal_capture","name":"s1"}\n'
+                )
+            self.assertFalse(response["ok"], (error, response))
+            self.assertEqual(response["error"]["code"], code)
+
+    def test_adapter_rejects_bad_input_via_tmux_bridge_validation(self):
+        # The adapter validates independently of the control API: a real
+        # TmuxBridge rejects an escaping cwd before any tmux call runs.
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = TmuxBridge(
+                home=Path(directory) / "home",
+                socket_dir=Path(directory) / "tmux",
+            )
+            with patch.object(a11y_service, "_terminals", return_value=bridge):
+                response = self.run_handler(
+                    b'{"op":"terminal_create","name":"s1","cwd":"/etc"}\n'
+                )
+                bad_name = self.run_handler(
+                    b'{"op":"terminal_create","name":"bad name!","cwd":null}\n'
+                )
+        self.assertFalse(response["ok"])
+        self.assertEqual(response["error"]["code"], "TERMINAL_VALIDATION")
+        self.assertFalse(bad_name["ok"])
+        self.assertEqual(bad_name["error"]["code"], "TERMINAL_VALIDATION")
+
+    def test_max_size_send_payload_reaches_the_bridge(self):
+        text = "🎉" * 1024  # exactly 4096 UTF-8 bytes
+        payload = (
+            json.dumps(
+                {"op": "terminal_send", "name": "s1", "text": text, "enter": True}
+            )
+            + "\n"
+        ).encode()
+        self.assertLessEqual(len(payload), a11y_service.MAX_REQUEST_BYTES)
+        response = self.run_handler(payload)
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(self.bridge.calls[-1], ("send", "s1", text, True))
 
 
 if __name__ == "__main__":

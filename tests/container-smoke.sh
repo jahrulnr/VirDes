@@ -4,7 +4,19 @@ set -eu
 relay_base=${RELAY_BASE_URL:-http://127.0.0.1:3000}
 docker compose up -d --no-recreate
 
-curl -fsS "$relay_base/start-page/index.html" | rg -q 'Ready for the next task\.'
+# A freshly started container needs a few seconds before the web server
+# answers; bound the wait so a dead stack still fails with evidence.
+relay_page_attempt=0
+until curl -fsS "$relay_base/start-page/index.html" -o /tmp/relay-smoke-start.html 2>/dev/null; do
+  relay_page_attempt=$((relay_page_attempt + 1))
+  if [ "$relay_page_attempt" -ge 60 ]; then
+    echo "start page did not become ready within 60s" >&2
+    docker compose logs --no-color --tail=120 desktop >&2
+    exit 1
+  fi
+  sleep 1
+done
+rg -q 'Ready for the next task\.' /tmp/relay-smoke-start.html
 docker compose exec -T desktop python3 -c '
 import json
 from pathlib import Path
@@ -100,6 +112,17 @@ relay_playwright_navigation=$(docker compose exec -T desktop curl -fsS -X POST \
   http://localhost:8931/mcp)
 echo "$relay_playwright_navigation" | rg -q 'Page URL: http://127.0.0.1:8080/'
 
+# apps/open runs after the Playwright checks: both browsers share one
+# Chromium profile, so whichever launches first owns it. Playwright going
+# first lets the desktop open delegate into the same window.
+curl -fsS -X POST \
+  -H "$relay_auth" -H 'Content-Type: application/json' \
+  -d '{"url":"http://127.0.0.1:8080/start-page/index.html"}' \
+  "$relay_base/api/v1/apps/open" \
+  | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["url"] == "http://127.0.0.1:8080/start-page/index.html"; assert isinstance(data["windowId"], int)'
+curl -fsS "$relay_base/api/v1/health" \
+  | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["browser"]["status"] == "ready"'
+
 relay_process_attempt=0
 until docker compose exec -T desktop ps -eo user,args \
   | rg -q '^desktop +/usr/local/bin/node /opt/playwright-mcp/node_modules/@playwright/mcp/cli.js'; do
@@ -133,6 +156,330 @@ docker compose exec -T --user desktop desktop sh -c \
 docker compose exec -T --user desktop desktop sh -c \
   'test -r /home/desktop/.agents/skills/os-operator/SKILL.md && \
    test -x /home/desktop/.agents/skills/os-operator/scripts/relayctl.py'
+
+# Desktop toolchain (#3): the shipped image must give the desktop user a
+# working build basics set — compilers, git/ssh, Node 22 with npm/npx
+# reused from the Playwright build stage (never Debian's nodejs), Python
+# venv+pip, and the small utilities — without runtime package approvals.
+docker compose exec -T --user desktop desktop sh -c '
+  set -eu
+  git --version
+  ssh -V
+  cc --version | head -n 1
+  c++ --version | head -n 1
+  test "$(node --version | cut -d. -f1)" = "v22"
+  node --version
+  npm --version
+  npx --version
+  python3 --version
+  rg --version | head -n 1
+  jq --version
+  unzip -v | head -n 1
+  mousepad --version
+  test -f /usr/share/applications/org.xfce.mousepad.desktop
+  node /opt/playwright-mcp/node_modules/@playwright/mcp/cli.js --version
+  relay_venv_dir=$(mktemp -d)
+  python3 -m venv "$relay_venv_dir/venv"
+  "$relay_venv_dir/venv/bin/pip" --version
+  rm -rf "$relay_venv_dir"
+'
+
+# Terminal isolation (bug #2): sessions must run as the desktop user, so
+# they cannot read operator tokens or reach the installer socket, while
+# workspace file ownership stays desktop. The session name carries this
+# script's PID and the cleanup trap is only installed after a successful
+# create, so a failed create can never destroy a pre-existing session; the
+# workspace probe uses mktemp so it can never delete a pre-existing file.
+# Sentinels are written with an embedded "" so the echoed command line can
+# never match them.
+relay_terminal_name="relay-smoke-$$"
+relay_terminal_cleanup() {
+  curl -fsS -X POST -H "$relay_auth" -H 'Content-Type: application/json' \
+    -d '{}' \
+    "$relay_base/api/v1/terminals/$relay_terminal_name/destroy" >/dev/null 2>&1 || true
+}
+curl -fsS -X POST -H "$relay_auth" -H 'Content-Type: application/json' \
+  -d "{\"name\":\"$relay_terminal_name\"}" \
+  "$relay_base/api/v1/terminals" >/dev/null
+trap relay_terminal_cleanup EXIT
+relay_terminal_cmd_file=$(mktemp /tmp/relay-terminal-cmd.XXXXXX)
+cat > "$relay_terminal_cmd_file" <<'RELAY_TERMINAL_CMD'
+ok=1; f=$(mktemp "$HOME/workspace/relay-smoke.XXXXXX") || { echo RELAY_SMOKE_CHECK""_FAIL_CREATE; ok=0; f=; }; [ "$(id -un)" = desktop ] || { echo RELAY_SMOKE_CHECK""_FAIL_USER; ok=0; }; if [ -n "$f" ]; then printf 'relay-smoke\n' > "$f" && grep -q '^relay-smoke$' "$f" || { echo RELAY_SMOKE_CHECK""_FAIL_WRITE; ok=0; }; [ -f "$f" ] && [ "$(stat -c %U "$f")" = desktop ] || { echo RELAY_SMOKE_CHECK""_FAIL_OWNER; ok=0; }; printf 'relay-smoke-2\n' >> "$f" && grep -q '^relay-smoke-2$' "$f" || { echo RELAY_SMOKE_CHECK""_FAIL_APPEND; ok=0; }; rm -f "$f" && [ ! -e "$f" ] || { echo RELAY_SMOKE_CHECK""_FAIL_DELETE; ok=0; }; fi; for t in /run/ai-desktop/operator-token /run/ai-desktop/human-token; do [ ! -r "$t" ] || { echo RELAY_SMOKE_CHECK""_FAIL_TOKEN; ok=0; }; done; grep -q '/run/ai-desktop/installer.sock' /proc/net/unix || { echo RELAY_SMOKE_CHECK""_FAIL_SOCKET; ok=0; }; python3 -c 'import socket,errno; raise SystemExit(0 if socket.socket(socket.AF_UNIX).connect_ex("/run/ai-desktop/installer.sock") in (errno.EACCES, errno.EPERM) else 1)' 2>/dev/null || { echo RELAY_SMOKE_CHECK""_FAIL_SOCKET; ok=0; }; [ "$ok" = 1 ] && echo RELAY_SMOKE_CHECK""_DONE_OK || echo RELAY_SMOKE_CHECK""_DONE_FAIL
+RELAY_TERMINAL_CMD
+relay_terminal_input=$(python3 -c 'import json,sys; print(json.dumps({"text": open(sys.argv[1]).read().rstrip("\n"), "enter": True}))' "$relay_terminal_cmd_file")
+rm -f "$relay_terminal_cmd_file"
+curl -fsS -X POST -H "$relay_auth" -H 'Content-Type: application/json' \
+  -d "$relay_terminal_input" \
+  "$relay_base/api/v1/terminals/$relay_terminal_name/input" >/dev/null
+relay_terminal_attempt=0
+relay_terminal_output=
+until relay_terminal_output=$(curl -fsS -H "$relay_auth" \
+  "$relay_base/api/v1/terminals/$relay_terminal_name/capture" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin).get("output", ""))') \
+  && printf '%s' "$relay_terminal_output" | rg -q 'RELAY_SMOKE_CHECK_DONE'; do
+  relay_terminal_attempt=$((relay_terminal_attempt + 1))
+  if [ "$relay_terminal_attempt" -ge 30 ]; then
+    echo "terminal isolation command did not finish within 30s" >&2
+    printf '%s\n' "$relay_terminal_output" >&2
+    exit 1
+  fi
+  sleep 1
+done
+if printf '%s' "$relay_terminal_output" | rg -q 'RELAY_SMOKE_CHECK_FAIL'; then
+  echo "terminal isolation check failed:" >&2
+  printf '%s\n' "$relay_terminal_output" >&2
+  exit 1
+fi
+printf '%s' "$relay_terminal_output" | rg -q 'RELAY_SMOKE_CHECK_DONE_OK'
+curl -fsS -X POST -H "$relay_auth" -H 'Content-Type: application/json' \
+  -d '{}' \
+  "$relay_base/api/v1/terminals/$relay_terminal_name/destroy" >/dev/null
+trap - EXIT
+
+# Desktop storage layout (bug #22): the shared directories must exist with
+# desktop ownership and .cache/tmp must be private (0700). The seven storage
+# variables must carry their exact values both in an agent terminal (through
+# the authenticated terminal API) and in an xfce4-terminal that is a real
+# child of the XFCE session — launched through the panel launcher, whose
+# parent is xfce4-panel, not the agent terminal. Both contexts run the same
+# probe script, which also writes a probe file under every pointed directory
+# and binds a Unix socket below TMPDIR. Probe files are mktemp-created inside
+# the container so cleanup can only ever remove names this run generated, and
+# the env session is destroyed only when this run created it.
+relay_env_terminal="relay-smoke-env-$$"
+relay_env_created=0
+relay_gui_pid=
+relay_gui_launch_file=$(mktemp /tmp/relay-gui-launch.XXXXXX)
+relay_probe_script=
+relay_probe_out=
+relay_storage_cleanup() {
+  if [ "$relay_env_created" = 1 ]; then
+    if curl -fsS -X POST -H "$relay_auth" -H 'Content-Type: application/json' \
+      -d '{}' \
+      "$relay_base/api/v1/terminals/$relay_env_terminal/destroy" >/dev/null 2>&1; then
+      relay_env_created=0
+    fi
+  fi
+  if [ -n "$relay_gui_pid" ]; then
+    docker compose exec -T --user desktop desktop kill "$relay_gui_pid" >/dev/null 2>&1 || true
+    relay_gui_pid=
+  fi
+  if [ -n "$relay_probe_script" ]; then
+    docker compose exec -T --user desktop desktop rm -f "$relay_probe_script" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$relay_probe_out" ]; then
+    docker compose exec -T --user desktop desktop rm -f "$relay_probe_out" >/dev/null 2>&1 || true
+  fi
+  rm -f "$relay_gui_launch_file"
+}
+trap relay_storage_cleanup EXIT
+
+relay_storage_stat=$(docker compose exec -T --user desktop desktop stat -c '%U:%G %a %F %n' \
+  /home/desktop/.cache /home/desktop/.cache/tmp /home/desktop/scratch \
+  /home/desktop/artifacts /home/desktop/workspace /home/desktop/Downloads)
+echo "$relay_storage_stat" | rg -q '^desktop:desktop 755 directory /home/desktop/\.cache$'
+echo "$relay_storage_stat" | rg -q '^desktop:desktop 700 directory /home/desktop/\.cache/tmp$'
+echo "$relay_storage_stat" | rg -q '^desktop:desktop 755 directory /home/desktop/scratch$'
+echo "$relay_storage_stat" | rg -q '^desktop:desktop 755 directory /home/desktop/artifacts$'
+echo "$relay_storage_stat" | rg -q '^desktop:\S+ [0-9]+ directory /home/desktop/workspace$'
+echo "$relay_storage_stat" | rg -q '^desktop:\S+ [0-9]+ directory /home/desktop/Downloads$'
+
+relay_probe_script=$(docker compose exec -T --user desktop desktop \
+  mktemp /home/desktop/.cache/tmp/relay-smoke22.XXXXXX)
+relay_probe_out=$(docker compose exec -T --user desktop desktop \
+  mktemp /home/desktop/.cache/tmp/relay-smoke22-out.XXXXXX)
+docker compose exec -T --user desktop desktop sh -c \
+  "cat > '$relay_probe_script' && chmod 755 '$relay_probe_script'" <<'RELAY_STORAGE_PROBE'
+#!/bin/sh
+out=${1:-}
+[ -n "$out" ] && : > "$out"
+emit() { printf '%s\n' "$1"; if [ -n "$out" ]; then printf '%s\n' "$1" >> "$out"; fi; }
+ok=1
+bad() { emit "RELAY_SMOKE_ENV_FAIL_$1"; ok=0; }
+[ "$XDG_CACHE_HOME" = "/home/desktop/.cache" ] || bad XDG_CACHE_HOME
+[ "$TMPDIR" = "/home/desktop/.cache/tmp" ] || bad TMPDIR
+[ "$npm_config_cache" = "/home/desktop/.cache/npm" ] || bad npm_config_cache
+[ "$PIP_CACHE_DIR" = "/home/desktop/.cache/pip" ] || bad PIP_CACHE_DIR
+[ "$GOCACHE" = "/home/desktop/.cache/go-build" ] || bad GOCACHE
+[ "$GOMODCACHE" = "/home/desktop/.cache/go-mod" ] || bad GOMODCACHE
+[ "$PLAYWRIGHT_BROWSERS_PATH" = "/home/desktop/.cache/ms-playwright" ] || bad PLAYWRIGHT_BROWSERS_PATH
+try_write() {
+  mkdir -p "$1" 2>/dev/null || { bad "WRITE_$2"; return; }
+  f=$(mktemp "$1/.relay-smoke22.XXXXXX" 2>/dev/null) || { bad "WRITE_$2"; return; }
+  rm -f "$f" || bad "WRITE_$2"
+}
+try_write "$XDG_CACHE_HOME" XDG_CACHE_HOME
+try_write "$npm_config_cache" npm_config_cache
+try_write "$PIP_CACHE_DIR" PIP_CACHE_DIR
+try_write "$GOCACHE" GOCACHE
+try_write "$GOMODCACHE" GOMODCACHE
+try_write "$PLAYWRIGHT_BROWSERS_PATH" PLAYWRIGHT_BROWSERS_PATH
+try_write "$TMPDIR" TMPDIR
+relay_tmp_probe=$(mktemp "$TMPDIR/relay-smoke22.XXXXXX" 2>/dev/null) && rm -f "$relay_tmp_probe" || bad TMPDIR_MKTEMP
+relay_sock_dir=$(mktemp -d "$TMPDIR/relay-smoke22.XXXXXX" 2>/dev/null) || bad TMPDIR_SOCKDIR
+if [ -n "$relay_sock_dir" ]; then
+  python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()' "$relay_sock_dir/relay-smoke22.sock" 2>/dev/null || bad TMPDIR_SOCKET
+  rm -f "$relay_sock_dir/relay-smoke22.sock" || bad TMPDIR_SOCKET_RM
+  rmdir "$relay_sock_dir" || bad TMPDIR_SOCKDIR_RM
+fi
+[ "$ok" = 1 ] && emit RELAY_SMOKE_ENV_DONE_OK || emit RELAY_SMOKE_ENV_DONE_FAIL
+RELAY_STORAGE_PROBE
+
+curl -fsS -X POST -H "$relay_auth" -H 'Content-Type: application/json' \
+  -d "{\"name\":\"$relay_env_terminal\"}" \
+  "$relay_base/api/v1/terminals" >/dev/null
+relay_env_created=1
+relay_env_input=$(python3 -c 'import json,sys; print(json.dumps({"text": "bash " + sys.argv[1], "enter": True}))' "$relay_probe_script")
+curl -fsS -X POST -H "$relay_auth" -H 'Content-Type: application/json' \
+  -d "$relay_env_input" \
+  "$relay_base/api/v1/terminals/$relay_env_terminal/input" >/dev/null
+relay_env_attempt=0
+relay_env_output=
+until relay_env_output=$(curl -fsS -H "$relay_auth" \
+  "$relay_base/api/v1/terminals/$relay_env_terminal/capture" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin).get("output", ""))') \
+  && printf '%s' "$relay_env_output" | rg -q 'RELAY_SMOKE_ENV_DONE'; do
+  relay_env_attempt=$((relay_env_attempt + 1))
+  if [ "$relay_env_attempt" -ge 30 ]; then
+    echo "agent terminal storage env probe did not finish within 30s" >&2
+    printf '%s\n' "$relay_env_output" >&2
+    exit 1
+  fi
+  sleep 1
+done
+if printf '%s' "$relay_env_output" | rg -q 'RELAY_SMOKE_ENV_FAIL'; then
+  echo "agent terminal storage env check failed:" >&2
+  printf '%s\n' "$relay_env_output" >&2
+  exit 1
+fi
+printf '%s' "$relay_env_output" | rg -q 'RELAY_SMOKE_ENV_DONE_OK'
+if [ "$relay_env_created" = 1 ]; then
+  if curl -fsS -X POST -H "$relay_auth" -H 'Content-Type: application/json' \
+    -d '{}' \
+    "$relay_base/api/v1/terminals/$relay_env_terminal/destroy" >/dev/null; then
+    relay_env_created=0
+  fi
+fi
+
+docker compose exec -T --user desktop desktop python3 - \
+  "$relay_probe_script" "$relay_probe_out" > "$relay_gui_launch_file" <<'RELAY_GUI_LAUNCH'
+import subprocess
+import sys
+import time
+
+import pyatspi
+
+script_path, out_path = sys.argv[1], sys.argv[2]
+
+
+def xdotool(*args):
+    return subprocess.run(["xdotool", *args], capture_output=True, text=True).stdout
+
+
+def parent_comm(pid):
+    try:
+        stat = open("/proc/%s/stat" % pid).read()
+        ppid = stat.rsplit(")", 1)[1].split()[1]
+        return open("/proc/%s/comm" % ppid).read().strip()
+    except Exception:
+        return ""
+
+
+def terminal_pids():
+    out = subprocess.run(
+        ["pgrep", "-x", "xfce4-terminal"], capture_output=True, text=True
+    ).stdout
+    return set(out.split())
+
+
+def launcher_button():
+    desktop = pyatspi.Registry.getDesktop(0)
+
+    def walk(node):
+        try:
+            if node.name == "Xfce Terminal" and node.getRoleName() == "push button":
+                return node
+        except Exception:
+            pass
+        for i in range(node.childCount):
+            found = walk(node.getChildAtIndex(i))
+            if found is not None:
+                return found
+        return None
+
+    for i in range(desktop.childCount):
+        app = desktop.getChildAtIndex(i)
+        if app.name == "xfce4-panel":
+            button = walk(app)
+            if button is not None:
+                return button
+    return None
+
+
+subprocess.run(["xdotool", "mousemove", "720", "899"], check=False)
+time.sleep(0.5)
+button = launcher_button()
+if button is None:
+    raise SystemExit("xfce4-terminal launcher not found on the panel")
+x, y, w, h = button.queryComponent().getExtents(0)
+subprocess.run(
+    ["xdotool", "mousemove", str(x + w // 2), str(y + h // 2)], check=True
+)
+time.sleep(1)
+before = terminal_pids()
+subprocess.run(["xdotool", "click", "1"], check=True)
+
+deadline = time.time() + 20
+pid = None
+while time.time() < deadline and pid is None:
+    for w in xdotool("search", "--class", "xfce4-terminal").split():
+        p = xdotool("getwindowpid", w).strip()
+        if not p or p == "1" or p in before:
+            continue
+        if parent_comm(p) == "xfce4-panel":
+            xdotool("windowactivate", w)
+            time.sleep(0.5)
+            xdotool("type", "--delay", "15", "bash %s %s" % (script_path, out_path))
+            xdotool("key", "Return")
+            pid = p
+            break
+    if pid is None:
+        time.sleep(0.5)
+if pid is None:
+    raise SystemExit("no new xfce4-terminal window appeared")
+print(pid)
+RELAY_GUI_LAUNCH
+relay_gui_pid=$(cat "$relay_gui_launch_file")
+[ -n "$relay_gui_pid" ]
+
+relay_gui_attempt=0
+until docker compose exec -T desktop sh -c \
+  "grep -q 'RELAY_SMOKE_ENV_DONE' '$relay_probe_out'" 2>/dev/null; do
+  relay_gui_attempt=$((relay_gui_attempt + 1))
+  if [ "$relay_gui_attempt" -ge 30 ]; then
+    echo "GUI terminal storage env probe did not finish within 30s" >&2
+    docker compose exec -T desktop cat "$relay_probe_out" >&2 2>/dev/null || true
+    exit 1
+  fi
+  sleep 1
+done
+relay_gui_out=$(docker compose exec -T desktop cat "$relay_probe_out")
+echo "$relay_gui_out" | rg -q 'RELAY_SMOKE_ENV_DONE_OK'
+if echo "$relay_gui_out" | rg -q 'RELAY_SMOKE_ENV_FAIL'; then
+  echo "GUI terminal storage env check failed:" >&2
+  printf '%s\n' "$relay_gui_out" >&2
+  exit 1
+fi
+
+if [ -n "$relay_gui_pid" ]; then
+  docker compose exec -T --user desktop desktop kill "$relay_gui_pid" >/dev/null 2>&1 || true
+  sleep 1
+  relay_gui_pid=
+fi
+docker compose exec -T --user desktop desktop rm -f \
+  "$relay_probe_script" "$relay_probe_out"
+rm -f "$relay_gui_launch_file"
+trap - EXIT
 
 curl -fsS -H "$relay_auth" "$relay_base/api/v1/accessibility" \
   | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["role"] == "desktop frame"'

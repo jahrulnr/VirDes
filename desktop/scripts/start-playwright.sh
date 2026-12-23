@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+. /opt/relay/scripts/desktop-storage-env.sh
+
 /opt/relay/scripts/wait-for-x.sh /usr/bin/true
 sleep 2
 exec /usr/local/bin/node \

@@ -55,7 +55,7 @@ func New(service *computer.Service) *mcp.Server {
 			"Set save_path (absolute .png path or bare filename) to also persist the screenshot inside the relay container (bare filenames go to /tmp/relay-screenshots inside the container; absolute paths must stay under the relay screenshots, recordings, /tmp, /home/desktop, or /var/lib/relay directories) and receive the saved path in the response ('location':'container'); files saved under the screenshots dir also report a downloadPath and can be fetched with a plain GET /api/v1/screenshots/<name> on this same MCP listener origin, which helps clients that cannot render MCP image content. " +
 			"Supported actions: screenshot, mouse_move, left_click, right_click, middle_click, double_click, triple_click, left_click_drag, left_mouse_down, left_mouse_up, cursor_position, type, key, hold_key, scroll, wait, wait_for_idle, open_url, release_control. " +
 			"type accepts full Unicode text. Pointer-targeted actions accept an optional coordinate [x,y]; without one they act at the current pointer. In a key chord a single uppercase letter means its base key (ctrl+L is ctrl+l; use ctrl+shift+l for the shifted keysym). " +
-			"open_url opens a new Chromium window on an http or https URL inside the desktop session; use it instead of launching browsers from terminal sessions, which run outside the desktop session and cannot show GUI windows. " +
+			"open_url opens an http or https URL in the desktop browser and applies the canonical window placement. Terminal sessions run as the desktop user and can also open GUI windows. " +
 			"wait_for_idle polls the control lease until no agent or human holds it (use duration to set the timeout, default 30s, max 120s).",
 		InputSchema: json.RawMessage(computerInputSchema),
 		Annotations: &mcp.ToolAnnotations{Title: "Relay computer control", ReadOnlyHint: false},
@@ -120,7 +120,7 @@ func New(service *computer.Service) *mcp.Server {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "terminal",
-		Description: "Manage bounded tmux terminal sessions for shell work. " +
+		Description: "Manage bounded tmux terminal sessions for shell work. In the container, shells run as the desktop user and can open GUI windows in the desktop session. " +
 			"Actions: list (enumerate sessions), create (start a named session with optional cwd), capture (read current pane output), send (type text; Enter follows unless enter=false, and an empty text with enter presses Enter alone), destroy (kill session). " +
 			"Sessions persist across calls until destroyed; use capture to read output after sending commands.",
 		Annotations: &mcp.ToolAnnotations{Title: "Operate tmux terminal sessions", ReadOnlyHint: false},

@@ -142,6 +142,63 @@ container:
 full reset. A local `.deb` replay also verifies its path and SHA-256 digest before
 installation.
 
+## Desktop storage layout
+
+Paths below are inside the container and use `/home/desktop` as `~`.
+
+| Location | Intended contents | Retention |
+| --- | --- | --- |
+| `~/workspace/<project>` | Project source and project-owned output such as `node_modules`, `dist`, and `target` | Never automatically cleaned |
+| `~/.cache` | Re-downloadable or rebuildable tool caches | No automatic cleanup is implemented yet |
+| `~/.cache/tmp` | Temporary files; the desktop session sets `TMPDIR` here | No automatic cleanup is implemented yet |
+| `~/scratch` | Experiments and disposable working files | No automatic cleanup is implemented yet |
+| `~/artifacts/<project>` | Results intended for handover | Kept until explicitly removed |
+| `~/Downloads` | Incoming downloads | Kept until explicitly removed |
+| `~/.local/share/mise`, `~/.rustup`, `~/.cargo` | Toolchains installed by the user, when present | Not a cache: removing an in-use toolchain can break projects |
+
+The XFCE session, the desktop-user adapter behind the MCP terminal, and the
+managed Playwright service source the same environment. It directs npm, pip,
+Go's build and module caches, and Playwright browser downloads to directories
+under `~/.cache`. The environment does not itself install these tools or control
+project-local outputs. A user or tool can override these defaults.
+
+Go may also write checksum database state under `~/go/pkg/sumdb` when `GOPATH`
+is unset. `GOMODCACHE` does not redirect that state. Relay leaves `GOPATH`
+unchanged because it can also contain user-installed tools and workspace files;
+that directory must not be treated as a disposable cache wholesale.
+
+Relay's existing saved screenshots remain in `/tmp/relay-screenshots` and
+recordings in `~/Downloads/recordings`. They are not migrated by this layout;
+these paths and their download APIs remain compatible. Screenshot retention and
+recording discovery are addressed separately by the session-evidence work.
+A container restart keeps files in the existing container; recreation can lose
+them unless the relevant location is explicitly persisted or exported.
+
+When a host project is mounted into `~/workspace`, the configured caches and
+`TMPDIR` remain in the container home, but project-owned build output remains in
+the project and therefore can appear on the host mount. In particular,
+`node_modules` installed for Linux can contain native binaries that do not work
+on a macOS or Windows host; keep separate installations for each platform.
+
+## Container isolation
+
+Compose relaxes two Docker confinement layers so Chromium's own sandbox can
+start on AppArmor-enforcing kernels (for example Debian 13, where the default
+profile denies `userns_create`):
+
+- `seccomp=unconfined` lifts Docker's default syscall filter, which blocks the
+  nested namespaces Chromium/Electron sandboxes create;
+- `apparmor=unconfined` permits those user-namespace creations.
+
+`apparmor=unconfined` removes AppArmor confinement from every process in the
+container, not only Chromium — that is the deliberate tradeoff for a
+loopback-only community desktop. Chromium's own sandbox stays enabled; the
+flag does not pass `--no-sandbox`. Hosts that want narrower confinement can
+load a custom AppArmor profile that permits Chromium's user namespaces and
+reference it from `security_opt` instead; that recipe is host-specific and is
+intentionally not shipped here. Docker Desktop and Docker in WSL were not
+tested against this change.
+
 ## Reference implementations
 
 Research informed the shape rather than being copied wholesale:

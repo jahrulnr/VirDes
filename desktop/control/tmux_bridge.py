@@ -33,6 +33,68 @@ MAX_CAPTURE_LINES = 200
 MAX_CAPTURE_BYTES = 64 * 1024
 MAX_INPUT_BYTES = 4096
 
+SESSION_NAME_ERROR = "session name must be 1-32 alphanumeric, dash, or underscore"
+CWD_CONTAINMENT_ERROR = "cwd must stay inside the desktop home directory"
+
+
+def validate_session_name(name: object) -> str:
+    """Shared session-name rule for the bridge and the socket client."""
+    if not isinstance(name, str) or not SESSION_PATTERN.fullmatch(name):
+        raise TerminalValidationError(SESSION_NAME_ERROR)
+    return name
+
+
+def validate_capture_lines(lines: object) -> int:
+    if (
+        isinstance(lines, bool)
+        or not isinstance(lines, int)
+        or not 1 <= lines <= MAX_CAPTURE_LINES
+    ):
+        raise TerminalValidationError(
+            f"lines must be between 1 and {MAX_CAPTURE_LINES}"
+        )
+    return lines
+
+
+def validate_terminal_input(text: object, enter: object) -> None:
+    if not isinstance(text, str):
+        raise TerminalValidationError("text must be a string")
+    if not isinstance(enter, bool):
+        raise TerminalValidationError("enter must be a boolean")
+    if not text and not enter:
+        raise TerminalValidationError("send requires text or enter")
+    if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
+        raise TerminalValidationError(
+            f"text must contain at most {MAX_INPUT_BYTES} bytes"
+        )
+
+
+def resolve_terminal_cwd(home: Path, cwd: str | None) -> Path:
+    """Resolve ``cwd`` and confine it to the resolved desktop home.
+
+    Shared by the bridge and the socket client so both reject the same
+    inputs before any tmux call; the adapter validates again independently.
+    """
+    try:
+        resolved_home = home.resolve()
+    except (OSError, RuntimeError, ValueError) as error:
+        raise TerminalValidationError(CWD_CONTAINMENT_ERROR) from error
+    if cwd is None:
+        workdir = resolved_home
+    else:
+        if not isinstance(cwd, str):
+            raise TerminalValidationError(CWD_CONTAINMENT_ERROR)
+        candidate = Path(cwd)
+        if not candidate.is_absolute():
+            raise TerminalValidationError(CWD_CONTAINMENT_ERROR)
+        try:
+            workdir = candidate.resolve()
+        except (OSError, RuntimeError, ValueError) as error:
+            raise TerminalValidationError(CWD_CONTAINMENT_ERROR) from error
+    if not workdir.is_relative_to(resolved_home):
+        raise TerminalValidationError(CWD_CONTAINMENT_ERROR)
+    return workdir
+
 
 class TmuxBridge:
     def __init__(
@@ -55,6 +117,25 @@ class TmuxBridge:
             "LOGNAME": self.user,
             "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         }
+        # Graphical session variables let terminal shells open desktop apps,
+        # and the shared storage variables keep caches and temp files under
+        # the desktop home; only these named variables pass through, never
+        # tokens or arbitrary environment.
+        for variable in (
+            "DISPLAY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_RUNTIME_DIR",
+            "XDG_CACHE_HOME",
+            "TMPDIR",
+            "npm_config_cache",
+            "PIP_CACHE_DIR",
+            "GOCACHE",
+            "GOMODCACHE",
+            "PLAYWRIGHT_BROWSERS_PATH",
+        ):
+            value = os.environ.get(variable)
+            if value:
+                env[variable] = value
         result = subprocess.run(
             command,
             check=False,
@@ -121,11 +202,11 @@ class TmuxBridge:
         return sessions
 
     def create(self, name: str, *, cwd: str | None = None) -> dict[str, object]:
-        if not SESSION_PATTERN.fullmatch(name):
-            raise TerminalValidationError("session name must be 1-32 alphanumeric, dash, or underscore")
-        workdir = cwd or str(self.home)
-        if not workdir.startswith(str(self.home)):
-            raise TerminalValidationError("cwd must stay inside the desktop home directory")
+        name = validate_session_name(name)
+        workdir = resolve_terminal_cwd(self.home, cwd)
+        # new-session starts the tmux server on demand; the socket directory
+        # must exist first (ensure_server is not called on this path).
+        self.socket_dir.mkdir(parents=True, exist_ok=True)
         self._run(
             [
                 "tmux",
@@ -136,24 +217,21 @@ class TmuxBridge:
                 "-s",
                 name,
                 "-c",
-                workdir,
+                str(workdir),
                 "bash",
                 "-l",
             ]
         )
-        return {"name": name, "cwd": workdir}
+        return {"name": name, "cwd": str(workdir)}
 
     def destroy(self, name: str) -> dict[str, object]:
-        if not SESSION_PATTERN.fullmatch(name):
-            raise TerminalValidationError("session name must be 1-32 alphanumeric, dash, or underscore")
+        name = validate_session_name(name)
         self._run(["tmux", "-S", str(self.socket_path), "kill-session", "-t", name])
         return {"name": name, "status": "destroyed"}
 
     def capture(self, name: str, lines: int = 100) -> dict[str, object]:
-        if not SESSION_PATTERN.fullmatch(name):
-            raise TerminalValidationError("session name must be 1-32 alphanumeric, dash, or underscore")
-        if lines < 1 or lines > MAX_CAPTURE_LINES:
-            raise TerminalValidationError(f"lines must be between 1 and {MAX_CAPTURE_LINES}")
+        name = validate_session_name(name)
+        lines = validate_capture_lines(lines)
         result = self._run(
             [
                 "tmux",
@@ -173,12 +251,8 @@ class TmuxBridge:
         return {"name": name, "output": output, "truncated": len(result.stdout.encode("utf-8")) > MAX_CAPTURE_BYTES}
 
     def send(self, name: str, text: str, *, enter: bool = True) -> dict[str, object]:
-        if not SESSION_PATTERN.fullmatch(name):
-            raise TerminalValidationError("session name must be 1-32 alphanumeric, dash, or underscore")
-        if not text and not enter:
-            raise TerminalValidationError("send requires text or enter")
-        if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
-            raise TerminalValidationError(f"text must contain at most {MAX_INPUT_BYTES} bytes")
+        name = validate_session_name(name)
+        validate_terminal_input(text, enter)
         if text:
             self._run(
                 [

@@ -13,9 +13,16 @@ services:
       - "127.0.0.1:8091:8091"
     shm_size: "1gb"
     # Chromium/Electron create nested sandbox namespaces that Docker's default
-    # seccomp profile blocks.
+    # seccomp and AppArmor profiles block. seccomp=unconfined lifts the syscall
+    # filter; apparmor=unconfined permits the userns_create calls Chromium's
+    # own sandbox needs (Docker's default profile denies them on AppArmor
+    # kernels such as Debian 13). apparmor=unconfined drops AppArmor
+    # confinement for every process in the container — Chromium's sandbox
+    # stays enabled — so stricter hosts can load a custom profile permitting
+    # user namespaces instead (see docs/ARCHITECTURE.md).
     security_opt:
       - seccomp=unconfined
+      - apparmor=unconfined
     cap_drop:
       - AUDIT_WRITE
       - MKNOD
@@ -40,10 +47,10 @@ services:
       OPENAI_BASE_URL: "${OPENAI_BASE_URL:-https://api.openai.com/v1}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       OPENAI_MODEL: "${OPENAI_MODEL:-gpt-4o}"
-    volumes:
-      - desktop-home:/home/desktop
-      - desktop-state:/var/lib/relay
-      - coddy-state:/var/lib/coddy
+    # volumes:
+    #   - desktop-home:/home/desktop
+    #   - desktop-state:/var/lib/relay
+    #   - coddy-state:/var/lib/coddy
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "/opt/relay/scripts/healthcheck.sh"]
@@ -51,7 +58,7 @@ services:
       timeout: 3s
       retries: 30
 
-volumes:
-  desktop-home:
-  desktop-state:
-  coddy-state:
+# volumes:
+#   desktop-home:
+#   desktop-state:
+#   coddy-state:

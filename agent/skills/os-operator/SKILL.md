@@ -38,9 +38,9 @@ an `url` and opens it in the desktop browser — as a tab in the frontmost
 Chromium window when one exists, otherwise a new window. Either way the
 browser window is then placed at the canonical showcase rect (170,60,
 1100×760) and raised, so coordinates measured in one screenshot stay valid
-for later clicks. Use it to (re)open the browser instead of launching
-`chromium` from `terminal` sessions, which run outside the desktop session
-and cannot show GUI windows.
+for later clicks. Prefer it to (re)open the browser with that placement.
+`terminal` sessions run as the desktop user and can also open GUI windows in
+the desktop session.
 current pointer. Key combinations use plus-separated xdotool names such as
 `ctrl+l` or `ctrl+shift+t`. `enter`, `esc`, `backspace`, `pgup`, and other
 common aliases resolve to canonical keysyms; unknown key names are rejected

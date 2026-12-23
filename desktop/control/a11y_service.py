@@ -15,6 +15,7 @@ import json
 import os
 import socketserver
 import subprocess
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -28,6 +29,21 @@ try:
     from a11y_snapshot import serialize_accessible
 except ImportError:  # repo-layout import in unit tests
     from desktop.control.a11y_snapshot import serialize_accessible
+
+try:
+    from tmux_bridge import (
+        TerminalError,
+        TerminalNotFoundError,
+        TerminalValidationError,
+        TmuxBridge,
+    )
+except ImportError:  # repo-layout import in unit tests
+    from desktop.control.tmux_bridge import (
+        TerminalError,
+        TerminalNotFoundError,
+        TerminalValidationError,
+        TmuxBridge,
+    )
 
 
 ALLOWED_URL_SCHEMES = {"http", "https"}
@@ -80,6 +96,13 @@ DEFAULT_BROWSER_ARGS = [
     "--window-size=1100,680",
     "--window-position=170,60",
 ]
+
+CHROMIUM_LOG_PATH = Path("/tmp/relay-chromium.log")
+# Launch-failure diagnostics read only the tail of newly appended browser
+# output and cap the reported line, so verbose Chromium logs cannot balloon
+# the error response.
+CHROMIUM_LOG_TAIL_BYTES = 64 * 1024
+CHROMIUM_LOG_LINE_CHARS = 1024
 
 
 class LaunchError(Exception):
@@ -184,29 +207,62 @@ def _active_window() -> int | None:
 
 def _spawn_chromium(command: list[str]) -> subprocess.Popen[bytes]:
     try:
-        return subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        with CHROMIUM_LOG_PATH.open("ab") as log:
+            return subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
     except OSError as error:
         raise LaunchError(f"chromium failed to start: {error}") from error
+
+
+def _chromium_log_offset() -> int:
+    try:
+        return CHROMIUM_LOG_PATH.stat().st_size
+    except OSError:
+        return 0
+
+
+def _last_chromium_log_line(offset: int) -> str:
+    """Last nonempty line Chromium appended to the log after ``offset``."""
+    try:
+        with CHROMIUM_LOG_PATH.open("rb") as log:
+            end = log.seek(0, os.SEEK_END)
+            log.seek(max(offset, end - CHROMIUM_LOG_TAIL_BYTES))
+            lines = log.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return "no browser output"
+    for line in reversed(lines):
+        line = line.strip()
+        if line:
+            return line[-CHROMIUM_LOG_LINE_CHARS:]
+    return "no browser output"
 
 
 def _launch_window(url: str) -> int:
     """Launch a fresh browser window when none exists yet."""
     before = _chromium_windows()
+    log_offset = _chromium_log_offset()
     process = _spawn_chromium(["chromium", *_browser_args(), "--new-window", url])
     deadline = time.monotonic() + WINDOW_WAIT_SECONDS
     new_windows: set[int] = set()
     while not new_windows and time.monotonic() < deadline:
-        process.poll()
+        # Only a nonzero exit fails fast: exit 0 can be Chromium delegating
+        # the open to a running instance, which may still raise a window.
+        if process.poll():
+            break
         time.sleep(WINDOW_POLL_SECONDS)
         new_windows = _chromium_windows() - before
-    process.poll()
     if not new_windows:
+        exit_code = process.poll()
+        if exit_code:
+            raise LaunchError(
+                f"chromium exited with code {exit_code}: "
+                f"{_last_chromium_log_line(log_offset)}"
+            )
         raise LaunchError("chromium window did not appear")
     return max(new_windows)
 
@@ -226,6 +282,51 @@ def _present_window(window_id: int) -> None:
         subprocess.run(command, capture_output=True, timeout=5)
 
 
+# Last observed browser launch outcome, reported through the browser_status
+# op so health can surface it without waiting on a live browser. "unknown"
+# means no validated open_url has completed since the adapter started.
+_browser_state_lock = threading.Lock()
+_browser_state = "unknown"
+# The old single-threaded server serialized every op; on the threaded
+# server this lock preserves that for the ops touching shared desktop
+# state. open_url holds it for the whole launch, snapshot handlers take it
+# around the AT-SPI walk. browser_status never takes it, so health stays
+# responsive while a launch is in flight.
+_launch_lock = threading.Lock()
+# Terminal ops run tmux as the desktop user and may proceed alongside
+# browser/snapshot work, but they serialize against each other on this
+# dedicated lock so concurrent terminal requests cannot interleave.
+_terminal_lock = threading.Lock()
+_terminal_bridge: TmuxBridge | None = None
+
+
+def _terminals() -> TmuxBridge:
+    """TmuxBridge bound to a desktop-owned socket directory.
+
+    The default socket dir under XDG_RUNTIME_DIR is provisioned for the
+    relayapi control API and is not writable by this desktop-uid process,
+    so the adapter uses its own sibling directory on first use.
+    """
+    global _terminal_bridge
+    if _terminal_bridge is None:
+        runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000")
+        _terminal_bridge = TmuxBridge(
+            socket_dir=Path(runtime_dir) / "relay-tmux-desktop"
+        )
+    return _terminal_bridge
+
+
+def _set_browser_state(state: str) -> None:
+    global _browser_state
+    with _browser_state_lock:
+        _browser_state = state
+
+
+def browser_status() -> dict[str, object]:
+    with _browser_state_lock:
+        return {"status": _browser_state}
+
+
 def open_url(request: dict[str, object]) -> dict[str, object]:
     """Open the URL in the desktop's single canonical browser window.
 
@@ -236,39 +337,46 @@ def open_url(request: dict[str, object]) -> dict[str, object]:
     showed, which broke small targets while large form controls kept working.
     """
     url = _validate_url(request)
-    window_id = _frontmost_chromium_window()
-    if window_id is None:
-        window_id = _launch_window(url)
-    else:
-        # Activate first so the running instance treats this window as the
-        # most recently used one and opens the tab in it.
-        subprocess.run(
-            ["xdotool", "windowactivate", str(window_id)],
-            capture_output=True,
-            timeout=5,
-        )
-        before = _chromium_windows()
-        process = _spawn_chromium(["chromium", url])
-        # A new window only appears if the singleton handoff failed and a
-        # second instance spawned; prefer it, since it is what the agent sees.
-        # The delegating CLI exits immediately, while a fresh browser process
-        # keeps running — a quick exit means the URL went to the reused window.
-        deadline = time.monotonic() + REUSE_GRACE_SECONDS
-        while time.monotonic() < deadline:
-            new_windows = _chromium_windows() - before
-            if new_windows:
-                window_id = max(new_windows)
-                break
-            if process.poll() is not None:
-                break
-            time.sleep(WINDOW_POLL_SECONDS)
-    _present_window(window_id)
-    return {
-        "url": url,
-        "windowId": window_id,
-        "title": _window_title(window_id),
-        "focused": _active_window() == window_id,
-    }
+    with _launch_lock:
+        try:
+            window_id = _frontmost_chromium_window()
+            if window_id is None:
+                window_id = _launch_window(url)
+            else:
+                # Activate first so the running instance treats this window as the
+                # most recently used one and opens the tab in it.
+                subprocess.run(
+                    ["xdotool", "windowactivate", str(window_id)],
+                    capture_output=True,
+                    timeout=5,
+                )
+                before = _chromium_windows()
+                process = _spawn_chromium(["chromium", url])
+                # A new window only appears if the singleton handoff failed and a
+                # second instance spawned; prefer it, since it is what the agent sees.
+                # The delegating CLI exits immediately, while a fresh browser process
+                # keeps running — a quick exit means the URL went to the reused window.
+                deadline = time.monotonic() + REUSE_GRACE_SECONDS
+                while time.monotonic() < deadline:
+                    new_windows = _chromium_windows() - before
+                    if new_windows:
+                        window_id = max(new_windows)
+                        break
+                    if process.poll() is not None:
+                        break
+                    time.sleep(WINDOW_POLL_SECONDS)
+            _present_window(window_id)
+            result = {
+                "url": url,
+                "windowId": window_id,
+                "title": _window_title(window_id),
+                "focused": _active_window() == window_id,
+            }
+        except Exception:
+            _set_browser_state("failed")
+            raise
+        _set_browser_state("ready")
+        return result
 
 
 def snapshot(request: dict[str, object]) -> dict[str, object]:
@@ -296,9 +404,35 @@ class SessionHandler(socketserver.StreamRequestHandler):
                 raise ValueError("request must be a JSON object")
             op = request.get("op") or "snapshot"
             if op == "snapshot":
-                data = snapshot(request)
+                with _launch_lock:
+                    data = snapshot(request)
             elif op == "open_url":
                 data = open_url(request)
+            elif op == "browser_status":
+                data = browser_status()
+            elif op == "terminal_list":
+                with _terminal_lock:
+                    data = {"sessions": _terminals().list_sessions()}
+            elif op == "terminal_create":
+                with _terminal_lock:
+                    data = _terminals().create(
+                        request.get("name"), cwd=request.get("cwd")
+                    )
+            elif op == "terminal_destroy":
+                with _terminal_lock:
+                    data = _terminals().destroy(request.get("name"))
+            elif op == "terminal_capture":
+                with _terminal_lock:
+                    data = _terminals().capture(
+                        request.get("name"), request.get("lines", 100)
+                    )
+            elif op == "terminal_send":
+                with _terminal_lock:
+                    data = _terminals().send(
+                        request.get("name"),
+                        request.get("text"),
+                        enter=request.get("enter", True),
+                    )
             else:
                 raise ValueError(f"unsupported op {op!r}")
             response = {"ok": True, "data": data}
@@ -312,6 +446,21 @@ class SessionHandler(socketserver.StreamRequestHandler):
                 "ok": False,
                 "error": {"code": "LAUNCH_FAILED", "message": str(error)},
             }
+        except TerminalValidationError as error:
+            response = {
+                "ok": False,
+                "error": {"code": "TERMINAL_VALIDATION", "message": str(error)},
+            }
+        except TerminalNotFoundError as error:
+            response = {
+                "ok": False,
+                "error": {"code": "TERMINAL_NOT_FOUND", "message": str(error)},
+            }
+        except TerminalError as error:
+            response = {
+                "ok": False,
+                "error": {"code": "TERMINAL_FAILED", "message": str(error)},
+            }
         except Exception:
             response = {
                 "ok": False,
@@ -320,7 +469,11 @@ class SessionHandler(socketserver.StreamRequestHandler):
         self.wfile.write(json.dumps(response, separators=(",", ":")).encode() + b"\n")
 
 
-class SessionAdapterServer(socketserver.UnixStreamServer):
+class SessionAdapterServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    # open_url can block for the full window wait; per-connection threads keep
+    # a slow launch from stalling browser_status and snapshot lookups.
+    daemon_threads = True
+
     def __init__(self, path: str, group: str) -> None:
         Path(path).unlink(missing_ok=True)
         super().__init__(path, SessionHandler)

@@ -23,7 +23,8 @@ deployment it must travel only over HTTPS.
 ## Health and lease
 
 - `GET /api/v1/health` — status, uptime, display dimensions, current lease, recording
-  state, streaming backend (`vnc` or `selkies`), and AI showcase zoom state; public.
+  state, streaming backend (`vnc` or `selkies`), last observed desktop browser
+  launch state, and AI showcase zoom state; public.
 - `GET /api/v1/events` — recent control and lifecycle events; public.
 - `GET /api/v1/events/stream` — Server-Sent Events stream of the same event log; public.
 - `GET /metrics` — Prometheus text exposition of relay counters; public.
@@ -38,6 +39,14 @@ A lease response is:
 ```json
 {"owner":"agent","ownerId":"operator-1","expiresInMs":11998}
 ```
+
+`browser.status` in the health document is the session adapter's last observed
+`open_url` outcome: `unknown` before any validated launch attempt, `ready`
+after the last launch succeeded, `failed` after the last validated launch
+failed, and `unavailable` when the adapter cannot answer within 0.5 s. It is a
+last-observed state, not a live probe, carries no log content, and never
+changes the health HTTP status — a failed browser does not make the container
+unhealthy because the rest of the desktop remains usable.
 
 Human claim always preempts. Agent conflicts and input after preemption return 409.
 If takeover occurs while a batch is already running, the controller cancels the
@@ -223,9 +232,14 @@ limited to 4 KiB per request.
   stopped tmux server) returns 404.
 - `POST /api/v1/terminals/{name}/destroy` — bearer token; closes the session.
 
-Terminal shells run as the `relayapi` service account outside the graphical
-session; they cannot open GUI windows. Use `POST /api/v1/apps/open` (or the MCP
-`computer` `open_url` action) to launch desktop applications.
+In the container, terminal shells run as the `desktop` user with access to the
+X11 display and session D-Bus, so programs started from a shell can open GUI
+windows. `cwd` must resolve to the desktop home directory or a descendant.
+The desktop user can write to `~/workspace` but cannot directly read the
+control token files or connect to the installer socket. This separation protects
+against ordinary mistakes, not a hard security boundary. In native mode, shells
+run as the host user. Prefer `POST /api/v1/apps/open` (or the MCP `computer`
+`open_url` action) for browser windows with canonical placement.
 
 ## Applications
 
@@ -239,8 +253,11 @@ session; they cannot open GUI windows. Use `POST /api/v1/apps/open` (or the MCP
   is spawned. Either way the window is then moved to the canonical showcase
   rect (170,60, 1100×760) and raised, so coordinate-targeted input stays
   deterministic across calls. Only `http` and `https` URLs without embedded
-  credentials are accepted (422 otherwise); a launch that produces no window
-  within ten seconds reports 503. On success the response is
+  credentials are accepted (422 otherwise). A browser process that exits
+  nonzero reports 503 with its exit code and the last useful line of browser
+  output. A launch that produces no window within ten seconds also reports
+  503. Browser output is appended to `/tmp/relay-chromium.log` inside the
+  container. On success the response is
   `{"url":..., "windowId":..., "title":..., "focused":...}`.
 
 ## Computer MCP
@@ -262,8 +279,9 @@ credential. The server exposes:
   `/var/lib/relay`. The response text then includes the saved path and
   timestamp. `wait_for_idle` polls the control lease until no agent or human
   holds it (default 30 s, max 120 s; pass it as `duration`);
-- `desktop_info` — one-call snapshot combining runtime status, recording state,
-  showcase camera, and cursor position; recommended as the first call;
+- `desktop_info` — one-call snapshot combining runtime status (including the
+  browser launch state), recording state, showcase camera, and cursor
+  position; recommended as the first call;
 - `ui_inspect`, returning the bounded AT-SPI JSON snapshot;
 - `record_screen` with modes `START_RECORDING`, `SAVE_RECORDING`,
   `DISCARD_RECORDING`, `RENDER_STATUS`, and `RECOVERY`. `SAVE_RECORDING` stops

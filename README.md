@@ -44,6 +44,19 @@ audience needs to see what the agent sees—and step in when judgment matters.
 - A tablet/desktop Coddy flight-recorder panel with task streaming, tool
   activity, stop controls, and explicit permission decisions.
 
+## Development tools
+
+The desktop image includes Git, OpenSSH client, a C/C++ compiler toolchain,
+Node.js 22 with npm and npx, Python 3 with venv and pip, ripgrep, jq, unzip,
+and the Mousepad GUI editor. Create a Python virtual environment before
+installing project packages. The Node runtime also runs the bundled Playwright
+MCP service; changing its system files can break that service.
+
+For additional language versions without root, install [mise](https://mise.jdx.dev/)
+in the desktop user's home directory and follow its installation and shell
+activation instructions. Versions installed there are user data, not disposable
+caches.
+
 ## Quick start
 
 You need Docker Engine with Compose, an OpenAI-compatible API key, and roughly

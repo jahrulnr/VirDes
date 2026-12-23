@@ -879,6 +879,30 @@ func TestDesktopInfoCombinesStateAndCursor(t *testing.T) {
 	}
 }
 
+func TestDesktopInfoForwardsBrowserStatusUnchanged(t *testing.T) {
+	backend := &fakeRelay{
+		controlState: []byte(`{"status":"ok","browser":{"status":"failed"},"control":{"owner":"none"}}`),
+		cursor:       relay.CursorPosition{X: 1, Y: 2},
+	}
+	service := NewService(backend, "coddy-session")
+
+	document, err := service.DesktopInfo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(document, &payload); err != nil {
+		t.Fatalf("invalid JSON: %s", document)
+	}
+	browser, ok := payload["browser"].(map[string]any)
+	if !ok {
+		t.Fatalf("browser = %v, want object", payload["browser"])
+	}
+	if browser["status"] != "failed" {
+		t.Fatalf("browser.status = %v, want failed", browser["status"])
+	}
+}
+
 func TestOpenURLActionDelegatesToRelay(t *testing.T) {
 	backend := &fakeRelay{}
 	service := NewService(backend, "coddy-session")

@@ -1,9 +1,11 @@
 import base64
 import datetime
 import json
+import os
 import socket
 import tempfile
 import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -15,7 +17,11 @@ from desktop.control import api as control_api
 from desktop.control.api import ControlApplication, ControlHTTPServer
 from desktop.control.domain import ControlLease
 from desktop.control.recording import RecordingConflictError, RecordingState
-from desktop.control.tmux_bridge import TerminalNotFoundError, TerminalValidationError
+from desktop.control.tmux_bridge import (
+    TerminalError,
+    TerminalNotFoundError,
+    TerminalValidationError,
+)
 
 
 class FakeInput:
@@ -63,10 +69,17 @@ class FakeAccessibility:
 class FakeLauncher:
     def __init__(self):
         self.urls = []
+        self.browser = {"status": "unknown"}
+        self.browser_error = None
 
     def open_url(self, url):
         self.urls.append(url)
         return {"url": url, "windowId": 77, "title": "Stub", "focused": True}
+
+    def browser_status(self):
+        if self.browser_error is not None:
+            raise self.browser_error
+        return dict(self.browser)
 
 
 class FakeCursor:
@@ -219,6 +232,8 @@ class ControlAPITests(unittest.TestCase):
         if state["owner"] != "none":
             self.lease.release(str(state["owner"]), str(state["ownerId"]))
         self.recorder.active = False
+        self.launcher.browser = {"status": "unknown"}
+        self.launcher.browser_error = None
 
     def test_health_and_state_contract(self):
         status, headers, body = self.request("GET", "/api/v1/health")
@@ -237,6 +252,77 @@ class ControlAPITests(unittest.TestCase):
         self.assertIn("streaming", body)
         self.assertIn(body["streaming"]["backend"], {"vnc", "selkies"})
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+
+    def test_health_reports_last_observed_browser_state(self):
+        for status in ("unknown", "ready", "failed"):
+            self.launcher.browser = {"status": status}
+            http_status, _, body = self.request("GET", "/api/v1/health")
+            self.assertEqual(http_status, 200)
+            self.assertEqual(body["browser"], {"status": status})
+
+    def test_health_browser_unavailable_on_adapter_error(self):
+        self.launcher.browser_error = OSError("adapter socket gone")
+        status, _, body = self.request("GET", "/api/v1/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "ok")
+        self.assertEqual(body["browser"], {"status": "unavailable"})
+
+    def test_health_browser_unavailable_on_malformed_status(self):
+        # Any JSON type that is not one of the known string states —
+        # including unhashable list and object values — degrades to
+        # unavailable instead of raising inside the health handler.
+        for status in ("bogus", ["ready"], {"status": "ready"}, 42, True, None):
+            self.launcher.browser = {"status": status}
+            _, _, body = self.request("GET", "/api/v1/health")
+            self.assertEqual(body["browser"], {"status": "unavailable"})
+
+    def test_health_browser_unavailable_when_adapter_never_answers(self):
+        # A listener that accepts but never replies exercises the real 0.5 s
+        # socket timeout in SocketLauncher.browser_status.
+        with tempfile.TemporaryDirectory() as directory:
+            socket_path = Path(directory) / "a11y.sock"
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(socket_path))
+            listener.listen(4)
+            held_connections = []
+
+            def accept_silently():
+                while True:
+                    try:
+                        connection, _ = listener.accept()
+                        held_connections.append(connection)
+                    except OSError:
+                        return
+
+            threading.Thread(target=accept_silently, daemon=True).start()
+            try:
+                app = ControlApplication(
+                    token="test-operator-token",
+                    human_token="test-human-control-token",
+                    lease=ControlLease(),
+                    input_controller=FakeInput(),
+                    broker=FakeBroker(),
+                    screenshotter=FakeScreenshot(),
+                    accessibility=FakeAccessibility(),
+                    cursor=FakeCursor(),
+                    width=1440,
+                    height=900,
+                    recorder=FakeRecorder(),
+                    terminals=FakeTerminals(),
+                    launcher=control_api.SocketLauncher(str(socket_path)),
+                )
+                started = time.monotonic()
+                response = app.handle("GET", "/api/v1/health", None, None)
+                elapsed = time.monotonic() - started
+            finally:
+                listener.close()
+
+        self.assertLess(elapsed, 5)
+        self.assertGreaterEqual(elapsed, 0.4)
+        self.assertEqual(response.status, 200)
+        body = json.loads(response.body)
+        self.assertEqual(body["status"], "ok")
+        self.assertEqual(body["browser"], {"status": "unavailable"})
 
     def test_metrics_endpoint_exposes_prometheus_counters(self):
         self.request(
@@ -1097,6 +1183,235 @@ class RecoveryEndpointTests(unittest.TestCase):
         status, _, body = self.request("GET", "/api/v1/recording/recovery")
         self.assertEqual(status, 401)
         self.assertEqual(body["error"]["code"], "UNAUTHORIZED")
+
+
+class SocketTerminalsTests(unittest.TestCase):
+    """SocketTerminals validates with the shared TmuxBridge rules before
+    dispatch, speaks the adapter wire contract, and maps replies onto the
+    existing terminal exceptions — never falling back to local tmux."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = Path(self._tmp.name) / "desktop"
+        self.socket_path = str(Path(self._tmp.name) / "a11y.sock")
+        self.received = []
+        self.responder = None
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(self.socket_path)
+        listener.listen(8)
+        self.addCleanup(listener.close)
+        threading.Thread(
+            target=self._accept_loop, args=(listener,), daemon=True
+        ).start()
+
+    def _accept_loop(self, listener):
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(
+                target=self._serve, args=(connection,), daemon=True
+            ).start()
+
+    def _serve(self, connection):
+        with connection:
+            line = connection.makefile("rb").readline()
+            try:
+                request = json.loads(line)
+            except json.JSONDecodeError:
+                request = None
+            self.received.append(request)
+            responder = self.responder or (
+                lambda _request: {"ok": True, "data": {}}
+            )
+            try:
+                reply = responder(request)
+            except Exception as error:
+                reply = {
+                    "ok": False,
+                    "error": {"code": "TEST", "message": str(error)},
+                }
+            if isinstance(reply, bytes):
+                connection.sendall(reply)
+            else:
+                connection.sendall(json.dumps(reply).encode() + b"\n")
+
+    def client(self):
+        return control_api.SocketTerminals(self.socket_path, home=self.home)
+
+    def respond_data(self, data):
+        self.responder = lambda _request: {"ok": True, "data": data}
+
+    def test_terminal_list_dispatches_and_returns_sessions(self):
+        sessions = [{"name": "demo", "createdAt": 1, "lastActivityAt": 2}]
+        self.respond_data({"sessions": sessions})
+        result = self.client().list_sessions()
+        self.assertEqual(result, sessions)
+        self.assertEqual(self.received, [{"op": "terminal_list"}])
+
+    def test_terminal_create_sends_resolved_cwd(self):
+        self.respond_data({"name": "s1", "cwd": "/home/desktop"})
+        child = self.home / "child"
+        result = self.client().create("s1", cwd=str(child))
+        self.assertEqual(result["name"], "s1")
+        request = self.received[0]
+        self.assertEqual(request["op"], "terminal_create")
+        self.assertEqual(request["name"], "s1")
+        self.assertEqual(request["cwd"], str(child.resolve()))
+
+    def test_terminal_create_defaults_cwd_to_resolved_home(self):
+        self.respond_data({"name": "s1", "cwd": str(self.home.resolve())})
+        self.client().create("s1")
+        self.assertEqual(
+            self.received[0]["cwd"], str(self.home.resolve())
+        )
+
+    def test_terminal_destroy_capture_send_dispatch(self):
+        self.respond_data({"name": "s1", "status": "destroyed"})
+        self.client().destroy("s1")
+        self.respond_data({"name": "s1", "output": "hi\n", "truncated": False})
+        self.client().capture("s1", lines=50)
+        self.respond_data({"name": "s1", "bytesSent": 2, "enter": False})
+        self.client().send("s1", "ls", enter=False)
+        self.assertEqual(
+            self.received,
+            [
+                {"op": "terminal_destroy", "name": "s1"},
+                {"op": "terminal_capture", "name": "s1", "lines": 50},
+                {
+                    "op": "terminal_send",
+                    "name": "s1",
+                    "text": "ls",
+                    "enter": False,
+                },
+            ],
+        )
+
+    def test_validation_rejected_before_any_socket_call(self):
+        client = self.client()
+        child = self.home / "child"
+        cases = [
+            lambda: client.create("bad name!"),
+            lambda: client.create("s1", cwd="relative/path"),
+            lambda: client.create("s1", cwd="/etc"),
+            lambda: client.create("s1", cwd=str(self.home.parent / "desktop-evil")),
+            lambda: client.create("s1", cwd=str(child / ".." / ".." / "escape")),
+            lambda: client.destroy("bad name!"),
+            lambda: client.capture("s1", lines=0),
+            lambda: client.capture("s1", lines=201),
+            lambda: client.capture("s1", lines="fifty"),
+            lambda: client.send("s1", "", enter=False),
+            lambda: client.send("s1", "x" * 4097),
+            lambda: client.send("s1", "x" * 4096 + "é"),
+            lambda: client.send("s1", 123),
+            lambda: client.send("s1", "ls", enter="yes"),
+        ]
+        for call in cases:
+            with self.assertRaises(TerminalValidationError):
+                call()
+        self.assertEqual(self.received, [])
+
+    def test_adapter_error_codes_map_to_terminal_exceptions(self):
+        cases = [
+            ("TERMINAL_VALIDATION", TerminalValidationError),
+            ("TERMINAL_NOT_FOUND", TerminalNotFoundError),
+            ("TERMINAL_FAILED", TerminalError),
+            ("SOMETHING_ELSE", TerminalError),
+        ]
+        for code, expected in cases:
+            self.responder = lambda _request, code=code: {
+                "ok": False,
+                "error": {"code": code, "message": "adapter said no"},
+            }
+            with self.assertRaises(expected):
+                self.client().list_sessions()
+
+    def test_malformed_and_oversized_replies_become_terminal_error(self):
+        client = self.client()
+        self.responder = lambda _request: b"not json\n"
+        with self.assertRaises(TerminalError):
+            client.list_sessions()
+        self.responder = lambda _request: {"ok": True, "data": "nope"}
+        with self.assertRaises(TerminalError):
+            client.list_sessions()
+        self.responder = lambda _request: {"ok": True}
+        with self.assertRaises(TerminalError):
+            client.list_sessions()
+        self.responder = lambda _request: {
+            "ok": True,
+            "data": {"sessions": [], "blob": "x" * (1100 * 1024)},
+        }
+        with self.assertRaises(TerminalError):
+            client.list_sessions()
+
+    def test_missing_socket_becomes_terminal_error(self):
+        client = control_api.SocketTerminals(
+            str(Path(self._tmp.name) / "missing" / "a11y.sock"),
+            home=self.home,
+        )
+        with self.assertRaises(TerminalError):
+            client.list_sessions()
+
+    def test_max_size_utf8_payload_and_large_capture_work(self):
+        self.respond_data({"name": "s1", "bytesSent": 4096, "enter": True})
+        text = "🎉" * 1024  # exactly 4096 UTF-8 bytes
+        self.client().send("s1", text)
+        self.assertEqual(self.received[0]["text"], text)
+        output = "x" * (64 * 1024)
+        self.respond_data(
+            {"name": "s1", "output": output, "truncated": False}
+        )
+        result = self.client().capture("s1", lines=200)
+        self.assertEqual(result["output"], output)
+
+    def test_terminal_routes_return_503_when_adapter_unavailable(self):
+        app = ControlApplication(
+            token="test-operator-token",
+            human_token="test-human-control-token",
+            lease=ControlLease(),
+            input_controller=FakeInput(),
+            broker=FakeBroker(),
+            screenshotter=FakeScreenshot(),
+            accessibility=FakeAccessibility(),
+            cursor=FakeCursor(),
+            width=1440,
+            height=900,
+            recorder=FakeRecorder(),
+            terminals=control_api.SocketTerminals(
+                str(Path(self._tmp.name) / "missing" / "a11y.sock")
+            ),
+        )
+        headers = {"Authorization": "Bearer test-operator-token"}
+        for method, path, body in (
+            ("GET", "/api/v1/terminals", None),
+            ("GET", "/api/v1/terminals/s1/capture", None),
+            ("POST", "/api/v1/terminals", {"name": "s1"}),
+            ("POST", "/api/v1/terminals/s1/input", {"text": "ls"}),
+            ("POST", "/api/v1/terminals/s1/destroy", {}),
+        ):
+            response = app.handle(method, path, headers, body)
+            self.assertEqual(response.status, 503, (method, path))
+            payload = json.loads(response.body)
+            self.assertEqual(payload["error"]["code"], "DEPENDENCY_UNAVAILABLE")
+
+
+class SelectTerminalsTests(unittest.TestCase):
+    def test_native_mode_keeps_local_tmux_bridge(self):
+        with (
+            patch.dict(os.environ, {"RELAY_NATIVE": "1"}),
+            patch.object(control_api, "TmuxBridge") as bridge_class,
+        ):
+            result = control_api.select_terminals("/run/relay-access/a11y.sock")
+        self.assertIs(result, bridge_class.return_value)
+        bridge_class.return_value.ensure_server.assert_called_once_with()
+
+    def test_container_mode_uses_socket_client(self):
+        with patch.dict(os.environ, {"RELAY_NATIVE": "0"}):
+            result = control_api.select_terminals("/run/relay-access/a11y.sock")
+        self.assertIsInstance(result, control_api.SocketTerminals)
+        self.assertEqual(result.path, "/run/relay-access/a11y.sock")
 
 
 if __name__ == "__main__":

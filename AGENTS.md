@@ -51,10 +51,10 @@ Manual handoff checklist: `docs/TESTING.md`.
    `computer action=wait_for_idle` (default 30s, max 120s) to wait until no
    agent or human holds the lease (e.g. after triggering another agent's turn).
 6. `GET /api/v1/events` or `/api/v1/events/stream` for handoff and control activity when debugging.
-7. Use MCP `terminal` for bounded tmux shell work; terminal shells run outside
-   the desktop session, so open browser/GUI windows with `computer
-   action=open_url url=...` instead of launching them from a terminal. Use
-   `record_screen` only after human confirmation. `SAVE_RECORDING` stops capture
+7. Use MCP `terminal` for bounded tmux shell work. Shells run as the desktop
+   user and can open GUI applications in the desktop session. Prefer `computer
+   action=open_url url=...` for browser windows to preserve the canonical
+   window placement. Use `record_screen` only after human confirmation. `SAVE_RECORDING` stops capture
    immediately and renders
    in the background for long takes: when it answers with a `rendering` status,
    poll `record_screen RENDER_STATUS` (or `GET /api/v1/recording`, field

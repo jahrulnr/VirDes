@@ -68,6 +68,36 @@ rg -q 'class="observer-shield"' web/index.html
 rg -qF 'Control+Enter Meta+Enter' web/index.html
 rg -q '/home/desktop/workspace' desktop/scripts/entrypoint.sh Dockerfile
 rg -q 'relay-tmux' desktop/scripts/entrypoint.sh
+rg -q '/home/desktop/\.cache/tmp' desktop/scripts/entrypoint.sh
+rg -q '/home/desktop/scratch' desktop/scripts/entrypoint.sh
+rg -q '/home/desktop/artifacts' desktop/scripts/entrypoint.sh
+rg -qF 'XDG_CACHE_HOME=/home/desktop/.cache' desktop/scripts/desktop-storage-env.sh
+rg -qF 'TMPDIR=/home/desktop/.cache/tmp' desktop/scripts/desktop-storage-env.sh
+rg -qF 'npm_config_cache=/home/desktop/.cache/npm' desktop/scripts/desktop-storage-env.sh
+rg -qF 'PIP_CACHE_DIR=/home/desktop/.cache/pip' desktop/scripts/desktop-storage-env.sh
+rg -qF 'GOCACHE=/home/desktop/.cache/go-build' desktop/scripts/desktop-storage-env.sh
+rg -qF 'GOMODCACHE=/home/desktop/.cache/go-mod' desktop/scripts/desktop-storage-env.sh
+rg -qF 'PLAYWRIGHT_BROWSERS_PATH=/home/desktop/.cache/ms-playwright' desktop/scripts/desktop-storage-env.sh
+rg -q 'desktop-storage-env.sh' desktop/scripts/start-desktop.sh
+rg -q 'desktop-storage-env.sh' desktop/scripts/start-a11y-adapter.sh
+rg -q 'desktop-storage-env.sh' desktop/scripts/start-playwright.sh
+rg -q 'install -d -m 0700 -o desktop -g desktop /home/desktop/\.cache/tmp' desktop/scripts/entrypoint.sh
+rg -q 'start-a11y-adapter.sh' desktop/config/supervisord.conf
+if rg -n 'XDG_CACHE_HOME|TMPDIR|npm_config_cache|PIP_CACHE_DIR|GOCACHE|GOMODCACHE|PLAYWRIGHT_BROWSERS_PATH' \
+  Dockerfile compose.yaml desktop/config/supervisord.conf; then
+  echo "desktop storage env must stay out of global service configuration" >&2
+  exit 1
+fi
+for pkg in build-essential git jq mousepad openssh-client python3-pip python3-venv ripgrep unzip; do
+  rg -q "^        ${pkg}( |$)" Dockerfile
+done
+rg -q 'COPY --from=playwright-mcp-build /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm' Dockerfile
+rg -q 'npm-cli.js' Dockerfile
+rg -q 'npx-cli.js' Dockerfile
+if rg -n 'nodejs' Dockerfile; then
+  echo "Debian nodejs must not be installed; Node comes from the Playwright stage" >&2
+  exit 1
+fi
 rg -q 'Downloads/recordings' desktop/scripts/entrypoint.sh
 rg -q 'chown desktop:relayaccess /home/desktop/Downloads/recordings' desktop/scripts/entrypoint.sh
 rg -q 'chmod 2770 /home/desktop/Downloads/recordings' desktop/scripts/entrypoint.sh

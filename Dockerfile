@@ -46,6 +46,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         at-spi2-core \
+        build-essential \
         ca-certificates \
         chromium \
         chromium-sandbox \
@@ -53,17 +54,25 @@ RUN apt-get update \
         dbus-x11 \
         fonts-dejavu-core \
         fonts-inter \
+        git \
         greybird-gtk-theme \
+        jq \
+        mousepad \
         nginx \
         novnc \
+        openssh-client \
         papirus-icon-theme \
         python3 \
+        python3-pip \
         python3-pyatspi \
+        python3-venv \
+        ripgrep \
         scrot \
         ffmpeg \
         tmux \
         supervisor \
         thunar \
+        unzip \
         websockify \
         x11-utils \
         x11vnc \
@@ -108,6 +117,7 @@ COPY --from=computer-mcp-build /out/relay-computer-mcp /usr/local/bin/relay-comp
 COPY --from=coddy-build /out/coddy /usr/local/bin/coddy
 COPY --from=coddy-build /src/coddy/LICENSE /usr/share/licenses/coddy/LICENSE
 COPY --from=playwright-mcp-build /usr/local/bin/node /usr/local/bin/node
+COPY --from=playwright-mcp-build /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=playwright-mcp-build /opt/playwright-mcp /opt/playwright-mcp
 COPY desktop/control/ /opt/relay/control/
 COPY desktop/broker/ /opt/relay/broker/
@@ -124,6 +134,8 @@ COPY --chown=coddy:coddy agent/skills/os-operator/SKILL.md /opt/relay-agent/skil
 RUN chmod 0755 /opt/relay/scripts/*.sh /opt/relay/control/*.py /opt/relay/broker/*.py \
     /opt/relay/home-template/.agents/skills/os-operator/scripts/*.py \
     && chown -R desktop:desktop /opt/relay/web \
+    && ln -sfn ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sfn ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && rm -rf /etc/supervisor/conf.d \
     && rm -f /etc/nginx/sites-enabled/default
 
