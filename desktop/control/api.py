@@ -722,16 +722,8 @@ class ControlApplication:
             if not self._operator_request(headers):
                 return self._unauthorized()
             keep_pauses = self._keep_pauses(body)
-            name = body.get("name")
-            if name is not None and (
-                not isinstance(name, str) or not RECORDING_NAME.fullmatch(name)
-            ):
-                raise ValidationError(
-                    "name must match relay-YYYYMMDD-HHMMSS.mp4"
-                )
             result = self.recorder.render_again(
-                name if isinstance(name, str) else None,
-                keep_pauses=keep_pauses,
+                self._recording_name(body), keep_pauses=keep_pauses
             )
             self.metrics.inc("relay_recording_actions_total")
             if result.get("status") == "rendering":
@@ -741,6 +733,11 @@ class ControlApplication:
                     result,
                 )
             return json_response(200, result)
+        if path == "/api/v1/recording/review":
+            if not self._operator_request(headers):
+                return self._unauthorized()
+            sheet = self.recorder.contact_sheet(self._recording_name(body))
+            return Response(200, sheet, "image/jpeg")
         if path == "/api/v1/recording/activity":
             if not self._authorized(headers):
                 return self._unauthorized()
@@ -913,6 +910,15 @@ class ControlApplication:
         if not isinstance(value, bool):
             raise ValidationError("keepPauses must be a boolean")
         return value
+
+    @staticmethod
+    def _recording_name(body: dict[object, object]) -> str | None:
+        name = body.get("name")
+        if name is None:
+            return None
+        if not isinstance(name, str) or not RECORDING_NAME.fullmatch(name):
+            raise ValidationError("name must match relay-YYYYMMDD-HHMMSS.mp4")
+        return name
 
     def _recording_render_finished(self, result: dict[str, object]) -> None:
         """Emit the terminal event for a background showcase render."""

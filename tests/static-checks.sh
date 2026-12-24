@@ -220,7 +220,8 @@ rg -q 'aria-controls="control-drawer"' web/index.html
 rg -q 'aria-controls="agent-drawer"' web/index.html
 rg -q 'data-agent-open' web/index.html web/app.js web/styles.css
 rg -q 'X-Human-Control-Token' desktop/control/agent_gateway.py
-rg -q 'plugin/skills/virtual-desktop' Dockerfile
+rg -q 'plugin/skills/ ' Dockerfile
+rg -q 'REVIEW' computer-mcp/internal/mcpserver/server.go
 rg -q '2ba0ec9cc531e31954c2565b2984d92d4bc890d3' compose.yaml Dockerfile
 rg -q '^\[program:computer-mcp\]$' desktop/config/supervisord.conf
 rg -q '^\[program:coddy\]$' desktop/config/supervisord.conf

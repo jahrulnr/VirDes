@@ -335,6 +335,20 @@ class CameraPlanCaseTests(unittest.TestCase):
         self.assertEqual(planned.moves, [])
         self.assertEqual(planned.opening, camera_plan._app_view(APP_WINDOW, FRAME))
 
+    def test_app_view_shows_the_whole_window_in_any_shape(self):
+        for window in (
+            Rect(181, 174, 1082, 455),  # wide and low
+            Rect(20, 40, 1200, 300),
+            Rect(600, 60, 400, 800),
+            Rect(1000, 500, 430, 380),
+        ):
+            with self.subTest(window=window):
+                planned = plan(
+                    [], [Window(at=0.0, rect=window)], [],
+                    duration=10.0, width=WIDTH, height=HEIGHT,
+                )
+                self.assertTrue(planned.opening.contains(window, slack=0.01), planned.opening)
+
     def test_full_frame_window_opens_on_the_full_frame(self):
         planned = plan(
             [], [Window(at=0.0, rect=FRAME)], [],

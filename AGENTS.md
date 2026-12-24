@@ -11,7 +11,7 @@ Coddy with a Go MCP computer server.
 - `computer-mcp/` — Go MCP `computer`, `ui_inspect`, `record_screen`, and `terminal` tools
 - `web/` — browser shell (noVNC embed, Coddy panel, handoff UI)
 - `agent/` — pinned Coddy config
-- `plugin/` — installable plugin: MCP connection and the `virtual-desktop` skill
+- `plugin/` — installable plugin: MCP connection and the `virtual-desktop` and `app-demo` skills
 - `tests/` — Python unit tests, static invariants, container smoke
 
 ## Conventions
@@ -21,8 +21,8 @@ Coddy with a Go MCP computer server.
 - Human control always preempts agent control (HTTP 409 on conflict).
 - Community defaults bind Compose to `127.0.0.1`; treat tokens as secrets when
   exposing beyond loopback.
-- One skill source: `plugin/skills/virtual-desktop`. The image build copies it for
-  Coddy and into `~/.agents/skills`; never add a second copy to the repository.
+- One skill source: `plugin/skills`. The image build copies it for Coddy and into
+  `~/.agents/skills`; never add a second copy to the repository.
 
 ## Validate changes
 

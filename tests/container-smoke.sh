@@ -760,6 +760,9 @@ docker compose exec -T desktop ffprobe -v error \
   -show_entries stream=width,height \
   -of csv=p=0:s=x \
   "$relay_recording_path" | rg -q '^1440x900$'
+curl -fsS -X POST -H "$relay_auth" -H 'Content-Type: application/json' -d '{}' \
+  -o /tmp/relay-smoke-review.jpg "$relay_base/api/v1/recording/review"
+file /tmp/relay-smoke-review.jpg | rg -q 'JPEG image data.* 1452x'
 # The capture stays for a second render; its timeline must not hold typed text.
 relay_timeline_path="$(dirname "$relay_recording_path")/.$(basename "$relay_recording_path" .mp4).timeline.json"
 docker compose exec -T desktop cat "$relay_timeline_path" \

@@ -94,6 +94,10 @@ func (f *fakeRelay) RenderRecording(_ context.Context, name string, keepPauses b
 	}
 	return []byte(`{"status":"saved","path":"/recordings/` + name + `"}`), nil
 }
+func (f *fakeRelay) ReviewRecording(_ context.Context, name string) ([]byte, error) {
+	f.renderName = name
+	return []byte("jpeg"), f.renderErr
+}
 func (f *fakeRelay) RecordingState(context.Context) ([]byte, error) {
 	if len(f.recordStates) > 0 {
 		state := f.recordStates[0]
@@ -407,7 +411,7 @@ func TestScreenshotIsReturnedAsImageObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(result.PNG) != string(backend.png) || result.MIMEType != "image/png" {
+	if string(result.Image) != string(backend.png) || result.MIMEType != "image/png" {
 		t.Fatalf("result = %+v", result)
 	}
 }
@@ -665,7 +669,7 @@ func TestScreenshotWithSavePathPersistsAndReturnsPath(t *testing.T) {
 	if backend.savePath != "/tmp/shot.png" {
 		t.Fatalf("savePath = %q, want /tmp/shot.png", backend.savePath)
 	}
-	if string(result.PNG) != string(backend.savedPNG) {
+	if string(result.Image) != string(backend.savedPNG) {
 		t.Fatalf("PNG not returned alongside save path")
 	}
 	if !strings.Contains(result.Text, "/tmp/shot.png") {
@@ -693,8 +697,8 @@ func TestScreenshotSavePathReturnsThePersistedFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(result.PNG) != string(backend.savedPNG) {
-		t.Fatalf("PNG = %q, want the persisted frame %q", result.PNG, backend.savedPNG)
+	if string(result.Image) != string(backend.savedPNG) {
+		t.Fatalf("PNG = %q, want the persisted frame %q", result.Image, backend.savedPNG)
 	}
 	if backend.screenshots != 0 {
 		t.Fatalf("Screenshot() ran %d times; save_path must reuse the saved capture", backend.screenshots)
@@ -917,7 +921,7 @@ func TestDesktopInfoCarriesWorkingRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := strings.Join(payload.WorkingRules, "\n")
-	for _, want := range []string{"~/workspace/<project>", "host-project", "release_control", ".agents/skills/virtual-desktop/SKILL.md"} {
+	for _, want := range []string{"~/workspace/<project>", "host-project", "release_control", ".agents/skills/virtual-desktop/SKILL.md", ".agents/skills/app-demo/SKILL.md"} {
 		if !strings.Contains(rules, want) {
 			t.Fatalf("workingRules = %q, want %q", rules, want)
 		}
@@ -1013,6 +1017,25 @@ func TestRenderAgainPassesNameAndKeepPauses(t *testing.T) {
 	}
 	if !strings.HasPrefix(result.Text, "Screen recording saved. ") {
 		t.Fatalf("text = %q, want saved prefix", result.Text)
+	}
+}
+
+func TestReviewReturnsThePictureOfANamedRecording(t *testing.T) {
+	backend := &fakeRelay{}
+	service := NewService(backend, "coddy-session")
+
+	result, err := service.RecordScreen(context.Background(), RecordInput{
+		Mode: "REVIEW",
+		Name: "/recordings/relay-20261224-120000.mp4",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backend.renderName != "relay-20261224-120000.mp4" {
+		t.Fatalf("name = %q, want last path element", backend.renderName)
+	}
+	if string(result.Image) != "jpeg" || result.MIMEType != "image/jpeg" {
+		t.Fatalf("result = %+v, want the JPEG", result)
 	}
 }
 

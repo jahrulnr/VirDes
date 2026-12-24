@@ -122,7 +122,7 @@ RUN groupadd --gid 1000 desktop \
     && useradd --uid 1002 --gid coddy --groups desktop --no-create-home --home-dir /var/lib/coddy --shell /usr/sbin/nologin coddy \
     && install -d -o desktop -g desktop /home/desktop/Downloads /home/desktop/Desktop /home/desktop/workspace \
     && install -d -o coddy -g coddy -m 0700 /var/lib/coddy \
-    && install -d -o coddy -g coddy -m 0750 /opt/relay-agent/skills/virtual-desktop \
+    && install -d -o coddy -g coddy -m 0750 /opt/relay-agent/skills \
     && install -d /etc/relay /etc/mise /opt/relay/control /opt/relay/broker /opt/relay/web /usr/share/licenses/coddy
 
 COPY --from=computer-mcp-build /out/relay-computer-mcp /usr/local/bin/relay-computer-mcp
@@ -146,8 +146,8 @@ COPY desktop/scripts/ /opt/relay/scripts/
 COPY desktop/home/ /opt/relay/home-template/
 COPY web/ /opt/relay/web/
 COPY --chown=coddy:coddy agent/config.yaml /etc/coddy/config.yaml
-COPY --chown=coddy:coddy plugin/skills/virtual-desktop/ /opt/relay-agent/skills/virtual-desktop/
-COPY plugin/skills/virtual-desktop/ /opt/relay/home-template/.agents/skills/virtual-desktop/
+COPY --chown=coddy:coddy plugin/skills/ /opt/relay-agent/skills/
+COPY plugin/skills/ /opt/relay/home-template/.agents/skills/
 
 RUN chmod 0755 /opt/relay/scripts/*.sh /opt/relay/scripts/relayctl.py \
     /opt/relay/control/*.py /opt/relay/broker/*.py \

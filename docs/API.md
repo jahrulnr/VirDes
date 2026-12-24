@@ -216,6 +216,10 @@ remove it and is reported by the recovery endpoints below.
   "keepPauses": true}`; without `name` it uses the newest kept take. Answers like
   `stop`. Returns 404 when the take is no longer kept and 409 while a capture or render
   is running.
+- `POST /api/v1/recording/review` — bearer token or human capability; returns an
+  `image/jpeg` with 3 to 15 evenly spaced frames of a saved recording and their times.
+  Optional body `{"name": "relay-….mp4"}`; without `name` it uses the newest recording.
+  Returns 404 when there is none.
 - `POST /api/v1/recording/activity` — operator bearer token; body `{}`. Notes on the
   timeline that the agent just acted outside `/api/v1/input`. The MCP server sends it for
   `browser` tool calls. Returns 204, also when nothing is being recorded.
@@ -335,13 +339,13 @@ credential. The server exposes:
   `virtual-desktop` skill, for clients that do not load the skill by themselves;
 - `ui_inspect`, returning the bounded AT-SPI JSON snapshot;
 - `record_screen` with modes `START_RECORDING`, `SAVE_RECORDING`,
-  `DISCARD_RECORDING`, `RENDER_STATUS`, `RENDER_AGAIN`, and `RECOVERY`. `SAVE_RECORDING`
+  `DISCARD_RECORDING`, `RENDER_STATUS`, `REVIEW`, `RENDER_AGAIN`, and `RECOVERY`. `SAVE_RECORDING`
   stops capture immediately and waits a bounded time for the render; on
   multi-minute takes that outlive the wait it answers with a `rendering`
   status instead of blocking until client timeouts — keep polling
   `RENDER_STATUS` until it reports `saved` (with `path` and `sizeBytes`) or
   `failed`. `RENDER_AGAIN` renders a kept take again; `name` selects it and defaults to
-  the newest. `SAVE_RECORDING` and `RENDER_AGAIN` accept `keep_pauses`. `RECOVERY` reports the retained raw capture (`rawPath`,
+  the newest. `REVIEW` returns a picture with frames of a saved recording. `SAVE_RECORDING` and `RENDER_AGAIN` accept `keep_pauses`. `RECOVERY` reports the retained raw capture (`rawPath`,
   `sizeBytes`, `recordingActive`, `downloadPath`) after a failed render
   without disturbing anything;
 - `terminal` with actions `list`, `create`, `capture`, `send`, and `destroy`;

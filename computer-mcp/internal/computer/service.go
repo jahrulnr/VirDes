@@ -43,6 +43,7 @@ type Relay interface {
 	StartRecording(context.Context) ([]byte, error)
 	StopRecording(context.Context, bool, bool) ([]byte, error)
 	RenderRecording(context.Context, string, bool) ([]byte, error)
+	ReviewRecording(context.Context, string) ([]byte, error)
 	RecordingState(context.Context) ([]byte, error)
 	RecordingRecovery(context.Context) ([]byte, error)
 	ListTerminals(context.Context) ([]byte, error)
@@ -55,8 +56,8 @@ type Relay interface {
 }
 
 type RecordInput struct {
-	Mode       string `json:"mode" jsonschema:"required,START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, RENDER_STATUS, RENDER_AGAIN, or RECOVERY"`
-	Name       string `json:"name,omitempty" jsonschema:"for RENDER_AGAIN: file name of the recording, such as relay-20261224-120000.mp4; defaults to the newest"`
+	Mode       string `json:"mode" jsonschema:"required,START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, RENDER_STATUS, REVIEW, RENDER_AGAIN, or RECOVERY"`
+	Name       string `json:"name,omitempty" jsonschema:"for REVIEW and RENDER_AGAIN: file name of the recording, such as relay-20261224-120000.mp4; defaults to the newest"`
 	KeepPauses bool   `json:"keep_pauses,omitempty" jsonschema:"for SAVE_RECORDING and RENDER_AGAIN: keep pauses in which nothing happens"`
 }
 
@@ -87,7 +88,7 @@ type Input struct {
 
 type Result struct {
 	Text     string
-	PNG      []byte
+	Image    []byte
 	MIMEType string
 }
 
@@ -110,13 +111,13 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 			if err != nil {
 				return Result{}, err
 			}
-			return Result{Text: "Screenshot saved to " + input.SavePath + ". " + string(data), PNG: png, MIMEType: "image/png"}, nil
+			return Result{Text: "Screenshot saved to " + input.SavePath + ". " + string(data), Image: png, MIMEType: "image/png"}, nil
 		}
 		png, err := s.relay.Screenshot(ctx)
 		if err != nil {
 			return Result{}, err
 		}
-		return Result{Text: "Current desktop screenshot.", PNG: png, MIMEType: "image/png"}, nil
+		return Result{Text: "Current desktop screenshot.", Image: png, MIMEType: "image/png"}, nil
 	case "cursor_position":
 		position, err := s.relay.Cursor(ctx)
 		if err != nil {
@@ -269,12 +270,13 @@ func (s *Service) RuntimeStatus(ctx context.Context) (json.RawMessage, error) {
 
 // workingRules travels with desktop_info because some clients list plugin
 // skills without loading them, while agents reliably make this first call. It
-// is a digest; the virtual-desktop skill stays the full source.
+// is a digest; the skills stay the full source.
 var workingRules = []string{
 	"Each project lives in one folder, ~/workspace/<project>. Edit an existing app in place; never make -copy, -v2, or .bak versions.",
 	"In ~/workspace/host-project, uncommitted changes belong to the user: keep them, and commit only when asked.",
 	"Throwaway files, including server logs, go in ~/scratch, not /tmp; results for the user go in ~/artifacts/<project>. Install tools with relay-install in terminal.",
 	"Before your final answer, stop the dev servers you started, destroy the terminal sessions you created, delete your files in ~/scratch, and call computer release_control. Leave an app running only when the user asked for that.",
+	"Asked for a demo, showcase, or walkthrough video of an app? Record the real app in this desktop with record_screen, and first read the app-demo skill, also at ~/.agents/skills/app-demo/SKILL.md in this desktop (read it through terminal).",
 	"Full rules: the virtual-desktop skill, also at ~/.agents/skills/virtual-desktop/SKILL.md in this desktop (read it through terminal).",
 }
 
@@ -360,12 +362,7 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 		}
 		return Result{Text: "Screen recording discarded. " + string(data)}, nil
 	case "RENDER_AGAIN":
-		// Only the file name reaches the desktop; a path prefix is dropped.
-		name := input.Name
-		if index := strings.LastIndex(name, "/"); index >= 0 {
-			name = name[index+1:]
-		}
-		data, err := s.relay.RenderRecording(ctx, name, input.KeepPauses)
+		data, err := s.relay.RenderRecording(ctx, recordingName(input.Name), input.KeepPauses)
 		if err != nil {
 			return Result{}, err
 		}
@@ -377,6 +374,16 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 			return s.awaitRender(ctx, data)
 		}
 		return Result{Text: "Screen recording saved. " + string(data)}, nil
+	case "REVIEW":
+		sheet, err := s.relay.ReviewRecording(ctx, recordingName(input.Name))
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{
+			Text:     "Frames of the recording, evenly spaced, left to right and top to bottom, with their time in the video.",
+			Image:    sheet,
+			MIMEType: "image/jpeg",
+		}, nil
 	case "RENDER_STATUS":
 		data, err := s.renderState(ctx)
 		if err != nil {
@@ -390,8 +397,14 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 		}
 		return Result{Text: "Recording recovery info. " + string(data)}, nil
 	default:
-		return Result{}, fmt.Errorf("mode must be START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, RENDER_STATUS, RENDER_AGAIN, or RECOVERY")
+		return Result{}, fmt.Errorf("mode must be START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, RENDER_STATUS, REVIEW, RENDER_AGAIN, or RECOVERY")
 	}
+}
+
+// recordingName keeps only the file name of a recording: a path prefix never
+// reaches the desktop.
+func recordingName(name string) string {
+	return name[strings.LastIndex(name, "/")+1:]
 }
 
 func stopStatus(data []byte) (string, error) {

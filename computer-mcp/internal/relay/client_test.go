@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -367,6 +368,27 @@ func TestClientRenderRecordingBodies(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestClientReviewRecordingReturnsImageBytes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/recording/review" ||
+			strings.TrimSpace(string(body)) != `{"name":"relay-20261224-120000.mp4"}` {
+			t.Errorf("request = %s %s %s", r.Method, r.URL.Path, body)
+		}
+		_, _ = w.Write([]byte("\xff\xd8jpeg"))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(server.URL, "operator-secret", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := client.ReviewRecording(context.Background(), "relay-20261224-120000.mp4")
+	if err != nil || string(image) != "\xff\xd8jpeg" {
+		t.Fatalf("image = %q, err = %v", image, err)
 	}
 }
 

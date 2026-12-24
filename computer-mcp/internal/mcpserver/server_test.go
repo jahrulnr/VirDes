@@ -45,6 +45,9 @@ func (fakeBackend) RenderRecording(context.Context, string, bool) ([]byte, error
 func (fakeBackend) RecordingState(context.Context) ([]byte, error) {
 	return []byte(`{"active":false}`), nil
 }
+func (fakeBackend) ReviewRecording(context.Context, string) ([]byte, error) {
+	return []byte("jpeg"), nil
+}
 func (fakeBackend) ScreenshotFile(_ context.Context, name string) ([]byte, error) {
 	return []byte("\x89PNG\r\n\x1a\nsaved:" + name), nil
 }
@@ -389,6 +392,38 @@ func TestRecordScreenRecoveryMode(t *testing.T) {
 	}
 	if !strings.Contains(text.Text, "recovery") {
 		t.Fatalf("text = %q, want recovery info", text.Text)
+	}
+}
+
+func TestRecordScreenReviewReturnsAnImage(t *testing.T) {
+	ctx := context.Background()
+	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+
+	result, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "record_screen",
+		Arguments: map[string]any{"mode": "REVIEW"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Content) != 2 {
+		t.Fatalf("content = %#v, want text and image", result.Content)
+	}
+	image, ok := result.Content[1].(*mcp.ImageContent)
+	if !ok || image.MIMEType != "image/jpeg" || string(image.Data) != "jpeg" {
+		t.Fatalf("image = %#v", result.Content[1])
 	}
 }
 

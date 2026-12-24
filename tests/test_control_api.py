@@ -58,6 +58,17 @@ class FakeInput:
         self.released_all = release_all
 
 
+def stop_listener(listener, thread):
+    """Close a listening socket and end the thread that accepts on it.
+
+    close() alone leaves the thread inside accept(). It could then take a
+    connection meant for a later test that got the same file descriptor.
+    """
+    listener.shutdown(socket.SHUT_RDWR)
+    thread.join(5)
+    listener.close()
+
+
 class FakeBroker:
     def __init__(self):
         self.requests = []
@@ -129,6 +140,11 @@ class FakeRecorder:
                 "skippedMs": 100,
             }
         return {"status": "discarded"}
+
+    def contact_sheet(self, name=None) -> bytes:
+        if name == "relay-19990101-000000.mp4":
+            raise RecordingNotFoundError("recording not found")
+        return b"\xff\xd8jpeg"
 
     def render_again(self, name=None, *, keep_pauses: bool = False) -> dict[str, object]:
         self.render_again_calls.append((name, keep_pauses))
@@ -333,7 +349,8 @@ class ControlAPITests(unittest.TestCase):
                     except OSError:
                         return
 
-            threading.Thread(target=accept_silently, daemon=True).start()
+            thread = threading.Thread(target=accept_silently, daemon=True)
+            thread.start()
             try:
                 app = ControlApplication(
                     token="test-operator-token",
@@ -354,7 +371,7 @@ class ControlAPITests(unittest.TestCase):
                 response = app.handle("GET", "/api/v1/health", None, None)
                 elapsed = time.monotonic() - started
             finally:
-                listener.close()
+                stop_listener(listener, thread)
 
         self.assertLess(elapsed, 5)
         self.assertGreaterEqual(elapsed, 0.4)
@@ -460,6 +477,25 @@ class ControlAPITests(unittest.TestCase):
             "POST", "/api/v1/recording/render", {}, human=True
         )
         self.assertEqual(status, 200)
+
+    def test_recording_review_returns_a_picture(self):
+        path = "/api/v1/recording/review"
+        token = "test-operator-token"
+        request = urllib.request.Request(
+            self.base + path, data=b"{}", method="POST",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request) as response:
+            self.assertEqual(response.headers["Content-Type"], "image/jpeg")
+            self.assertTrue(response.read().startswith(b"\xff\xd8"))
+        status, _, _ = self.request("POST", path, {})
+        self.assertEqual(status, 401)
+        status, _, _ = self.request("POST", path, {"name": "../x.mp4"}, token=token)
+        self.assertEqual(status, 422)
+        status, _, _ = self.request(
+            "POST", path, {"name": "relay-19990101-000000.mp4"}, token=token
+        )
+        self.assertEqual(status, 404)
 
     def test_recording_activity_logs_a_note_and_needs_bearer_token(self):
         status, _, _ = self.request(
@@ -1366,10 +1402,9 @@ class SocketTerminalsTests(unittest.TestCase):
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         listener.bind(self.socket_path)
         listener.listen(8)
-        self.addCleanup(listener.close)
-        threading.Thread(
-            target=self._accept_loop, args=(listener,), daemon=True
-        ).start()
+        thread = threading.Thread(target=self._accept_loop, args=(listener,), daemon=True)
+        thread.start()
+        self.addCleanup(stop_listener, listener, thread)
 
     def _accept_loop(self, listener):
         while True:

@@ -1,6 +1,7 @@
 # Record the screen
 
-Use `record_screen`, and only when the user asked for a recording or agreed to one.
+Use `record_screen`, and only when the user asked for a recording or agreed to one. For a
+video that shows an app to other people, follow the `app-demo` skill.
 
 1. Prepare the scene first: the app is running, the window is in place, and nothing
    private is visible.
@@ -9,7 +10,9 @@ Use `record_screen`, and only when the user asked for a recording or agreed to o
 3. `SAVE_RECORDING` ends the capture and renders the video. When it answers with
    `rendering`, poll `RENDER_STATUS` until it says `saved` or `failed`.
    `DISCARD_RECORDING` throws the take away.
-4. The MP4 is in `~/Downloads/recordings`. Tell the user the path.
+4. `REVIEW` returns one picture with frames of the video. Look at it before you hand the
+   video over.
+5. The MP4 is in `~/Downloads/recordings`. Tell the user the path.
 
 The video needs no editing. The camera is planned after the take: it zooms in where you
 work and holds still. Pauses while you think are left out, so do not rush. Time in which

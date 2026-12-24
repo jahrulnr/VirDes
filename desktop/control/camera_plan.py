@@ -427,13 +427,14 @@ def _along(
     low: float,
     high: float,
 ) -> float:
-    margin = max(PADDING / 2, min(PADDING, (size - (keep_high - keep_low)) / 2))
     start = (focus_low + focus_high - size) / 2
-    if keep_high - keep_low + 2 * margin <= size:
+    room = (size - (keep_high - keep_low)) / 2
+    if room >= 0:
+        margin = min(PADDING, room)
         start = max(min(start, keep_low - margin), keep_high + margin - size)
     else:
-        start = keep_low - margin
-    if size > high - low:
+        start = keep_low - PADDING / 2  # too large to fit: show where it begins
+    if size >= high - low:
         return (low + high - size) / 2
     return max(low, min(start, high - size))
 

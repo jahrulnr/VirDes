@@ -41,7 +41,7 @@ audience needs to see what the agent sees—and step in when judgment matters.
 - A shared `~/workspace` the human can browse, with opt-in persistence for
   home, recorded installs, and Coddy conversations.
 - A [plugin](plugin/README.md) for NusaShell, Claude Code, and Codex that brings the
-  MCP connection and a `virtual-desktop` skill, plus a `relayctl` client for scripts.
+  MCP connection and the `virtual-desktop` and `app-demo` skills, plus a `relayctl` client for scripts.
 - A pinned [Coddy Agent](https://github.com/coddy-project/coddy-agent) Go binary,
   optional persistent conversations, and a first-party Go MCP computer server.
 - A tablet/desktop Coddy flight-recorder panel with task streaming, tool
@@ -164,9 +164,10 @@ token of at least 16 characters. The token-free internal listener keeps the
 pinned Coddy configuration unchanged. See [the API reference](docs/API.md).
 
 The easiest way to connect an outside agent is the [plugin](plugin/README.md). It
-brings both MCP servers and the `virtual-desktop` skill, which teaches an agent to
-reuse the project folder, keep caches and results in their places, and hand control
-back. The image carries the same skill in `/home/desktop/.agents/skills`.
+brings both MCP servers and two skills. `virtual-desktop` teaches an agent to reuse the
+project folder, keep caches and results in their places, and hand control back.
+`app-demo` teaches it to plan, record, and check a demo video. The image carries the same
+skills in `/home/desktop/.agents/skills`.
 
 For scripts without MCP, `relayctl` wraps lease management, screenshots,
 accessibility, input, and installs:

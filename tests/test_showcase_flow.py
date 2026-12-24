@@ -24,7 +24,9 @@ class ShowcaseFlowTests(unittest.TestCase):
         self.assertEqual(camera.state()["zoom"], SHOWCASE_IDLE_ZOOM)
         camera.follow(900, 420)
         self.assertEqual(camera.state()["zoom"], SHOWCASE_ACTIVE_ZOOM)
-        time.sleep(0.05)
+        deadline = time.monotonic() + 5
+        while len(events) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
 
         self.assertEqual(camera.state()["zoom"], SHOWCASE_IDLE_ZOOM)
         self.assertEqual([event["zoom"] for event in events], [2.0, 1.0])

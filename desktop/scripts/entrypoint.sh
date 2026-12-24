@@ -44,8 +44,10 @@ if [ ! -e /home/desktop/.relay-xfce-v2 ]; then
 fi
 install -d -m 0755 /home/desktop/.agents/skills
 rm -rf /home/desktop/.agents/skills/os-operator \
+  /home/desktop/.agents/skills/app-demo \
   /home/desktop/.agents/skills/virtual-desktop
-cp -a /opt/relay/home-template/.agents/skills/virtual-desktop \
+cp -a /opt/relay/home-template/.agents/skills/app-demo \
+  /opt/relay/home-template/.agents/skills/virtual-desktop \
   /home/desktop/.agents/skills/
 
 if [ ! -e /home/desktop/.relay-initialized ]; then

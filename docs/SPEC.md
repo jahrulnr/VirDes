@@ -104,7 +104,7 @@ runtime-installed Electron apps.
   install broker, health check, and entrypoint
 - `computer-mcp/` — typed computer-use adapter and Relay API client
 - `agent/` — pinned Coddy configuration and patch
-- `plugin/` — installable plugin with the MCP connection and the agent skill
+- `plugin/` — installable plugin with the MCP connection and the agent skills
 - `web/` — custom noVNC control deck and Coddy timeline
 - `tests/` — unit, static, browser, container-smoke, and handoff checks
 - `docs/` — architecture, API, tutorials, decisions, and validation notes

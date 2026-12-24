@@ -121,6 +121,10 @@ class ScreenRecorderTests(unittest.TestCase):
         raw_path = recorder._raw_path
         raw_path.write_bytes(b"raw-x11-capture" * 16)
         recorder.log_action("click", time.monotonic(), time.monotonic(), 100, 200)
+        # A real take is never shorter than the first look at the active window.
+        deadline = time.monotonic() + 10
+        while not recorder._windows and time.monotonic() < deadline:
+            time.sleep(0.01)
 
         with (
             patch("desktop.control.recording.subprocess.run", side_effect=self.run_for()),
@@ -731,6 +735,39 @@ class RealFfmpegRenderTests(unittest.TestCase):
 
         rendered, source = picture(output_path, ""), picture(raw_path, crop + ",")
         return sum(abs(a - b) for a, b in zip(rendered, source, strict=True)) / len(source)
+
+    def test_contact_sheet_shows_the_whole_recording(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            recorder = ScreenRecorder(width=320, height=200)
+            recorder.output_dir = Path(temp_dir)
+            with self.assertRaises(RecordingNotFoundError):
+                recorder.contact_sheet()
+            # The newest one is six seconds of black, then six seconds of white.
+            for stamp, clip in (
+                ("20260101-000000", "color=red:s=320x200:d=1"),
+                ("20260102-000000", "color=black:s=320x200:d=6[a];color=white:s=320x200:d=6[b];[a][b]concat"),
+            ):
+                subprocess.run(
+                    ["ffmpeg", "-v", "error", "-y", "-filter_complex", clip,
+                     "-pix_fmt", "yuv420p", str(Path(temp_dir) / f"relay-{stamp}.mp4")],
+                    check=True, timeout=60,
+                )
+            sheet = Path(temp_dir) / "sheet.jpg"
+            sheet.write_bytes(recorder.contact_sheet())
+
+            size = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "stream=width,height",
+                 "-of", "csv=p=0", str(sheet)],
+                capture_output=True, text=True, check=True, timeout=60,
+            ).stdout.strip()
+            self.assertEqual(size, "1452,606")  # two rows of three 480x300 frames
+            pixels = subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", str(sheet), "-vf", "scale=3:2:flags=area,format=gray",
+                 "-f", "rawvideo", "-"],
+                capture_output=True, check=True, timeout=60,
+            ).stdout
+            self.assertLess(max(pixels[:3]), 60)
+            self.assertGreater(min(pixels[3:]), 200)
 
     def test_long_move_path_renders_with_real_ffmpeg(self):
         with tempfile.TemporaryDirectory() as temp_dir:

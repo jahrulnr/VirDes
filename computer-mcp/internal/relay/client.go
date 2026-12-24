@@ -244,6 +244,24 @@ func (c *Client) RenderRecording(ctx context.Context, name string, keepPauses bo
 	return readLimited(response.Body, maxResponseBytes)
 }
 
+// ReviewRecording returns a JPEG with evenly spaced frames of a saved
+// recording. An empty name picks the newest one.
+func (c *Client) ReviewRecording(ctx context.Context, name string) ([]byte, error) {
+	body := map[string]any{}
+	if name != "" {
+		body["name"] = name
+	}
+	response, err := c.request(ctx, http.MethodPost, "/api/v1/recording/review", body)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return readLimited(response.Body, maxResponseBytes)
+}
+
 // NoteActivity marks on the recording timeline that the agent acted outside
 // /api/v1/input (for example a browser tool call). It is best-effort: the
 // desktop answers 204 whether or not a capture is running.

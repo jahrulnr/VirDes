@@ -6,6 +6,7 @@ Gives an agent the tools and the working rules for a running
 - `desktop` MCP server: screen, pointer, keyboard, terminal, storage, recording
 - `browser` MCP server: DOM, console, and network of the desktop's visible browser
 - `virtual-desktop` skill: how to work there without leaving copies and caches behind
+- `app-demo` skill: how to plan, record, and check a demo video of an app
 
 Start the desktop first; the plugin does not start Docker.
 

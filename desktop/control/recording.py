@@ -40,6 +40,14 @@ RENDER_SYNC_GRACE_SECONDS = 25
 KEEP_SOURCES = 3
 KEEP_SOURCE_SECONDS = 24 * 60 * 60
 
+# A contact sheet shows a whole recording in one picture: rows of three
+# frames, about one frame every three seconds, and never more than five rows.
+SHEET_COLUMNS = 3
+SHEET_MAX_ROWS = 5
+SHEET_FRAME_SECONDS = 3
+SHEET_FRAME_WIDTH = 480
+SHEET_TIMEOUT_SECONDS = 25
+
 # The active-window sampler runs while capturing so the planner knows which
 # rectangle was in front. It only records changes, never titles or text.
 WINDOW_SAMPLE_SECONDS = 0.5
@@ -459,6 +467,51 @@ class ScreenRecorder:
         if render.status == "failed":
             raise RecordingError(render.error or "recording render failed")
         return render.as_dict()
+
+    def contact_sheet(self, name: str | None = None) -> bytes:
+        """Return a JPEG with evenly spaced, time-stamped frames of a saved recording.
+
+        `name` is the output file name; None picks the newest recording.
+        """
+        if name is None:
+            path = max(
+                self.output_dir.glob("relay-*.mp4"), key=lambda entry: entry.name, default=None
+            )
+        else:
+            path = self.output_dir / name
+        if path is None or not path.is_file():
+            raise RecordingNotFoundError("recording not found")
+        try:
+            probe = subprocess.run(
+                [
+                    "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                    "-of", "csv=p=0", str(path),
+                ],
+                check=True, capture_output=True, text=True, timeout=SHEET_TIMEOUT_SECONDS,
+            )
+            duration = max(0.1, float(probe.stdout))
+            rows = math.ceil(duration / SHEET_FRAME_SECONDS / SHEET_COLUMNS)
+            rows = min(max(rows, 1), SHEET_MAX_ROWS)
+            step = duration / (rows * SHEET_COLUMNS)
+            # Each frame comes from the middle of its share of the video.
+            count = f"floor(%s/{step:.4f}+0.5)"
+            sheet = subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-i", str(path), "-vf",
+                    f"select='gt({count % 't'},{count % 'prev_t'})',"
+                    f"scale={SHEET_FRAME_WIDTH}:-2,"
+                    "drawtext=text='%{pts\\:hms}':x=6:y=6:fontsize=18:"
+                    "fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=4,"
+                    f"tile={SHEET_COLUMNS}x{rows}:padding=6:color=white",
+                    "-frames:v", "1", "-q:v", "3", "-f", "mjpeg", "pipe:1",
+                ],
+                check=True, capture_output=True, timeout=SHEET_TIMEOUT_SECONDS,
+            ).stdout
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise RecordingError("the recording could not be read") from None
+        if not sheet:
+            raise RecordingError("the recording could not be read")
+        return sheet
 
     def _find_kept_source(
         self, name: str | None

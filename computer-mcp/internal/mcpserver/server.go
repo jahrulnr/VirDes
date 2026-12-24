@@ -44,7 +44,8 @@ func New(service *computer.Service) *mcp.Server {
 	server := mcp.NewServer(
 		&mcp.Implementation{Name: "relay-computer", Version: "v0.1.0"},
 		&mcp.ServerOptions{Instructions: "Operate the Relay Linux desktop. Observe before acting; human control always takes precedence. " +
-			"Coordinates are framebuffer pixels (default 1440x900). Call desktop_info first: it returns the desktop state and the working rules to follow until you finish."},
+			"Coordinates are framebuffer pixels (default 1440x900). Call desktop_info first: it returns the desktop state and the working rules to follow until you finish. " +
+			"For a demo or showcase video of an app, run the real app here and record it with record_screen."},
 	)
 
 	server.AddTool(&mcp.Tool{
@@ -105,8 +106,9 @@ func New(service *computer.Service) *mcp.Server {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "record_screen",
-		Description: "Record the shared desktop to MP4 in Downloads/recordings. " +
-			"Modes: START_RECORDING (begin capture), SAVE_RECORDING (stop capture and render the video), DISCARD_RECORDING (stop and delete), RENDER_STATUS (poll the background render job), RENDER_AGAIN (render one of the last takes again), RECOVERY (raw capture info when a render fails). " +
+		Description: "Record the shared desktop to MP4 in Downloads/recordings: a demo, showcase, or walkthrough video of a real app. " +
+			"For such a video, first read the app-demo skill, also at ~/.agents/skills/app-demo/SKILL.md in the desktop (read it through terminal). " +
+			"Modes: START_RECORDING (begin capture), SAVE_RECORDING (stop capture and render the video), DISCARD_RECORDING (stop and delete), RENDER_STATUS (poll the background render job), REVIEW (one picture with frames of a saved recording, to check it before you hand it over), RENDER_AGAIN (render one of the last takes again), RECOVERY (raw capture info when a render fails). " +
 			"The camera is planned after the take: it zooms in where you worked, holds still, and leaves out pauses in which nothing happened, so think as long as you need and do not edit the video. The answer reports videoDurationMs and skippedMs; pass keep_pauses to keep every pause. " +
 			"SAVE_RECORDING stops capture immediately and waits a bounded time for the render; on multi-minute takes that outlive the wait it answers with a 'rendering' status instead of timing out — keep polling RENDER_STATUS until it reports saved (with path and sizeBytes) or failed. " +
 			"When a render fails the raw .source.mp4 is retained; RECOVERY reports its path, size, and a downloadPath the control API serves to operator or human tokens.",
@@ -116,7 +118,7 @@ func New(service *computer.Service) *mcp.Server {
 		if err != nil {
 			return nil, nil, err
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: result.Text}}}, nil, nil
+		return toolResult(result), nil, nil
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -244,10 +246,15 @@ func computerToolHandler(service *computer.Service) mcp.ToolHandler {
 			failed.SetError(err)
 			return failed, nil
 		}
-		content := []mcp.Content{&mcp.TextContent{Text: result.Text}}
-		if len(result.PNG) > 0 {
-			content = append(content, &mcp.ImageContent{Data: result.PNG, MIMEType: result.MIMEType})
-		}
-		return &mcp.CallToolResult{Content: content}, nil
+		return toolResult(result), nil
 	}
+}
+
+// toolResult carries the text of a result and its image, when there is one.
+func toolResult(result computer.Result) *mcp.CallToolResult {
+	content := []mcp.Content{&mcp.TextContent{Text: result.Text}}
+	if len(result.Image) > 0 {
+		content = append(content, &mcp.ImageContent{Data: result.Image, MIMEType: result.MIMEType})
+	}
+	return &mcp.CallToolResult{Content: content}
 }
