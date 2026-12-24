@@ -44,14 +44,14 @@ func New(service *computer.Service) *mcp.Server {
 	server := mcp.NewServer(
 		&mcp.Implementation{Name: "relay-computer", Version: "v0.1.0"},
 		&mcp.ServerOptions{Instructions: "Operate the Relay Linux desktop. Observe before acting; human control always takes precedence. " +
-			"Coordinates are framebuffer pixels (default 1440x900). Prefer desktop_info as the first call to understand the full desktop state."},
+			"Coordinates are framebuffer pixels (default 1440x900). Call desktop_info first: it returns the desktop state and the working rules to follow until you finish."},
 	)
 
 	server.AddTool(&mcp.Tool{
 		Name: "computer",
 		Description: "Observe and control the shared Linux desktop using screenshots, smooth pointer movement, clicks, drag, typing, keys, scrolling, waits, browser launch, and lease release. " +
 			"Coordinates are framebuffer pixels in a 1440x900 space by default (verify with desktop_info). " +
-			"The screenshot action returns an MCP ImageContent observation holding the raw, unzoomed 1440x900 framebuffer; the 200% showcase camera affects only the observer view and saved recordings, never this image. " +
+			"The screenshot action returns an MCP ImageContent observation holding the raw, unzoomed 1440x900 framebuffer; the camera affects only the observer view and saved recordings, never this image. " +
 			"Set save_path (absolute .png path or bare filename) to also persist the screenshot inside the relay container (bare filenames go to /tmp/relay-screenshots inside the container; absolute paths must stay under the relay screenshots, recordings, /tmp, /home/desktop, or /var/lib/relay directories) and receive the saved path in the response ('location':'container'); files saved under the screenshots dir also report a downloadPath and can be fetched with a plain GET /api/v1/screenshots/<name> on this same MCP listener origin, which helps clients that cannot render MCP image content. " +
 			"Supported actions: screenshot, mouse_move, left_click, right_click, middle_click, double_click, triple_click, left_click_drag, left_mouse_down, left_mouse_up, cursor_position, type, key, hold_key, scroll, wait, wait_for_idle, open_url, release_control. " +
 			"type accepts full Unicode text. Pointer-targeted actions accept an optional coordinate [x,y]; without one they act at the current pointer. In a key chord a single uppercase letter means its base key (ctrl+L is ctrl+l; use ctrl+shift+l for the shifted keysym). " +
@@ -63,9 +63,9 @@ func New(service *computer.Service) *mcp.Server {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "desktop_info",
-		Description: "Get comprehensive desktop state in one call: display dimensions, control lease, recording status, showcase camera, streaming backend, uptime, and cursor position. " +
+		Description: "Get comprehensive desktop state in one call: display dimensions, control lease, recording status, showcase camera, streaming backend, uptime, cursor position, and the working rules for this desktop. " +
 			"Use this instead of calling runtime_status + cursor_position + screenshot separately when you need a full situational snapshot. " +
-			"Recommended as the first call when starting a task or after a handoff.",
+			"Make this the first call of every task, and call it again after a handoff.",
 		Annotations: &mcp.ToolAnnotations{Title: "Get desktop info", ReadOnlyHint: true, IdempotentHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ inspectInput) (*mcp.CallToolResult, any, error) {
 		document, err := service.DesktopInfo(ctx)
@@ -106,7 +106,8 @@ func New(service *computer.Service) *mcp.Server {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "record_screen",
 		Description: "Record the shared desktop to MP4 in Downloads/recordings. " +
-			"Modes: START_RECORDING (begin capture), SAVE_RECORDING (stop capture and render the showcase camera), DISCARD_RECORDING (stop and delete), RENDER_STATUS (poll the background render job), RECOVERY (raw capture info when a render fails). " +
+			"Modes: START_RECORDING (begin capture), SAVE_RECORDING (stop capture and render the video), DISCARD_RECORDING (stop and delete), RENDER_STATUS (poll the background render job), RENDER_AGAIN (render one of the last takes again), RECOVERY (raw capture info when a render fails). " +
+			"The camera is planned after the take: it zooms in where you worked, holds still, and leaves out pauses in which nothing happened, so think as long as you need and do not edit the video. The answer reports videoDurationMs and skippedMs; pass keep_pauses to keep every pause. " +
 			"SAVE_RECORDING stops capture immediately and waits a bounded time for the render; on multi-minute takes that outlive the wait it answers with a 'rendering' status instead of timing out — keep polling RENDER_STATUS until it reports saved (with path and sizeBytes) or failed. " +
 			"When a render fails the raw .source.mp4 is retained; RECOVERY reports its path, size, and a downloadPath the control API serves to operator or human tokens.",
 		Annotations: &mcp.ToolAnnotations{Title: "Record desktop screen", ReadOnlyHint: false},
@@ -122,7 +123,8 @@ func New(service *computer.Service) *mcp.Server {
 		Name: "terminal",
 		Description: "Manage bounded tmux terminal sessions for shell work. In the container, shells run as the desktop user and can open GUI windows in the desktop session. " +
 			"Actions: list (enumerate sessions), create (start a named session with optional cwd), capture (read current pane output), send (type text; Enter follows unless enter=false, and an empty text with enter presses Enter alone), destroy (kill session). " +
-			"Sessions persist across calls until destroyed; use capture to read output after sending commands.",
+			"Sessions persist across calls until destroyed; use capture to read output after sending commands. " +
+			"To install a language or system package, send `relay-install NAME...`, for example `relay-install go postgresql-client`; there is no sudo and no approval step.",
 		Annotations: &mcp.ToolAnnotations{Title: "Operate tmux terminal sessions", ReadOnlyHint: false},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input computer.TerminalInput) (*mcp.CallToolResult, any, error) {
 		result, err := service.Terminal(ctx, input)
@@ -130,6 +132,24 @@ func New(service *computer.Service) *mcp.Server {
 			return nil, nil, err
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: result.Text}}}, nil, nil
+	})
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "storage",
+		Description: "Inspect and manage desktop disk usage inside the container. " +
+			"Actions: status (free/total bytes, per-category usage, warnings, last cleanup job), " +
+			"preview (report what an age-based cleanup would reclaim without deleting anything), " +
+			"run (start a background cleanup of aged scratch/temp files and oversized native caches). " +
+			"preview and run return a job document immediately; poll status until job.state is completed or failed. " +
+			"Cleanup only ever touches ~/scratch, ~/.cache/tmp, and native caches under ~/.cache; " +
+			"Downloads, recordings, screenshots, artifacts, and workspace projects are report-only.",
+		Annotations: &mcp.ToolAnnotations{Title: "Manage desktop storage", ReadOnlyHint: false},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input computer.StorageInput) (*mcp.CallToolResult, any, error) {
+		document, err := service.Storage(ctx, input)
+		if err != nil {
+			return nil, nil, fmt.Errorf("storage request failed: %w", err)
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(document)}}}, nil, nil
 	})
 
 	return server

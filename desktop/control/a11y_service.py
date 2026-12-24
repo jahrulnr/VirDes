@@ -45,6 +45,16 @@ except ImportError:  # repo-layout import in unit tests
         TmuxBridge,
     )
 
+try:
+    from storage import CleanupConfig, StorageBusy, StorageService, storage_logger
+except ImportError:  # repo-layout import in unit tests
+    from desktop.control.storage import (
+        CleanupConfig,
+        StorageBusy,
+        StorageService,
+        storage_logger,
+    )
+
 
 ALLOWED_URL_SCHEMES = {"http", "https"}
 MAX_URL_LENGTH = 2048
@@ -86,17 +96,6 @@ SHOWCASE_WINDOW_TOP = 60
 SHOWCASE_WINDOW_WIDTH = 1100
 SHOWCASE_WINDOW_HEIGHT = 760
 
-BROWSER_ARGS_CONFIG = Path("/etc/relay/playwright.json")
-DEFAULT_BROWSER_ARGS = [
-    "--force-renderer-accessibility",
-    "--no-first-run",
-    "--hide-crash-restore-bubble",
-    "--disable-sync",
-    "--disable-features=TranslateUI",
-    "--window-size=1100,680",
-    "--window-position=170,60",
-]
-
 CHROMIUM_LOG_PATH = Path("/tmp/relay-chromium.log")
 # Launch-failure diagnostics read only the tail of newly appended browser
 # output and cap the reported line, so verbose Chromium logs cannot balloon
@@ -107,6 +106,10 @@ CHROMIUM_LOG_LINE_CHARS = 1024
 
 class LaunchError(Exception):
     """The desktop session could not open the requested window."""
+
+
+class StorageUnavailableError(Exception):
+    """The storage cleanup service is not configured on this adapter."""
 
 
 def _validate_url(request: dict[str, object]) -> str:
@@ -122,18 +125,6 @@ def _validate_url(request: dict[str, object]) -> str:
     if parts.username or parts.password:
         raise ValueError("url must not embed credentials")
     return url
-
-
-def _browser_args() -> list[str]:
-    """Reuse the playwright launch args so agent-opened windows match."""
-    try:
-        config = json.loads(BROWSER_ARGS_CONFIG.read_text(encoding="utf-8"))
-        args = config["browser"]["launchOptions"]["args"]
-        if isinstance(args, list) and all(isinstance(arg, str) for arg in args):
-            return args
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return list(DEFAULT_BROWSER_ARGS)
 
 
 def _chromium_windows() -> set[int]:
@@ -246,7 +237,7 @@ def _launch_window(url: str) -> int:
     """Launch a fresh browser window when none exists yet."""
     before = _chromium_windows()
     log_offset = _chromium_log_offset()
-    process = _spawn_chromium(["chromium", *_browser_args(), "--new-window", url])
+    process = _spawn_chromium(["chromium", "--new-window", url])
     deadline = time.monotonic() + WINDOW_WAIT_SECONDS
     new_windows: set[int] = set()
     while not new_windows and time.monotonic() < deadline:
@@ -327,6 +318,12 @@ def browser_status() -> dict[str, object]:
         return {"status": _browser_state}
 
 
+def _require_storage(storage: StorageService | None) -> StorageService:
+    if storage is None:
+        raise StorageUnavailableError("storage service is not configured")
+    return storage
+
+
 def open_url(request: dict[str, object]) -> dict[str, object]:
     """Open the URL in the desktop's single canonical browser window.
 
@@ -403,6 +400,7 @@ class SessionHandler(socketserver.StreamRequestHandler):
             if not isinstance(request, dict):
                 raise ValueError("request must be a JSON object")
             op = request.get("op") or "snapshot"
+            storage = getattr(getattr(self, "server", None), "storage", None)
             if op == "snapshot":
                 with _launch_lock:
                     data = snapshot(request)
@@ -433,6 +431,15 @@ class SessionHandler(socketserver.StreamRequestHandler):
                         request.get("text"),
                         enter=request.get("enter", True),
                     )
+            elif op == "storage_summary":
+                data = _require_storage(storage).summary()
+            elif op == "storage_status":
+                data = _require_storage(storage).status()
+            elif op == "storage_cleanup":
+                action = request.get("action")
+                if not isinstance(action, str):
+                    raise ValueError("action must be a string")
+                data = _require_storage(storage).start_job(action)
             else:
                 raise ValueError(f"unsupported op {op!r}")
             response = {"ok": True, "data": data}
@@ -461,6 +468,16 @@ class SessionHandler(socketserver.StreamRequestHandler):
                 "ok": False,
                 "error": {"code": "TERMINAL_FAILED", "message": str(error)},
             }
+        except StorageBusy as error:
+            response = {
+                "ok": False,
+                "error": {"code": "STORAGE_BUSY", "message": str(error)},
+            }
+        except StorageUnavailableError as error:
+            response = {
+                "ok": False,
+                "error": {"code": "STORAGE_UNAVAILABLE", "message": str(error)},
+            }
         except Exception:
             response = {
                 "ok": False,
@@ -474,9 +491,10 @@ class SessionAdapterServer(socketserver.ThreadingMixIn, socketserver.UnixStreamS
     # a slow launch from stalling browser_status and snapshot lookups.
     daemon_threads = True
 
-    def __init__(self, path: str, group: str) -> None:
+    def __init__(self, path: str, group: str, storage: StorageService | None = None) -> None:
         Path(path).unlink(missing_ok=True)
         super().__init__(path, SessionHandler)
+        self.storage = storage
         os.chown(path, -1, grp.getgrnam(group).gr_gid)
         os.chmod(path, 0o660)
 
@@ -486,7 +504,10 @@ def main() -> None:
     parser.add_argument("--socket", default="/run/relay-access/a11y.sock")
     parser.add_argument("--group", default="relayaccess")
     args = parser.parse_args()
-    with SessionAdapterServer(args.socket, args.group) as server:
+    storage_logger()
+    storage = StorageService(CleanupConfig.from_env())
+    storage.start()
+    with SessionAdapterServer(args.socket, args.group, storage=storage) as server:
         server.serve_forever()
 
 

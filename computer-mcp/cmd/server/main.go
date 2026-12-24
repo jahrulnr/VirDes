@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
@@ -18,7 +19,19 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	service := computer.NewService(client, envOr("RELAY_AGENT_ID", "coddy-agent"))
+	agentID := envOr("RELAY_AGENT_ID", "coddy-agent")
+	service := computer.NewService(client, agentID)
+
+	// The Playwright proxy admits Streamable HTTP traffic for the pinned
+	// upstream and enforces the desktop control lease on browser operations.
+	// The upstream owns sessions; the proxy only gates admission and
+	// cold-starts the shared Chromium through the desktop launcher.
+	browser := mcpserver.NewPlaywrightProxy(
+		&url.URL{Scheme: "http", Host: "127.0.0.1:8931"},
+		&url.URL{Scheme: "http", Host: "127.0.0.1:9222"},
+		client,
+		agentID,
+	)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -27,6 +40,7 @@ func main() {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 	mux.Handle("/mcp", mcpserver.NewHTTPHandler(service))
+	mux.Handle("/playwright/mcp", browser)
 	mux.Handle("GET /api/v1/screenshots/{name}", mcpserver.ScreenshotProxyHandler(service))
 
 	httpServer := &http.Server{
@@ -55,6 +69,7 @@ func main() {
 				_, _ = w.Write([]byte(`{"status":"ok"}`))
 			}), token))
 		externalMux.Handle("/mcp", mcpserver.NewExternalHTTPHandler(service, token))
+		externalMux.Handle("/playwright/mcp", mcpserver.BearerAuth(browser, token))
 		externalMux.Handle("GET /api/v1/screenshots/{name}",
 			mcpserver.BearerAuth(mcpserver.ScreenshotProxyHandler(service), token))
 		externalServer := &http.Server{

@@ -1,0 +1,5 @@
+# System-wide mise defaults for the desktop user.
+[settings]
+yes = true
+trusted_config_paths = ["/home/desktop/workspace"]
+idiomatic_version_file_enable_tools = ["go", "java", "node", "python", "ruby", "rust"]

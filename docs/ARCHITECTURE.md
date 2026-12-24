@@ -18,13 +18,15 @@ browser -- HTTP/WebSocket --> nginx :8080
                                                        |
                                                 Xvfb :0 + XFCE
                                                        |
-                                   Playwright MCP :8931
-                                                        |
-                                        Chromium, Files, Terminal,
-                                        and runtime-installed apps
+                                        shared Chromium :9222 (CDP, loopback)
+                                          /                    \
+                          Playwright MCP :8931            apps/open + launcher
+                          (loopback upstream)            opens the same browser
 
 Coddy :12345 -- stateless MCP --> computer-mcp :8090 --> control API
+             -- /playwright/mcp lease-gated proxy --> Playwright MCP :8931
 external agent -- bearer-token MCP --> computer-mcp :8091 --> control API
+             -- /playwright/mcp lease-gated proxy --> Playwright MCP :8931
 ```
 
 Supervisor starts and watches every process in one image. Docker therefore has
@@ -39,18 +41,39 @@ without carrying an expired transport session ID. This directly avoids the stale
 `session not found` failure that motivated the single-container rebuild.
 
 The headed Playwright MCP server is a separate loopback service in the same
-container. It launches the system Chromium executable with the
-desktop profile and debug capabilities, so browser DOM/console/network
-observations and the noVNC framebuffer refer to one visible browser. Its init
-page opens the local `index.html` start page, and startup profile preparation
-hides the empty bookmarks bar without deleting saved bookmarks. It is not an
-externally published debug port.
+container. It no longer launches its own browser: it attaches over CDP to the
+shared visible `/usr/bin/chromium` on `127.0.0.1:9222`, using the persistent
+`/home/desktop/.config/chromium` profile and the flags every container
+Chromium launch sources from `/etc/chromium.d/relay`. Browser
+DOM/console/network observations and the noVNC framebuffer therefore refer
+to one visible browser. Its init page opens the local `index.html` start
+page, and startup profile preparation hides the empty bookmarks bar without
+deleting saved bookmarks. Each MCP session attaches to that browser
+independently, so a new session always finds the current Chromium; a
+session whose Chromium exits underneath it keeps a dead attachment and
+must reconnect. Both the DevTools endpoint and the Playwright
+upstream bind to container loopback and are not externally published.
+
+Coddy and external agents reach Playwright through an admission proxy on the
+computer-mcp listeners (`/playwright/mcp` on both `:8090` and the bearer-token
+`:8091`). The proxy forwards Streamable HTTP to the pinned upstream and gates
+browser operations on the control lease: while a human or another agent
+holds the desktop, `tools/call` and session teardown are refused while
+protocol discovery stays available. The first browser tool call on a cold
+desktop launches the shared browser through the normal `apps/open` path
+before forwarding, so Playwright never spawns a second Chromium. The gate
+is admission-only: it refuses new requests while a human or another agent
+holds the lease, but operations already delivered to Chromium are not
+rolled back. The DevTools endpoint and the Playwright upstream bind to
+container loopback only — no raw CDP or direct Playwright route is ever
+published.
 
 For agents outside the container, the same process opens an optional second
 listener on `0.0.0.0:8091` behind a constant-time bearer-token check. It exposes
-the identical tool surface; only the transport entry point differs. The token
-boundary keeps the desktop reachable to external orchestrators without giving
-unauthenticated host processes control of the session.
+the identical tool surface plus the Playwright admission proxy; only the
+transport entry point differs. The token boundary keeps the desktop reachable
+to external orchestrators without giving unauthenticated host processes
+control of the session.
 
 ## Display and streaming
 
@@ -106,12 +129,61 @@ showcase camera state remain available to the service/API without redundant
 status badges in the user-facing shell. After each successful AI `move`, `click`,
 `button`, or `drag` action (not `scroll`), the control API publishes a
 `showcase.camera` event and the web observer smoothly changes the transform origin
-to that framebuffer position with an interruptible 240 ms ease-out. Retargeting starts from the currently rendered position. Screen
-recording samples the same curve on the 30 fps timeline and applies it during
-mandatory FFmpeg post-processing, so the saved MP4 contains the framing while AI
-coordinates remain unchanged. Human takeover switches to 1:1 without a
+to that framebuffer position with an interruptible 240 ms ease-out. Retargeting
+starts from the currently rendered position. AI coordinates remain unchanged. Human
+takeover switches to 1:1 without a
 transition before noVNC input is exposed; release eases back to the showcase
 view. Reduced-motion clients follow the same targets without animation.
+
+## Recording camera
+
+The observer camera reacts live, so it cannot know what comes next. A saved recording
+can: `desktop/control/camera_plan.py` plans it after the capture has ended.
+
+```mermaid
+sequenceDiagram
+    participant Agent
+    participant API as Control API
+    participant Rec as Recorder
+    participant Plan as Camera planner
+    Agent->>API: START_RECORDING
+    API->>Rec: capture the screen at 1:1
+    loop while recording
+        Agent->>API: move, click, type, scroll
+        API->>Rec: log kind, time, position
+        Rec->>Rec: note the active window
+    end
+    Agent->>API: SAVE_RECORDING
+    Rec->>Rec: compare frames, list the changed areas
+    Rec->>Plan: actions, windows, changed areas
+    Plan-->>Rec: pauses to skip, camera moves
+    Rec->>Rec: render with ffmpeg
+    Rec-->>Agent: path, length, skipped time
+```
+
+- **What to show** comes from the picture itself: the recorder compares the take with
+  itself ten times per second on a grid of 15 px cells. This finds a suggestion list, a
+  focused field, or a new page in any application, including those without
+  accessibility data.
+- **Shots:** actions close in time and place share one shot, which holds through typing
+  and its result. The camera arrives before the action and returns to the app view when
+  a new page appears or a click shows its result outside the shot. Neighbouring
+  targets are linked directly. A shortcut such as Ctrl+A never moves the camera, and an
+  action without a clear target gets no zoom.
+- **Calm:** every view stays long enough to be read. A zoom that would be too short, or
+  that would show almost the same as the app view, is left out.
+- **App view:** the active window without the wallpaper around it.
+- **Pauses:** a still screen is skipped only when the agent's next action ends it. A
+  still screen that changes by itself is the app working, and plays in real time. No
+  moving picture is ever sped up.
+- **Timeline:** action kind, time, and position, plus window rectangles. Typed text, key
+  names, and window titles are never stored.
+
+The approach follows ideas from
+[ScreenForge](https://github.com/alexandrmotologa/screenforge) and
+[screenstudio-alternative-skill](https://github.com/connerkward/screenstudio-alternative-skill),
+both MIT: group nearby actions, hold through typing, compress idle time. No code was
+copied.
 
 ## Control handoff
 
@@ -127,6 +199,12 @@ the lease. Taking control also cancels an in-flight Coddy turn so the model does
 keep spending tokens against HTTP 409. Host and guest clipboards are synchronized
 while the human lease is live.
 
+The web page renews the human lease only while someone uses it. After
+`RELAY_CONTROL_IDLE_SECONDS` without a key press, click, scroll, or pointer movement
+(default 300), the page releases control and says why. It warns for the last minute,
+and any input during that time keeps control. `0` turns the limit off. The Selkies
+view has no limit because its input does not reach the page.
+
 ## Persistence
 
 By default the home directory, install state and Coddy state live in the
@@ -136,7 +214,7 @@ with `compose.yaml` and the same Compose project name as any existing volumes:
 
 - `desktop-home` stores files, Downloads, browser data, user-local apps, and the
   shared agent workspace at `/home/desktop/workspace` (also `/workspace`);
-- `desktop-state` stores successful approved-install plans for replay;
+- `desktop-state` stores successful system package installs for replay;
 - `coddy-state` stores conversations and transcripts.
 
 With the override selected, Compose `down` preserves these volumes and `down -v`
@@ -158,19 +236,63 @@ The mount can be combined with the optional persistent home volume; it retains
 its own lifetime independently of the container. See the README for setup and
 platform caveats.
 
+## Runtime installs
+
+`relay-install` is one command with two routes. System packages go through the
+install broker, the only component that runs as root for the desktop user.
+Languages and developer tools go through mise as the desktop user, without root.
+
+```mermaid
+sequenceDiagram
+    participant A as Agent terminal (desktop)
+    participant C as relay-install
+    participant B as Install broker (root)
+    participant M as mise (desktop)
+    participant E as Control API event log
+    A->>C: relay-install go postgresql-client
+    C->>B: plan: apt postgresql-client
+    B->>B: validate, refresh lists, simulate, install
+    B-->>C: version, size, time
+    B-->>E: install.completed
+    C->>M: mise use -g go@latest
+    M-->>C: version and path
+    C->>B: report go
+    B-->>E: install.completed
+    C-->>A: one line per result, and the log path
+```
+
+The broker listens on `/run/relay-install/installer.sock`, which the `desktop` and
+`relayapi` accounts can reach through the `relayaccess` group. It runs commands
+without a shell, keeps apt signature checks on, and handles one install at a time.
+Command output goes to `/var/log/relay-install/apt.log`, and one JSON line per
+install to `installs.jsonl` beside it. An extra repository is enabled only on
+request, and disabled again when its package lists cannot be read.
+
+mise settings that apply to every shell are in `/etc/mise/config.toml`, and its
+shims are added to `PATH` by `desktop-storage-env.sh`, the same file that sets the
+cache locations below. Configuration files under `~/workspace` are trusted, so
+`mise install` asks nothing. A cloned project can therefore set environment
+variables and tasks through its `mise.toml`, just as its npm scripts can run code.
+
+**Accepted trade-off.** Package scripts run as root in the container. An agent that
+installs any `.deb` can effectively become root there, so the separation between
+the desktop user and the control services guards against accidents, not against a
+malicious package. That fits a disposable instance on loopback. Revisit it before
+exposing the desktop to a network or hardening the container.
+
 ## Desktop storage layout
 
 Paths below are inside the container and use `/home/desktop` as `~`.
 
 | Location | Intended contents | Retention |
 | --- | --- | --- |
-| `~/workspace/<project>` | Project source and project-owned output such as `node_modules`, `dist`, and `target` | Never automatically cleaned |
-| `~/.cache` | Re-downloadable or rebuildable tool caches | No automatic cleanup is implemented yet |
-| `~/.cache/tmp` | Temporary files; the desktop session sets `TMPDIR` here | No automatic cleanup is implemented yet |
-| `~/scratch` | Experiments and disposable working files | No automatic cleanup is implemented yet |
-| `~/artifacts/<project>` | Results intended for handover | Kept until explicitly removed |
-| `~/Downloads` | Incoming downloads | Kept until explicitly removed |
-| `~/.local/share/mise`, `~/.rustup`, `~/.cargo` | Toolchains installed by the user, when present | Not a cache: removing an in-use toolchain can break projects |
+| `~/workspace/<project>` | Project source and project-owned output such as `node_modules`, `dist`, and `target` | Never automatically cleaned; measured and reported only |
+| `~/.cache` | Re-downloadable or rebuildable tool caches | Size-managed: native stores evicted via their own tools above budget or low space |
+| `~/.cache/tmp` | Temporary files; the desktop session sets `TMPDIR` here | Age-based cleanup after 1 day |
+| `~/scratch` | Experiments and disposable working files | Age-based cleanup after 7 days |
+| `~/artifacts/<project>` | Results intended for handover | Report-only until explicitly removed |
+| `~/Downloads` | Incoming downloads | Report-only until explicitly removed |
+| `~/.local/share/mise`, `~/.rustup`, `~/.cargo` | Languages and tools from `relay-install`, when present | Report-only, outside the kept-data warning: removing an in-use toolchain can break projects |
 
 The XFCE session, the desktop-user adapter behind the MCP terminal, and the
 managed Playwright service source the same environment. It directs npm, pip,
@@ -189,6 +311,56 @@ these paths and their download APIs remain compatible. Screenshot retention and
 recording discovery are addressed separately by the session-evidence work.
 A container restart keeps files in the existing container; recreation can lose
 them unless the relevant location is explicitly persisted or exported.
+
+### Disk cleanup policy
+
+The desktop-user adapter (`desktop/control/storage.py`) runs one bounded
+scanner that measures every root above and, when enabled, applies a narrow
+cleanup policy. Only two roots are ever mutated by age:
+`~/scratch` entries older than 7 days and `~/.cache/tmp` entries older than
+1 day, where age is `max(atime, mtime, ctime)` and directories use
+mtime/ctime so scanning never resets eligibility. A 15-minute "recent"
+quiet period protects anything touched in the last 15 minutes, and a
+recently-touched directory shields its whole subtree. Native package
+caches under `~/.cache` (`npm`, `pip`, `go-build`, `go-mod`) are evicted
+only through their own tools — `npm cache clean`, `pip cache purge`,
+`go clean -cache`/`-modcache` — and only when cache usage exceeds 2 GiB or
+free space drops below a 1 GiB floor; the largest eligible store goes first
+until both thresholds pass. Report-only roots (toolchains, `Downloads`, `artifacts`,
+screenshots, recordings, `workspace` including likely duplicate projects)
+are measured but never deleted; evidence retention policy is deferred to
+the session-evidence work (#13).
+
+Every mutation path fails closed: candidates are built from lexical paths
+under the approved roots (never `resolve()`), each deletion reopens its
+parent through an `O_NOFOLLOW` fd chain whose mount IDs must match the
+home volume, and entries are skipped when they are in use (same-user
+process fds, working directories, or mapped inodes observed through
+`/proc` — best-effort, since a process can open a file after the check),
+symlinks, mounts of any kind including same-device binds, hardlinked
+files, special files, or too recent. A matching tool process (`npm`,
+`pip`, `go`) also blocks its store, and the check repeats immediately
+before the eviction command spawns. Report-only destinations (`workspace`,
+`Downloads`, `artifacts`, the screenshots dir, and the recordings dir) are
+protected in both their configured and resolved forms, re-resolved on
+every plan and apply: an age candidate overlapping one is skipped, and a
+native store overlapping one in either direction is wholly ineligible for
+eviction. Missing or malformed mount/process metadata disables deletions
+rather than guessing.
+
+Tuning is via `RELAY_CLEANUP_*` environment variables (see `compose.yaml`
+for the full list and defaults): `ENABLED`, `INTERVAL_SECONDS` (1 h
+cadence), `SCRATCH_AGE_SECONDS`, `TEMP_AGE_SECONDS`,
+`CACHE_LIMIT_BYTES`, `LOW_FREE_BYTES`, `KEPT_WARN_BYTES`, and
+`RECENT_SECONDS` (0 is accepted for disposable tests). `ENABLED=false`
+disables only the automatic passes — explicit preview/run jobs remain
+available, and disk-pressure sampling still refreshes the report.
+
+Cleanup activity is logged to `/var/log/relay-storage/cleanup.log`
+(1 MiB × 3 rotating files, outside every cleanup root); log write failures
+are suppressed so a full disk cannot spam the adapter. Job IDs live only
+in memory: a restart rescans from scratch and never replays an interrupted
+run.
 
 When a host project is mounted into `~/workspace`, the configured caches and
 `TMPDIR` remain in the container home, but project-owned build output remains in

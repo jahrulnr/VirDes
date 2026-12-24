@@ -1,0 +1,15 @@
+# Relay desktop browser defaults, sourced by /usr/bin/chromium through
+# /etc/chromium.d/*. Every Chromium launch in the container — the desktop
+# launcher and the Playwright MCP CDP attach alike — shares one profile and
+# one loopback DevTools endpoint so both surfaces drive the same visible
+# browser.
+CHROMIUM_FLAGS="$CHROMIUM_FLAGS --user-data-dir=/home/desktop/.config/chromium"
+CHROMIUM_FLAGS="$CHROMIUM_FLAGS --remote-debugging-address=127.0.0.1"
+CHROMIUM_FLAGS="$CHROMIUM_FLAGS --remote-debugging-port=9222"
+CHROMIUM_FLAGS="$CHROMIUM_FLAGS --force-renderer-accessibility"
+CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-first-run"
+CHROMIUM_FLAGS="$CHROMIUM_FLAGS --hide-crash-restore-bubble"
+CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-sync"
+CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-features=TranslateUI"
+CHROMIUM_FLAGS="$CHROMIUM_FLAGS --window-size=1100,680"
+CHROMIUM_FLAGS="$CHROMIUM_FLAGS --window-position=170,60"

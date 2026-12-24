@@ -10,6 +10,5 @@ exec /usr/local/bin/node \
   --config /etc/relay/playwright.json \
   --host 127.0.0.1 \
   --port 8931 \
-  --shared-browser-context \
   --sandbox \
   --caps devtools

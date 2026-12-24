@@ -51,12 +51,6 @@ class ValidateUrlTests(unittest.TestCase):
         )
 
 
-class BrowserArgsTests(unittest.TestCase):
-    def test_falls_back_to_defaults_when_config_missing(self):
-        with patch.object(a11y_service, "BROWSER_ARGS_CONFIG", a11y_service.Path("/nonexistent.json")):
-            self.assertEqual(a11y_service._browser_args(), a11y_service.DEFAULT_BROWSER_ARGS)
-
-
 class ChromiumLogTests(unittest.TestCase):
     def setUp(self):
         self._log_dir = tempfile.TemporaryDirectory()

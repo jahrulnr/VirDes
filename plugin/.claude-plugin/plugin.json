@@ -1,0 +1,26 @@
+{
+  "name": "relay-desktop",
+  "version": "0.1.0",
+  "description": "Work in the Relay virtual desktop: a shared Linux desktop in Docker that you can watch and take over",
+  "author": { "name": "Jahrulnr" },
+  "homepage": "https://github.com/jahrulnr/virtual-desktop",
+  "repository": "https://github.com/jahrulnr/virtual-desktop",
+  "license": "MIT",
+  "keywords": ["desktop", "computer-use", "browser", "docker"],
+  "userConfig": {
+    "url": {
+      "type": "string",
+      "title": "Desktop address",
+      "description": "Address of the running desktop's MCP listener, without a trailing slash",
+      "default": "http://127.0.0.1:8091",
+      "required": true
+    },
+    "token": {
+      "type": "string",
+      "title": "MCP token",
+      "description": "The MCP_AUTH_TOKEN value the desktop was started with",
+      "sensitive": true,
+      "required": true
+    }
+  }
+}

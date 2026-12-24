@@ -5,6 +5,12 @@ import {
   renderMarkdown,
 } from "/agent-view.mjs";
 import {
+  DEFAULT_IDLE_LIMIT_SECONDS,
+  createPointerFilter,
+  formatLimit,
+  idleControl,
+} from "/idle-control.mjs";
+import {
   CAMERA_EASING,
   CAMERA_IDLE_TIMEOUT_MS,
   CAMERA_TRANSITION_MS,
@@ -28,11 +34,9 @@ const credentialsDialog = document.querySelector("#credentials-dialog");
 const credentialsForm = document.querySelector("#credentials-form");
 const passwordInput = document.querySelector("#vnc-password");
 const announcer = document.querySelector("#announcer");
-const approvalForm = document.querySelector("#approval-form");
-const approvalOutput = document.querySelector("#approval-output");
-const installKind = document.querySelector("#install-kind");
-const installValue = document.querySelector("#install-value");
-const installValueLabel = document.querySelector("#install-value-label");
+const idleNotice = document.querySelector("#idle-notice");
+const idleNoticeText = document.querySelector("#idle-notice-text");
+const idleNoticeDismiss = document.querySelector("#idle-notice-dismiss");
 const openAgent = document.querySelector("#open-agent");
 const agentStatus = document.querySelector("#agent-status");
 const agentStatusLabel = document.querySelector("#agent-status-label");
@@ -64,6 +68,12 @@ const recordingToggle = document.querySelector("#recording-toggle");
 const recordingLabel = document.querySelector("#recording-label");
 const discardRecording = document.querySelector("#discard-recording");
 const activityLog = document.querySelector("#activity-log");
+const storagePanel = document.querySelector("#storage-panel");
+const storageStatus = document.querySelector("#storage-status");
+const storageUsage = document.querySelector("#storage-usage");
+const storagePreview = document.querySelector("#storage-preview");
+const storageRun = document.querySelector("#storage-run");
+const storageResult = document.querySelector("#storage-result");
 const sessionId = crypto.randomUUID();
 const storedAgentSession = localStorage.getItem("relay.coddy.session");
 let agentSessionId = /^sess_[0-9a-f]{16,64}$/.test(storedAgentSession || "")
@@ -84,6 +94,22 @@ let desktopZoom = SHOWCASE_IDLE_ZOOM;
 let desktopDisplay = { width: 1440, height: 900 };
 const cameraAnimations = new WeakMap();
 let cameraIdleTimer;
+let storageFetchAbort = null;
+let storagePollTimer = null;
+let storagePollErrors = 0;
+let storageMutationBusy = false;
+let storageJobId = null;
+let storageActiveJob = null;
+let storageAnnounced = null;
+let storageSupersededNoted = false;
+let storageJobSettled = false;
+let storageNotice = null;
+let lastStorageDoc = null;
+let storageLoaded = false;
+let idleLimitSeconds = DEFAULT_IDLE_LIMIT_SECONDS;
+let lastActivityAt = performance.now();
+let idleWarned = false;
+let idleReleasing = false;
 
 function modKey(event) {
   return event.metaKey || event.ctrlKey;
@@ -107,6 +133,7 @@ function updatePageTitle(owner) {
 function closeControlDrawer() {
   drawer.hidden = true;
   openTools.setAttribute("aria-expanded", "false");
+  closeStoragePanel();
 }
 
 function isAgentOpen() {
@@ -298,6 +325,7 @@ credentialsForm.addEventListener("submit", (event) => {
   }
   refreshAgentHealth();
   loadAgentHistory();
+  void openStoragePanel();
 });
 
 async function api(path, options = {}) {
@@ -311,7 +339,11 @@ async function api(path, options = {}) {
     },
   });
   const body = response.status === 204 ? null : await response.json();
-  if (!response.ok) throw new Error(body?.error?.message || `Request failed (${response.status})`);
+  if (!response.ok) {
+    const error = new Error(body?.error?.message || `Request failed (${response.status})`);
+    error.httpStatus = response.status;
+    throw error;
+  }
   return body;
 }
 
@@ -350,6 +382,8 @@ async function refreshDesktopHealth() {
       displayMeta.textContent = `${width}×${height} framebuffer`;
     }
     if (width && height) desktopDisplay = { width, height };
+    const idleLimit = health?.handoff?.idleLimitSeconds;
+    if (Number.isInteger(idleLimit) && idleLimit >= 0) idleLimitSeconds = idleLimit;
     if (health?.recording) syncRecordingControls(health.recording);
     if (health?.showcase && document.body.dataset.owner !== "human-self") {
       setDesktopZoom(health.showcase.zoom, {
@@ -391,6 +425,8 @@ takeControl.addEventListener("click", async () => {
       human: true,
       body: JSON.stringify({ sessionId }),
     });
+    noteActivity();
+    hideIdleNotice();
     renderLease(state);
     // Showcase zoom belongs to the AI observer. Return the visual surface to
     // 1:1 before human input reaches noVNC, whose coordinates are unzoomed.
@@ -426,6 +462,7 @@ openTools.addEventListener("click", () => {
   openTools.setAttribute("aria-expanded", String(open));
   if (open) {
     closeTools.focus();
+    void openStoragePanel();
   }
 });
 
@@ -437,6 +474,76 @@ closeTools.addEventListener("click", () => {
 openAgent.addEventListener("click", () => toggleAgent(!isAgentOpen()));
 collapseAgent.addEventListener("click", () => toggleAgent(false));
 openShortcuts?.addEventListener("click", () => shortcutsDialog?.showModal());
+
+function hideIdleNotice() {
+  idleWarned = false;
+  idleNotice.hidden = true;
+}
+
+function noteActivity() {
+  lastActivityAt = performance.now();
+  if (idleWarned) hideIdleNotice();
+}
+
+function currentIdleControl() {
+  // Input inside the Selkies frame never reaches this page, so an active user
+  // would look idle there.
+  const limit = streamingBackend === "selkies" ? 0 : idleLimitSeconds;
+  return idleControl(performance.now() - lastActivityAt, limit);
+}
+
+async function releaseIdleControl() {
+  if (idleReleasing) return;
+  idleReleasing = true;
+  try {
+    const state = await api("/api/v1/control/human/release", {
+      method: "POST",
+      human: true,
+      body: JSON.stringify({ sessionId }),
+    });
+    renderLease(state);
+    refreshDesktopHealth();
+  } catch {
+    // The heartbeat has stopped, so the lease ends by itself within 30 seconds.
+    await refreshLease();
+  } finally {
+    idleReleasing = false;
+  }
+  if (document.body.dataset.owner === "human-self") return;
+  idleWarned = false;
+  idleNoticeText.textContent = `Control was released after ${formatLimit(idleLimitSeconds)} without input. The agent can use the desktop now.`;
+  idleNoticeDismiss.hidden = false;
+  idleNotice.hidden = false;
+  announcer.textContent = idleNoticeText.textContent;
+}
+
+function checkIdleControl() {
+  if (document.body.dataset.owner !== "human-self") {
+    if (idleWarned) hideIdleNotice();
+    return;
+  }
+  const { phase, secondsLeft } = currentIdleControl();
+  if (phase === "expired") {
+    void releaseIdleControl();
+  } else if (phase === "warning") {
+    idleNoticeText.textContent = `No input for a while. Control will be released in ${secondsLeft} s. Move the pointer or press a key to keep it.`;
+    if (!idleWarned) announcer.textContent = idleNoticeText.textContent;
+    idleWarned = true;
+    idleNoticeDismiss.hidden = true;
+    idleNotice.hidden = false;
+  }
+}
+
+// noVNC stops these events at its canvas, so listen in the capture phase.
+const pointerMoved = createPointerFilter();
+for (const type of ["keydown", "pointerdown", "wheel"]) {
+  window.addEventListener(type, noteActivity, { capture: true, passive: true });
+}
+window.addEventListener("pointermove", (event) => {
+  if (pointerMoved(event)) noteActivity();
+}, { capture: true, passive: true });
+idleNoticeDismiss.addEventListener("click", hideIdleNotice);
+setInterval(checkIdleControl, 1000);
 
 async function claimHumanControl() {
   if (document.body.dataset.owner === "human-self") return;
@@ -595,28 +702,406 @@ recordingToggle?.addEventListener("click", () => {
 });
 discardRecording?.addEventListener("click", () => recordingAction("/api/v1/recording/discard", false));
 
-installKind.addEventListener("change", () => {
-  const isDeb = installKind.value === "deb";
-  installValueLabel.textContent = isDeb ? "Path under Downloads" : "Package names";
-  installValue.placeholder = isDeb ? "/home/desktop/Downloads/demo.deb" : "firefox-esr jq";
-});
+const STORAGE_POLL_MS = 1500;
+const STORAGE_GET_TIMEOUT_MS = 5000;
+const STORAGE_POST_TIMEOUT_MS = 5000;
+const STORAGE_MAX_POLL_ERRORS = 3;
+const STORAGE_UNKNOWN_OUTCOME =
+  "Cleanup submission outcome unknown; reopen Disk usage to check the latest job.";
+const STORAGE_CATEGORY_LABELS = {
+  scratch: "Scratch",
+  temp: "Temp cache",
+  cache: "Package caches",
+  toolchains: "Toolchains",
+  downloads: "Downloads",
+  artifacts: "Artifacts",
+  screenshots: "Screenshots",
+  recordings: "Recordings",
+  workspace: "Workspace",
+};
 
-approvalForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const kind = installKind.value;
-  const plan = kind === "apt"
-    ? { kind, packages: installValue.value.trim().split(/\s+/) }
-    : { kind, path: installValue.value.trim() };
-  approvalOutput.textContent = "Creating two-minute approval…";
+function formatStorageBytes(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "unknown";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  const text = unit === 0 ? String(Math.round(size)) : size.toFixed(1);
+  return `${text} ${units[unit]}`;
+}
+
+function storagePanelOpen() {
+  return Boolean(
+    drawer && !drawer.hidden && storagePanel?.open && !document.hidden
+  );
+}
+
+function storageButtonsLocked() {
+  return storageMutationBusy
+    || storageActiveJob?.state === "running"
+    || Boolean(lastStorageDoc?.busy);
+}
+
+function setStorageButtonsDisabled(disabled) {
+  if (storagePreview) storagePreview.disabled = disabled;
+  if (storageRun) storageRun.disabled = disabled;
+}
+
+function renderStorageStatus(doc) {
+  if (!storageStatus || !storageUsage || !doc) return;
+  const free = formatStorageBytes(doc.freeBytes);
+  const total = formatStorageBytes(doc.totalBytes);
+  const auto = doc.autoEnabled ? "auto cleanup on" : "auto cleanup off";
+  const notice = storageNotice ? ` · ${storageNotice}` : "";
+  storageStatus.textContent = `${free} free of ${total} · ${auto}${notice}`;
+
+  storageUsage.textContent = "";
+  const categories = doc.categories && typeof doc.categories === "object"
+    ? doc.categories
+    : {};
+  for (const [key, label] of Object.entries(STORAGE_CATEGORY_LABELS)) {
+    const entry = categories[key];
+    if (!entry || typeof entry !== "object") continue;
+    const row = document.createElement("div");
+    const name = document.createElement("dt");
+    name.textContent = label;
+    const value = document.createElement("dd");
+    value.textContent = formatStorageBytes(entry.bytes)
+      + (entry.complete === false ? " (partial scan)" : "");
+    row.append(name, value);
+    storageUsage.append(row);
+  }
+
+  const warnings = Array.isArray(doc.warnings) ? doc.warnings : [];
+  for (const warning of warnings.slice(0, 4)) {
+    const row = document.createElement("div");
+    const name = document.createElement("dt");
+    name.textContent = "Notice";
+    const value = document.createElement("dd");
+    value.textContent = String(warning);
+    row.append(name, value);
+    storageUsage.append(row);
+  }
+
+  const workspace = doc.workspace && typeof doc.workspace === "object"
+    ? doc.workspace
+    : {};
+  const largest = Array.isArray(workspace.largest) ? workspace.largest : [];
+  if (largest.length) {
+    const row = document.createElement("div");
+    const name = document.createElement("dt");
+    name.textContent = "Workspace projects";
+    const value = document.createElement("dd");
+    value.textContent = largest
+      .slice(0, 3)
+      .map((item) => `${item.path}: ${formatStorageBytes(item.bytes)}`)
+      .join("; ");
+    row.append(name, value);
+    storageUsage.append(row);
+  }
+  const duplicates = Array.isArray(workspace.duplicates) ? workspace.duplicates : [];
+  if (duplicates.length) {
+    const row = document.createElement("div");
+    const name = document.createElement("dt");
+    name.textContent = "Possible duplicate projects";
+    const value = document.createElement("dd");
+    value.textContent = duplicates
+      .slice(0, 3)
+      .map((group) => (Array.isArray(group) ? group.join(", ") : String(group)))
+      .join(" · ");
+    row.append(name, value);
+    storageUsage.append(row);
+  }
+}
+
+function renderStorageJob(job) {
+  if (!storageResult) return;
+  if (!job || typeof job !== "object") {
+    // First read keeps the panel quiet; an empty read says so explicitly.
+    storageResult.hidden = !storageLoaded;
+    storageResult.textContent = storageLoaded ? "No cleanup jobs yet." : "";
+    return;
+  }
+  const lines = [];
+  const isRun = job.action === "run";
+  if (job.state === "running") {
+    lines.push(isRun ? "Cleanup running…" : "Cleanup preview running…");
+  } else if (job.state === "completed") {
+    if (typeof job.message === "string" && job.message) lines.push(job.message);
+    if (isRun && typeof job.freedBytes === "number" && job.freedBytes > 0) {
+      lines.push(`Freed ${formatStorageBytes(job.freedBytes)}.`);
+    }
+    const evictions = Array.isArray(job.evictions) ? job.evictions : [];
+    for (const eviction of evictions.slice(0, 6)) {
+      if (!eviction || typeof eviction !== "object") continue;
+      const status = String(eviction.status || "unknown");
+      const freed = typeof eviction.freedBytes === "number"
+        ? `, ${formatStorageBytes(eviction.freedBytes)}`
+        : "";
+      lines.push(`Cache ${eviction.key || "store"}: ${status}${freed}`);
+    }
+    const candidates = Array.isArray(job.candidates) ? job.candidates : [];
+    if (candidates.length) {
+      lines.push("Candidates:");
+      const shown = candidates.slice(0, 8);
+      for (const candidate of shown) {
+        if (!candidate || typeof candidate !== "object") continue;
+        lines.push(
+          `  ${candidate.path} — ${formatStorageBytes(candidate.bytes)}`
+          + ` (${candidate.reason || "cleanup"})`,
+        );
+      }
+      const total = Number(job.candidateCount) || candidates.length;
+      if (total > shown.length) {
+        lines.push(`  …and ${total - shown.length} more`);
+      }
+    } else if (!isRun) {
+      lines.push("No cleanup candidates found.");
+    }
+    const skipped = job.skipped && typeof job.skipped === "object"
+      ? job.skipped
+      : {};
+    const skipEntries = Object.entries(skipped).filter(([, count]) => count > 0);
+    if (skipEntries.length) {
+      lines.push(
+        "Skipped: "
+        + skipEntries.map(([reason, count]) => `${reason} ×${count}`).join(", "),
+      );
+    }
+  } else {
+    lines.push(
+      `Cleanup ${isRun ? "run" : "preview"} ${String(job.state || "unknown")}.`,
+    );
+    if (typeof job.message === "string" && job.message) lines.push(job.message);
+  }
+  const jobWarnings = Array.isArray(job.warnings) ? job.warnings : [];
+  for (const warning of jobWarnings.slice(0, 3)) {
+    lines.push(`Warning: ${warning}`);
+  }
+  storageResult.textContent = lines.join("\n") || "Cleanup finished.";
+  storageResult.hidden = false;
+}
+
+function scheduleStoragePoll(state) {
+  clearTimeout(storagePollTimer);
+  storagePollTimer = null;
+  if (!storagePanelOpen()) return;
+  const busy = Boolean(
+    state && (state.busy || (state.job && state.job.state === "running")),
+  );
+  if (!busy) return;
+  storagePollTimer = setTimeout(() => void refreshStorage(), STORAGE_POLL_MS);
+}
+
+function announceStorageJob(job, previousJob) {
+  if (!job || typeof job.id !== "string") return;
+  if (job.state !== "completed" && job.state !== "failed") return;
+  const key = `${job.id}:${job.state}`;
+  if (storageAnnounced === key) return;
+  // Only announce jobs we watched run or submitted; a stale completed job
+  // on first open stays quiet.
+  const watched =
+    storageJobId === job.id ||
+    (previousJob && previousJob.id === job.id && previousJob.state === "running");
+  if (!watched) return;
+  storageAnnounced = key;
+  const label = job.action === "run" ? "cleanup" : "cleanup preview";
+  if (job.state === "failed") {
+    announcer.textContent = `${label} failed.`;
+    return;
+  }
+  if (job.action === "run") {
+    const freed = typeof job.freedBytes === "number" && job.freedBytes > 0
+      ? `, freed ${formatStorageBytes(job.freedBytes)}`
+      : "";
+    announcer.textContent = `Cleanup finished${freed}.`;
+  } else {
+    const count = Number(job.candidateCount) || 0;
+    announcer.textContent = count > 0
+      ? `Cleanup preview finished: ${count} candidate${count === 1 ? "" : "s"}.`
+      : "Cleanup preview finished: no candidates.";
+  }
+}
+
+async function refreshStorage() {
+  if (!storagePanelOpen() || storageMutationBusy) return null;
+  storageFetchAbort?.abort();
+  const controller = new AbortController();
+  storageFetchAbort = controller;
+  const timeout = window.setTimeout(
+    () => controller.abort(),
+    STORAGE_GET_TIMEOUT_MS,
+  );
   try {
-    const result = await api("/api/v1/approvals", {
+    const doc = await api("/api/v1/storage", {
+      method: "GET",
+      human: true,
+      signal: controller.signal,
+    });
+    if (storageFetchAbort !== controller || !storagePanelOpen()) return null;
+    storagePollErrors = 0;
+    lastStorageDoc = doc;
+    storageLoaded = true;
+    renderStorageStatus(doc);
+    const previousJob = storageActiveJob;
+    const job = doc && doc.job;
+    storageActiveJob = job && typeof job === "object" ? job : null;
+    renderStorageJob(storageActiveJob);
+    announceStorageJob(storageActiveJob, previousJob);
+    // A different or missing latest job means the one we submitted was
+    // superseded or lost to a service restart before we saw it finish;
+    // say so once. A job we already saw reach a terminal state is settled.
+    if (
+      storageJobId
+      && !storageJobSettled
+      && storageActiveJob
+      && storageActiveJob.id === storageJobId
+      && storageActiveJob.state !== "running"
+    ) {
+      storageJobSettled = true;
+    }
+    if (storageJobId && !storageJobSettled && !storageSupersededNoted) {
+      if (!storageActiveJob || storageActiveJob.id !== storageJobId) {
+        storageSupersededNoted = true;
+        storageJobSettled = true;
+        storageNotice = "earlier cleanup job outcome unknown";
+        renderStorageStatus(doc);
+      }
+    }
+    scheduleStoragePoll(doc);
+    setStorageButtonsDisabled(storageButtonsLocked());
+    return doc;
+  } catch (error) {
+    if (storageFetchAbort !== controller || !storagePanelOpen()) {
+      return null;
+    }
+    const message = error.name === "AbortError"
+      ? "request timed out"
+      : error.message;
+    // Retries are only for a submitted job still in flight; ordinary
+    // refresh failures keep the last reading without a retry loop.
+    const tracking = Boolean(
+      storageJobId
+      && storageActiveJob
+      && storageActiveJob.id === storageJobId
+      && storageActiveJob.state === "running",
+    );
+    if (tracking && storagePollErrors < STORAGE_MAX_POLL_ERRORS) {
+      storagePollErrors += 1;
+      storageStatus.textContent =
+        `Disk usage refresh failed: ${message} — retrying.`;
+      storagePollTimer = setTimeout(
+        () => void refreshStorage(),
+        Math.min(10000, STORAGE_POLL_MS * storagePollErrors),
+      );
+      return null;
+    }
+    storageStatus.textContent = lastStorageDoc
+      ? `Disk usage refresh failed: ${message} — showing the last reading.`
+      : `Disk usage unavailable: ${message}`;
+    return null;
+  } finally {
+    window.clearTimeout(timeout);
+    if (storageFetchAbort === controller) storageFetchAbort = null;
+  }
+}
+
+function openStoragePanel() {
+  return refreshStorage();
+}
+
+function closeStoragePanel() {
+  storageFetchAbort?.abort();
+  storageFetchAbort = null;
+  clearTimeout(storagePollTimer);
+  storagePollTimer = null;
+}
+
+async function storageAction(action) {
+  if (storageMutationBusy || !storagePanelOpen()) return;
+  // Stop any in-flight status GET so it cannot overwrite the submitting
+  // state or race the job it may return.
+  closeStoragePanel();
+  storageMutationBusy = true;
+  storageNotice = null;
+  setStorageButtonsDisabled(true);
+  if (storageResult) {
+    storageResult.hidden = false;
+    storageResult.textContent = `Submitting cleanup ${action}…`;
+  }
+  // accepted: the server returned a job; unknown: the write may have
+  // landed. Both reconcile with one GET after the POST settles.
+  let accepted = false;
+  let unknownOutcome = false;
+  try {
+    const job = await api("/api/v1/storage", {
       method: "POST",
       human: true,
-      body: JSON.stringify({ plan }),
+      body: JSON.stringify({ action }),
+      signal: AbortSignal.timeout(STORAGE_POST_TIMEOUT_MS),
     });
-    approvalOutput.textContent = `Approval ${result.approvalId} · expires in ${result.expiresInSeconds}s`;
+    if (job && typeof job === "object") {
+      accepted = true;
+      if (typeof job.id === "string") storageJobId = job.id;
+      storageActiveJob = job;
+      storageSupersededNoted = false;
+      storageJobSettled = false;
+      if (storagePanelOpen()) {
+        renderStorageJob(job);
+        setStorageButtonsDisabled(storageButtonsLocked());
+        scheduleStoragePoll({ job });
+      }
+    }
   } catch (error) {
-    approvalOutput.textContent = error.message;
+    const status = error && typeof error.httpStatus === "number"
+      ? error.httpStatus
+      : 0;
+    const rejected = status === 401 || status === 403
+      || status === 409 || status === 422;
+    if (!rejected) {
+      // Timeout, network failure, or 5xx: the write may have landed, so
+      // keep the unknown-outcome notice across the reconcile refresh.
+      unknownOutcome = true;
+      storageNotice = "cleanup submission outcome unknown";
+    }
+    if (storagePanelOpen()) {
+      if (rejected) {
+        // Explicit rejections mean nothing was submitted.
+        storageStatus.textContent = `Cleanup ${action} rejected: ${error.message}`;
+      } else {
+        storageStatus.textContent = STORAGE_UNKNOWN_OUTCOME;
+      }
+      // Clear the submitting placeholder with the last known job state;
+      // a stale job is never implied to be this write's outcome.
+      renderStorageJob(storageActiveJob);
+    }
+  } finally {
+    storageMutationBusy = false;
+    setStorageButtonsDisabled(storageButtonsLocked());
+    if ((accepted || unknownOutcome) && storagePanelOpen()) {
+      void refreshStorage();
+    }
+  }
+}
+
+storagePanel?.addEventListener("toggle", () => {
+  if (storagePanel.open) {
+    void openStoragePanel();
+  } else {
+    closeStoragePanel();
+  }
+});
+storagePreview?.addEventListener("click", () => void storageAction("preview"));
+storageRun?.addEventListener("click", () => void storageAction("run"));
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    closeStoragePanel();
+  } else {
+    void openStoragePanel();
   }
 });
 
@@ -975,7 +1460,8 @@ agentStop.addEventListener("click", async () => {
 setInterval(async () => {
   const current = await api("/api/v1/control", { method: "GET", headers: {} }).catch(() => null);
   if (!current) return;
-  if (current.owner === "human" && current.ownerId === sessionId) {
+  const isOurs = current.owner === "human" && current.ownerId === sessionId;
+  if (isOurs && currentIdleControl().phase !== "expired") {
     const renewed = await api("/api/v1/control/human/heartbeat", {
       method: "POST",
       human: true,

@@ -145,6 +145,21 @@ func (c *Client) ControlState(ctx context.Context) ([]byte, error) {
 	return readLimited(response.Body, maxResponseBytes)
 }
 
+// LeaseState mirrors the control lease document returned by
+// GET /api/v1/control: who currently drives the desktop and under which
+// identity.
+type LeaseState struct {
+	Owner   string `json:"owner"`
+	OwnerID string `json:"ownerId"`
+}
+
+// Lease reads the authoritative control-lease state without mutating it.
+func (c *Client) Lease(ctx context.Context) (LeaseState, error) {
+	var state LeaseState
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/control", nil, &state)
+	return state, err
+}
+
 // RecordingState returns the recorder state document, including the render
 // job status a SAVE stop left running in the background.
 func (c *Client) RecordingState(ctx context.Context) ([]byte, error) {
@@ -189,12 +204,15 @@ func (c *Client) StartRecording(ctx context.Context) ([]byte, error) {
 	return readLimited(response.Body, maxResponseBytes)
 }
 
-func (c *Client) StopRecording(ctx context.Context, discard bool) ([]byte, error) {
+func (c *Client) StopRecording(ctx context.Context, discard bool, keepPauses bool) ([]byte, error) {
 	path := "/api/v1/recording/stop"
+	body := map[string]any{}
 	if discard {
 		path = "/api/v1/recording/discard"
+	} else if keepPauses {
+		body["keepPauses"] = true
 	}
-	response, err := c.request(ctx, http.MethodPost, path, map[string]any{})
+	response, err := c.request(ctx, http.MethodPost, path, body)
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +221,34 @@ func (c *Client) StopRecording(ctx context.Context, discard bool) ([]byte, error
 		return nil, err
 	}
 	return readLimited(response.Body, maxResponseBytes)
+}
+
+// RenderRecording asks the desktop to render a kept take again. An empty
+// name picks the newest kept take; keepPauses preserves pauses in the render.
+func (c *Client) RenderRecording(ctx context.Context, name string, keepPauses bool) ([]byte, error) {
+	body := map[string]any{}
+	if name != "" {
+		body["name"] = name
+	}
+	if keepPauses {
+		body["keepPauses"] = true
+	}
+	response, err := c.request(ctx, http.MethodPost, "/api/v1/recording/render", body)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return readLimited(response.Body, maxResponseBytes)
+}
+
+// NoteActivity marks on the recording timeline that the agent acted outside
+// /api/v1/input (for example a browser tool call). It is best-effort: the
+// desktop answers 204 whether or not a capture is running.
+func (c *Client) NoteActivity(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/recording/activity", map[string]any{}, nil)
 }
 
 // SaveScreenshot asks the desktop to capture one frame, persist it at path,
@@ -322,6 +368,32 @@ func (c *Client) TerminalSend(ctx context.Context, name, text string, enter bool
 // OpenURL asks the desktop session to open a new browser window on the URL.
 func (c *Client) OpenURL(ctx context.Context, target string) ([]byte, error) {
 	response, err := c.request(ctx, http.MethodPost, "/api/v1/apps/open", map[string]any{"url": target})
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if err := responseError(response); err != nil {
+		return nil, err
+	}
+	return readLimited(response.Body, maxResponseBytes)
+}
+
+// Storage reads storage status (GET) or starts a preview/run cleanup job
+// (POST) through the control API. Job documents stay well under the
+// response bound; the desktop runs scans in the background.
+func (c *Client) Storage(ctx context.Context, action string) ([]byte, error) {
+	if action == "status" || action == "" {
+		response, err := c.request(ctx, http.MethodGet, "/api/v1/storage", nil)
+		if err != nil {
+			return nil, err
+		}
+		defer response.Body.Close()
+		if err := responseError(response); err != nil {
+			return nil, err
+		}
+		return readLimited(response.Body, maxResponseBytes)
+	}
+	response, err := c.request(ctx, http.MethodPost, "/api/v1/storage", map[string]any{"action": action})
 	if err != nil {
 		return nil, err
 	}

@@ -16,7 +16,11 @@ from unittest.mock import patch
 from desktop.control import api as control_api
 from desktop.control.api import ControlApplication, ControlHTTPServer
 from desktop.control.domain import ControlLease
-from desktop.control.recording import RecordingConflictError, RecordingState
+from desktop.control.recording import (
+    RecordingConflictError,
+    RecordingNotFoundError,
+    RecordingState,
+)
 from desktop.control.tmux_bridge import (
     TerminalError,
     TerminalNotFoundError,
@@ -29,9 +33,13 @@ class FakeInput:
         self.calls = []
         self.preemptions = 0
         self.pointer_observer = None
+        self.action_observer = None
 
     def set_pointer_observer(self, observer):
         self.pointer_observer = observer
+
+    def set_action_observer(self, observer):
+        self.action_observer = observer
 
     def apply(self, owner_id, actions):
         self.calls.append((owner_id, actions))
@@ -45,15 +53,18 @@ class FakeInput:
             elif action.get("type") == "drag":
                 self.pointer_observer(action["toX"], action["toY"])
 
-    def preempt(self):
+    def preempt(self, release_all=True):
         self.preemptions += 1
+        self.released_all = release_all
 
 
 class FakeBroker:
+    def __init__(self):
+        self.requests = []
+
     def request(self, document):
-        if document["action"] == "approve":
-            return {"approvalId": "approval-1", "expiresInSeconds": 120}
-        return {"status": "installed"}
+        self.requests.append(document)
+        return {"status": "installed", "versions": {"jq": "1.6-2.1"}}
 
 
 class FakeScreenshot:
@@ -90,7 +101,9 @@ class FakeCursor:
 class FakeRecorder:
     def __init__(self):
         self.active = False
-        self.camera_states = []
+        self.actions = []
+        self.keep_pauses_seen = []
+        self.render_again_calls = []
 
     def state(self) -> RecordingState:
         return RecordingState(active=self.active)
@@ -101,22 +114,35 @@ class FakeRecorder:
         self.active = True
         return self.state()
 
-    def stop(self, *, save: bool) -> dict[str, object]:
+    def stop(self, *, save: bool, keep_pauses: bool = False) -> dict[str, object]:
         if not self.active:
             raise RecordingConflictError("no recording is active")
         self.active = False
+        self.keep_pauses_seen.append(keep_pauses)
         if save:
             return {
                 "status": "saved",
                 "path": "/home/desktop/Downloads/recordings/relay-test.mp4",
                 "sizeBytes": 128,
                 "durationMs": 1000,
+                "videoDurationMs": 900,
+                "skippedMs": 100,
             }
         return {"status": "discarded"}
 
-    def track_camera(self, state):
-        if self.active:
-            self.camera_states.append(state)
+    def render_again(self, name=None, *, keep_pauses: bool = False) -> dict[str, object]:
+        self.render_again_calls.append((name, keep_pauses))
+        if name == "relay-19990101-000000.mp4":
+            raise RecordingNotFoundError("the source of this recording is no longer kept")
+        return {
+            "status": "saved",
+            "path": f"/home/desktop/Downloads/recordings/{name or 'relay-test.mp4'}",
+            "sizeBytes": 128,
+            "durationMs": 1000,
+        }
+
+    def log_action(self, kind, start, end, x=None, y=None):
+        self.actions.append((kind, start, end, x, y))
 
     def recovery_info(self) -> dict[str, object]:
         active = self.active
@@ -253,6 +279,19 @@ class ControlAPITests(unittest.TestCase):
         self.assertIn(body["streaming"]["backend"], {"vnc", "selkies"})
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
 
+    def test_health_tells_the_viewer_how_long_idle_control_lasts(self):
+        _, _, body = self.request("GET", "/api/v1/health")
+
+        self.assertEqual(body["handoff"], {"idleLimitSeconds": 300})
+
+    def test_idle_limit_setting(self):
+        for raw, expected in {
+            "": 300, "0": 0, "10": 10, "900": 900, "5": 300, "-1": 300, "5m": 300,
+        }.items():
+            with self.subTest(raw=raw):
+                env = {"RELAY_CONTROL_IDLE_SECONDS": raw}
+                self.assertEqual(control_api.idle_limit_seconds(env), expected)
+
     def test_health_reports_last_observed_browser_state(self):
         for status in ("unknown", "ready", "failed"):
             self.launcher.browser = {"status": status}
@@ -343,19 +382,128 @@ class ControlAPITests(unittest.TestCase):
         )
         self.assertEqual(started, 200)
         self.assertTrue(body["active"])
-        self.assertEqual(self.recorder.camera_states[-1], {
-            "zoom": 2.0,
-            "pivot": {"x": 720, "y": 450},
-            "display": {"width": 1440, "height": 900},
-        })
 
         saved, _, body = self.request("POST", "/api/v1/recording/stop", {}, human=True)
         self.assertEqual(saved, 200)
         self.assertEqual(body["status"], "saved")
+        self.assertIn("videoDurationMs", body)
+        self.assertIn("skippedMs", body)
 
         conflict, _, body = self.request("POST", "/api/v1/recording/stop", {}, human=True)
         self.assertEqual(conflict, 409)
         self.assertEqual(body["error"]["code"], "CONTROL_CONFLICT")
+
+    def test_recording_stop_validates_keep_pauses(self):
+        self.request("POST", "/api/v1/recording/start", {}, token="test-operator-token")
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/recording/stop",
+            {"keepPauses": "yes"},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 422)
+        self.assertIn("keepPauses", body["error"]["message"])
+
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/recording/stop",
+            {"keepPauses": True},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.recorder.keep_pauses_seen[-1], True)
+
+    def test_recording_render_route(self):
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/recording/render",
+            {"name": "relay-20200101-000000.mp4", "keepPauses": True},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "saved")
+        self.assertEqual(
+            self.recorder.render_again_calls[-1],
+            ("relay-20200101-000000.mp4", True),
+        )
+
+        # A bad name is a validation error, not a lookup.
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/recording/render",
+            {"name": "not-a-recording.mp4"},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 422)
+        self.assertEqual(body["error"]["code"], "VALIDATION_ERROR")
+
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/recording/render",
+            {"keepPauses": 1},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 422)
+
+        # A missing kept source maps to 404.
+        status, _, body = self.request(
+            "POST",
+            "/api/v1/recording/render",
+            {"name": "relay-19990101-000000.mp4"},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 404)
+        self.assertEqual(body["error"]["code"], "NOT_FOUND")
+
+        # Same authorization as stop: human token works too.
+        status, _, _ = self.request(
+            "POST", "/api/v1/recording/render", {}, human=True
+        )
+        self.assertEqual(status, 200)
+
+    def test_recording_activity_logs_a_note_and_needs_bearer_token(self):
+        status, _, _ = self.request(
+            "POST", "/api/v1/recording/activity", {}, token="test-operator-token"
+        )
+        self.assertEqual(status, 204)
+        self.assertEqual(self.recorder.actions[-1][0], "note")
+
+        # Unlike the other recording routes it is bearer-only, like /input.
+        status, _, _ = self.request("POST", "/api/v1/recording/activity", {}, human=True)
+        self.assertEqual(status, 401)
+        status, _, _ = self.request("POST", "/api/v1/recording/activity", {})
+        self.assertEqual(status, 401)
+
+    def test_apps_open_and_terminal_input_log_other_actions(self):
+        status, _, _ = self.request(
+            "POST",
+            "/api/v1/apps/open",
+            {"url": "https://example.com"},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.recorder.actions[-1][0], "other")
+        # Shared class fakes: leave no opened URL behind for later tests.
+        self.launcher.urls.clear()
+
+        self.request(
+            "POST",
+            "/api/v1/terminals",
+            {"name": "log-check"},
+            token="test-operator-token",
+        )
+        self.recorder.actions.clear()
+        status, _, _ = self.request(
+            "POST",
+            "/api/v1/terminals/log-check/input",
+            {"text": "ls", "enter": True},
+            token="test-operator-token",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.recorder.actions[-1][0], "other")
+
+    def test_input_action_observer_is_wired_to_the_recorder(self):
+        self.assertEqual(self.input.action_observer, self.recorder.log_action)
 
     def test_terminal_routes_require_bearer_token(self):
         rejected, _, body = self.request("GET", "/api/v1/terminals")
@@ -503,24 +651,42 @@ class ControlAPITests(unittest.TestCase):
         self.assertEqual(accepted, 200)
         self.assertEqual(body["owner"], "human")
         self.assertEqual(self.input.preemptions, before + 1)
+        self.assertTrue(self.input.released_all)
 
-    def test_operator_token_cannot_authorize_human_approval(self):
-        rejected, _, body = self.request(
+        # A second claim while a human has control must not release the keys
+        # that human is pressing.
+        self.request(
             "POST",
-            "/api/v1/approvals",
-            {"plan": {"kind": "apt", "packages": ["jq"]}},
-            token="test-operator-token",
-        )
-        accepted, _, _ = self.request(
-            "POST",
-            "/api/v1/approvals",
-            {"plan": {"kind": "apt", "packages": ["jq"]}},
+            "/api/v1/control/human/claim",
+            {"sessionId": "browser-1"},
             human=True,
         )
+        self.assertFalse(self.input.released_all)
 
-        self.assertEqual(rejected, 403)
-        self.assertEqual(body["error"]["code"], "HUMAN_AUTH_REQUIRED")
-        self.assertEqual(accepted, 201)
+    def test_approvals_route_is_gone(self):
+        for method in ("GET", "POST"):
+            status, _, _ = self.request(
+                method,
+                "/api/v1/approvals",
+                {"plan": {"kind": "apt", "packages": ["jq"]}} if method == "POST" else None,
+                token="test-operator-token",
+            )
+            self.assertEqual(status, 404, method)
+
+    def test_installs_need_no_approval_but_need_operator_token(self):
+        plan = {"kind": "apt", "packages": ["jq"]}
+        rejected, _, body = self.request(
+            "POST", "/api/v1/installs", {"plan": plan}
+        )
+        self.assertEqual(rejected, 401)
+        self.assertEqual(body["error"]["code"], "UNAUTHORIZED")
+
+        accepted, _, body = self.request(
+            "POST", "/api/v1/installs", {"plan": plan}, token="test-operator-token"
+        )
+        self.assertEqual(accepted, 200)
+        self.assertEqual(body["status"], "installed")
+        self.assertEqual(body["versions"], {"jq": "1.6-2.1"})
 
     def test_agent_input_is_forwarded_only_with_lease(self):
         self.request(

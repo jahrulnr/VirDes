@@ -3,6 +3,7 @@ package computer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -13,23 +14,30 @@ import (
 )
 
 type fakeRelay struct {
-	actions      []relay.Action
-	batches      [][]relay.Action
-	claims       int
-	png          []byte
-	screenshots  int
-	cursor       relay.CursorPosition
-	savePath     string
-	saveResponse []byte
-	savedPNG     []byte
-	recoveryResp []byte
-	controlState []byte
-	stopResp     []byte
-	stopErr      error
-	recordStates [][]byte
-	sentText     string
-	sentEnter    bool
-	openedURL    string
+	actions          []relay.Action
+	batches          [][]relay.Action
+	claims           int
+	png              []byte
+	screenshots      int
+	cursor           relay.CursorPosition
+	savePath         string
+	saveResponse     []byte
+	savedPNG         []byte
+	recoveryResp     []byte
+	controlState     []byte
+	stopResp         []byte
+	stopErr          error
+	recordStates     [][]byte
+	sentText         string
+	sentEnter        bool
+	openedURL        string
+	storageAction    string
+	stopKeepPauses   bool
+	renderName       string
+	renderKeepPauses bool
+	renderResp       []byte
+	renderErr        error
+	renderCalls      int
 }
 
 func (f *fakeRelay) Apply(_ context.Context, _ string, actions []relay.Action) error {
@@ -38,7 +46,7 @@ func (f *fakeRelay) Apply(_ context.Context, _ string, actions []relay.Action) e
 	f.batches = append(f.batches, append([]relay.Action(nil), actions...))
 	return nil
 }
-func (f *fakeRelay) Heartbeat(context.Context, string) error    { return nil }
+func (f *fakeRelay) Heartbeat(context.Context, string) error { return nil }
 func (f *fakeRelay) Screenshot(context.Context) ([]byte, error) {
 	f.screenshots++
 	return f.png, nil
@@ -64,7 +72,8 @@ func (f *fakeRelay) ControlState(context.Context) ([]byte, error) {
 func (f *fakeRelay) StartRecording(context.Context) ([]byte, error) {
 	return []byte(`{"active":true}`), nil
 }
-func (f *fakeRelay) StopRecording(context.Context, bool) ([]byte, error) {
+func (f *fakeRelay) StopRecording(_ context.Context, _ bool, keepPauses bool) ([]byte, error) {
+	f.stopKeepPauses = keepPauses
 	if f.stopErr != nil {
 		return nil, f.stopErr
 	}
@@ -72,6 +81,18 @@ func (f *fakeRelay) StopRecording(context.Context, bool) ([]byte, error) {
 		return f.stopResp, nil
 	}
 	return []byte(`{"status":"saved"}`), nil
+}
+func (f *fakeRelay) RenderRecording(_ context.Context, name string, keepPauses bool) ([]byte, error) {
+	f.renderCalls++
+	f.renderName = name
+	f.renderKeepPauses = keepPauses
+	if f.renderErr != nil {
+		return nil, f.renderErr
+	}
+	if f.renderResp != nil {
+		return f.renderResp, nil
+	}
+	return []byte(`{"status":"saved","path":"/recordings/` + name + `"}`), nil
 }
 func (f *fakeRelay) RecordingState(context.Context) ([]byte, error) {
 	if len(f.recordStates) > 0 {
@@ -110,6 +131,10 @@ func (f *fakeRelay) DestroyTerminal(context.Context, string) ([]byte, error) {
 func (f *fakeRelay) OpenURL(_ context.Context, target string) ([]byte, error) {
 	f.openedURL = target
 	return []byte(`{"url":"` + target + `","windowId":9,"focused":true}`), nil
+}
+func (f *fakeRelay) Storage(_ context.Context, action string) ([]byte, error) {
+	f.storageAction = action
+	return []byte(`{"action":"` + action + `","freeBytes":1024}`), nil
 }
 func TestSmoothMouseMoveInterpolatesFromRealCursor(t *testing.T) {
 	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
@@ -879,6 +904,26 @@ func TestDesktopInfoCombinesStateAndCursor(t *testing.T) {
 	}
 }
 
+func TestDesktopInfoCarriesWorkingRules(t *testing.T) {
+	backend := &fakeRelay{controlState: []byte(`{"status":"ok"}`)}
+	document, err := NewService(backend, "coddy-session").DesktopInfo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		WorkingRules []string `json:"workingRules"`
+	}
+	if err := json.Unmarshal(document, &payload); err != nil {
+		t.Fatal(err)
+	}
+	rules := strings.Join(payload.WorkingRules, "\n")
+	for _, want := range []string{"~/workspace/<project>", "host-project", "release_control", ".agents/skills/virtual-desktop/SKILL.md"} {
+		if !strings.Contains(rules, want) {
+			t.Fatalf("workingRules = %q, want %q", rules, want)
+		}
+	}
+}
+
 func TestDesktopInfoForwardsBrowserStatusUnchanged(t *testing.T) {
 	backend := &fakeRelay{
 		controlState: []byte(`{"status":"ok","browser":{"status":"failed"},"control":{"owner":"none"}}`),
@@ -931,5 +976,77 @@ func TestOpenURLActionRequiresURL(t *testing.T) {
 	}
 	if backend.openedURL != "" {
 		t.Fatalf("unexpected launch of %q", backend.openedURL)
+	}
+}
+
+func TestSaveRecordingPassesKeepPauses(t *testing.T) {
+	backend := &fakeRelay{}
+	service := NewService(backend, "coddy-session")
+
+	if _, err := service.RecordScreen(context.Background(), RecordInput{Mode: "SAVE_RECORDING", KeepPauses: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !backend.stopKeepPauses {
+		t.Fatal("keepPauses was not forwarded to StopRecording")
+	}
+}
+
+func TestRenderAgainPassesNameAndKeepPauses(t *testing.T) {
+	backend := &fakeRelay{
+		renderResp: []byte(`{"status":"saved","path":"/recordings/relay-20261224-120000.mp4","sizeBytes":512}`),
+	}
+	service := NewService(backend, "coddy-session")
+
+	result, err := service.RecordScreen(context.Background(), RecordInput{
+		Mode:       "RENDER_AGAIN",
+		Name:       "/recordings/sub/dir/relay-20261224-120000.mp4",
+		KeepPauses: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backend.renderName != "relay-20261224-120000.mp4" {
+		t.Fatalf("renderName = %q, want last path element", backend.renderName)
+	}
+	if !backend.renderKeepPauses {
+		t.Fatal("keepPauses was not forwarded to RenderRecording")
+	}
+	if !strings.HasPrefix(result.Text, "Screen recording saved. ") {
+		t.Fatalf("text = %q, want saved prefix", result.Text)
+	}
+}
+
+func TestRenderAgainFollowsRenderingStatus(t *testing.T) {
+	withRenderPoll(t, 5*time.Second, time.Millisecond)
+	backend := &fakeRelay{
+		renderResp: []byte(`{"status":"rendering","path":"/recordings/relay-20261224-120000.mp4"}`),
+		recordStates: [][]byte{
+			[]byte(`{"active":false,"render":{"status":"saved","path":"/recordings/relay-20261224-120000.mp4","sizeBytes":2048,"durationMs":90000,"videoDurationMs":80000,"skippedMs":10000}}`),
+		},
+	}
+	service := NewService(backend, "coddy-session")
+
+	result, err := service.RecordScreen(context.Background(), RecordInput{Mode: "RENDER_AGAIN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Text, "Screen recording saved") || !strings.Contains(result.Text, `"skippedMs":10000`) {
+		t.Fatalf("text = %q, want saved render with new fields", result.Text)
+	}
+}
+
+func TestRenderAgainNotFoundReachesCaller(t *testing.T) {
+	backend := &fakeRelay{
+		renderErr: &relay.APIError{Status: 404, Code: "NOT_FOUND", Message: "the source of this recording is no longer kept"},
+	}
+	service := NewService(backend, "coddy-session")
+
+	_, err := service.RecordScreen(context.Background(), RecordInput{Mode: "RENDER_AGAIN", Name: "missing.mp4"})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	var apiErr *relay.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 404 {
+		t.Fatalf("err = %v, want 404 APIError", err)
 	}
 }

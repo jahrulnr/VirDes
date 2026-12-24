@@ -6,7 +6,7 @@ from pathlib import Path
 
 SCRIPT = (
     Path(__file__).parents[1]
-    / "desktop/home/.agents/skills/os-operator/scripts/relayctl.py"
+    / "desktop/scripts/relayctl.py"
 )
 SPEC = importlib.util.spec_from_file_location("relayctl", SCRIPT)
 relayctl = importlib.util.module_from_spec(SPEC)
@@ -102,10 +102,11 @@ class RelayClientTests(unittest.TestCase):
             opener=opener,
         )
 
-        client.install("approval-1", {"kind": "apt", "packages": ["jq"]})
+        client.install({"kind": "apt", "packages": ["jq"]})
 
-        _, timeout = opener.requests[0]
+        request, timeout = opener.requests[0]
         self.assertEqual(timeout, 920)
+        self.assertNotIn("approvalId", request.data.decode())
 
 
 if __name__ == "__main__":

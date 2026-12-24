@@ -220,16 +220,31 @@ rg -q 'aria-controls="control-drawer"' web/index.html
 rg -q 'aria-controls="agent-drawer"' web/index.html
 rg -q 'data-agent-open' web/index.html web/app.js web/styles.css
 rg -q 'X-Human-Control-Token' desktop/control/agent_gateway.py
-rg -q 'relay__computer' agent/skills/os-operator/SKILL.md
+rg -q 'plugin/skills/virtual-desktop' Dockerfile
 rg -q '2ba0ec9cc531e31954c2565b2984d92d4bc890d3' compose.yaml Dockerfile
 rg -q '^\[program:computer-mcp\]$' desktop/config/supervisord.conf
 rg -q '^\[program:coddy\]$' desktop/config/supervisord.conf
 rg -q '^\[program:playwright-mcp\]$' desktop/config/supervisord.conf
 rg -q 'PLAYWRIGHT_MCP_VERSION' Dockerfile compose.yaml
 rg -q 'name: playwright' agent/config.yaml
+rg -qF 'url: "http://127.0.0.1:8090/playwright/mcp"' agent/config.yaml
 rg -q '127.0.0.1' desktop/scripts/start-playwright.sh
-rg -q 'userDataDir.*home/desktop/.config/chromium' desktop/config/playwright.json
+rg -q 'cdpEndpoint.*127.0.0.1:9222' desktop/config/playwright.json
 rg -Uq 'initPage[\s\S]*playwright-init.ts' desktop/config/playwright.json
+if rg -n 'userDataDir|launchOptions|executablePath|contextOptions' desktop/config/playwright.json; then
+  echo "playwright.json must attach to the shared Chromium over CDP, not launch its own browser" >&2
+  exit 1
+fi
+rg -q 'COPY desktop/config/chromium-relay /etc/chromium.d/relay' Dockerfile
+rg -q 'remote-debugging-address=127.0.0.1' desktop/config/chromium-relay
+rg -q 'remote-debugging-port=9222' desktop/config/chromium-relay
+rg -q 'user-data-dir=/home/desktop/.config/chromium' desktop/config/chromium-relay
+rg -q 'force-renderer-accessibility' desktop/config/chromium-relay
+rg -q 'window-size=1100,680' desktop/config/chromium-relay
+rg -qF 'mux.Handle("/playwright/mcp", browser)' computer-mcp/cmd/server/main.go
+rg -qF 'BearerAuth(browser, token)' computer-mcp/cmd/server/main.go
+rg -q 'NewPlaywrightProxy' computer-mcp/internal/mcpserver/playwright.go
+rg -q 'func \(c \*Client\) Lease' computer-mcp/internal/relay/client.go
 rg -q 'START_PAGE.*start-page/index.html' desktop/config/playwright-init.ts
 rg -q 'const context = page\.context\(\)' desktop/config/playwright-init.ts
 rg -q 'context\.pages\(\)' desktop/config/playwright-init.ts
@@ -242,8 +257,13 @@ rg -q 'caps devtools' desktop/scripts/start-playwright.sh
 rg -q 'ShowcaseCamera' desktop/control/showcase.py desktop/control/api.py
 rg -q 'set_pointer_observer' desktop/control/input_controller.py desktop/control/api.py
 rg -q 'showcase.camera' desktop/control/api.py web/app.js
-rg -q 'track_camera' desktop/control/api.py desktop/control/recording.py
-rg -q 'zoompan=z=' desktop/control/recording.py
+# Recordings plan their own camera after the take; they do not replay the live one.
+rg -q 'camera_plan' desktop/control/recording.py
+rg -q 'set_action_observer' desktop/control/input_controller.py desktop/control/api.py
+if rg -n 'ShowcaseCamera|\.showcase' desktop/control/recording.py desktop/control/camera_plan.py; then
+  echo "saved recordings must not depend on the live observer camera" >&2
+  exit 1
+fi
 if rg -n 'showcase_zoom|/api/v1/showcase/zoom' \
   computer-mcp/internal/mcpserver/server.go \
   computer-mcp/internal/computer/service.go \
@@ -308,9 +328,9 @@ rg -q 'RAW_RECORDING_NAME' desktop/control/api.py
 rg -q 'recording/recovery' desktop/control/api.py
 rg -q 'screenshot/save' desktop/control/api.py
 rg -q 'SCREENSHOT_DIR' desktop/control/api.py
-rg -q 'ZOOM_MAX_EXPRESSION_POINTS' desktop/control/recording.py
 rg -q 'Name: +"terminal"' computer-mcp/internal/mcpserver/server.go
 rg -q 'RENDER_STATUS' computer-mcp/internal/mcpserver/server.go
+rg -q 'RENDER_AGAIN' computer-mcp/internal/mcpserver/server.go
 rg -q 'api/v1/screenshots/' desktop/control/api.py
 rg -q 'RELAY_STREAMING' compose.yaml
 rg -q 'location = /metrics' desktop/config/nginx.conf
@@ -326,8 +346,8 @@ rg -qF -- '--addr 127.0.0.1' desktop/scripts/start-selkies.sh
 rg -q 'connectSelkies' web/app.js
 rg -q 'RELAY_NATIVE_DISPLAY:-99' desktop/scripts/run-native.sh
 rg -q 'native-smoke' Makefile
-if rg -n 'TODO|\[TODO' desktop/home/.agents/skills/os-operator; then
-  echo "unfinished OS operator skill scaffold found" >&2
+if rg -n 'TODO|\[TODO' plugin; then
+  echo "unfinished plugin scaffold found" >&2
   exit 1
 fi
 if rg -n 'Openbox|Tint2|control-rail|console-shell' web README.md docs; then
@@ -342,7 +362,8 @@ rg -q -- '--no-sandbox' desktop/scripts/start-desktop.sh && {
 if command -v node >/dev/null 2>&1; then
   node --check web/app.js
   node --check web/agent-view.mjs
-  node --test tests/web-agent-view.test.mjs tests/web-shell.test.mjs tests/web-zoom.test.mjs
+  node --check web/idle-control.mjs
+  node --test tests/web-agent-view.test.mjs tests/web-idle-control.test.mjs tests/web-shell.test.mjs tests/web-zoom.test.mjs
 fi
 
 echo "Static checks passed"

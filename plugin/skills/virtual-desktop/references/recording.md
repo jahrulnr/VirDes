@@ -1,0 +1,21 @@
+# Record the screen
+
+Use `record_screen`, and only when the user asked for a recording or agreed to one.
+
+1. Prepare the scene first: the app is running, the window is in place, and nothing
+   private is visible.
+2. `START_RECORDING`, then do the task as usual with `computer`. Click a field before you
+   type in it, so the video shows where the text goes.
+3. `SAVE_RECORDING` ends the capture and renders the video. When it answers with
+   `rendering`, poll `RENDER_STATUS` until it says `saved` or `failed`.
+   `DISCARD_RECORDING` throws the take away.
+4. The MP4 is in `~/Downloads/recordings`. Tell the user the path.
+
+The video needs no editing. The camera is planned after the take: it zooms in where you
+work and holds still. Pauses while you think are left out, so do not rush. Time in which
+the app works stays in real time. Do not crop, zoom, cut, or speed up the video yourself.
+
+`skippedMs` tells how much waiting was left out. When the user wants the real pace, use
+`RENDER_AGAIN` with `keep_pauses: true`. It works for the last few takes, for one day.
+
+If rendering failed, `RECOVERY` reports the raw capture, which is kept.

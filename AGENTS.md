@@ -7,10 +7,11 @@ Coddy with a Go MCP computer server.
 ## Layout
 
 - `desktop/control/` — control API, leases, validated input (`xdotool`), recording, tmux bridge, metrics/SSE
-- `desktop/broker/` — guarded APT / `.deb` install approvals
+- `desktop/broker/` — root install broker and the `relay-install` command (apt, `.deb`, extrepo, mise)
 - `computer-mcp/` — Go MCP `computer`, `ui_inspect`, `record_screen`, and `terminal` tools
 - `web/` — browser shell (noVNC embed, Coddy panel, handoff UI)
-- `agent/` — pinned Coddy config and `os-operator` skill
+- `agent/` — pinned Coddy config
+- `plugin/` — installable plugin: MCP connection and the `virtual-desktop` skill
 - `tests/` — Python unit tests, static invariants, container smoke
 
 ## Conventions
@@ -20,8 +21,8 @@ Coddy with a Go MCP computer server.
 - Human control always preempts agent control (HTTP 409 on conflict).
 - Community defaults bind Compose to `127.0.0.1`; treat tokens as secrets when
   exposing beyond loopback.
-- Duplicate skill copies: `agent/skills/` is the source; image seeds
-  `desktop/home/.agents/skills/os-operator` at runtime.
+- One skill source: `plugin/skills/virtual-desktop`. The image build copies it for
+  Coddy and into `~/.agents/skills`; never add a second copy to the repository.
 
 ## Validate changes
 
@@ -41,7 +42,7 @@ Manual handoff checklist: `docs/TESTING.md`.
 2. `ui_inspect` MCP tool (or `GET /api/v1/accessibility`) for structure; fall
    back to a screenshot when canvas / Electron surfaces lack AT-SPI detail.
 3. Screenshot with MCP `computer action=screenshot`; the image content block is
-   the raw, unzoomed 1440×900 framebuffer (showcase zoom only affects the
+   the raw, unzoomed 1440×900 framebuffer (the camera only affects the
    observer view and saved recordings). Pass `save_path` (absolute `.png` or
    bare filename → `/tmp/relay-screenshots/` inside the container) to persist a
    frame — saves under that dir return a `downloadPath`, fetchable via
@@ -62,6 +63,7 @@ Manual handoff checklist: `docs/TESTING.md`.
    `recording failed`/`SAVE_RECORDING` error), call `record_screen RECOVERY`
    (or `GET /api/v1/recording/recovery`) for the retained raw `.source.mp4`,
    fetch it via `GET /api/v1/recordings/<raw name>` with the operator token,
-   and render or trim it manually.
+   and render or trim it manually. The camera of a saved recording is planned after
+   the take and long pauses are left out; do not crop, zoom, or speed up the video.
 
 Coordinates are always framebuffer pixels (default 1440×900), not browser scale.

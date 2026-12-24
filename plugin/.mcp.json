@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "desktop": {
+      "type": "http",
+      "url": "${user_config.url}/mcp",
+      "headers": { "Authorization": "Bearer ${user_config.token}" }
+    },
+    "browser": {
+      "type": "http",
+      "url": "${user_config.url}/playwright/mcp",
+      "headers": { "Authorization": "Bearer ${user_config.token}" }
+    }
+  }
+}

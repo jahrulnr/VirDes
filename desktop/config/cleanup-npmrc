@@ -1,0 +1,4 @@
+; Minimal global npm config used only by the storage cleanup adapter's
+; `npm cache clean` invocation. Kept empty on purpose: the cleanup command
+; passes every required flag explicitly and must never pick up user or
+; project npm configuration.

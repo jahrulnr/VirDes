@@ -287,3 +287,110 @@ func TestClientOpensURL(t *testing.T) {
 		t.Fatalf("data = %q", data)
 	}
 }
+
+func TestClientStopRecordingBodies(t *testing.T) {
+	cases := []struct {
+		name       string
+		discard    bool
+		keepPauses bool
+		wantPath   string
+		wantBody   string
+	}{
+		{name: "save keeps pauses", discard: false, keepPauses: true, wantPath: "/api/v1/recording/stop", wantBody: `{"keepPauses":true}`},
+		{name: "save drops pauses", discard: false, keepPauses: false, wantPath: "/api/v1/recording/stop", wantBody: `{}`},
+		{name: "discard ignores pauses", discard: true, keepPauses: true, wantPath: "/api/v1/recording/discard", wantBody: `{}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tc.wantPath {
+					t.Fatalf("path = %q, want %q", r.URL.Path, tc.wantPath)
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				encoded, _ := json.Marshal(body)
+				if string(encoded) != tc.wantBody {
+					t.Fatalf("body = %s, want %s", encoded, tc.wantBody)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"saved"}`))
+			}))
+			defer server.Close()
+
+			client, err := NewClient(server.URL, "operator-secret", server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.StopRecording(context.Background(), tc.discard, tc.keepPauses); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestClientRenderRecordingBodies(t *testing.T) {
+	cases := []struct {
+		name       string
+		recName    string
+		keepPauses bool
+		wantBody   string
+	}{
+		{name: "with name and pauses", recName: "relay-20261224-120000.mp4", keepPauses: true, wantBody: `{"keepPauses":true,"name":"relay-20261224-120000.mp4"}`},
+		{name: "without name", recName: "", keepPauses: false, wantBody: `{}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/recording/render" {
+					t.Fatalf("path = %q", r.URL.Path)
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				encoded, _ := json.Marshal(body)
+				if string(encoded) != tc.wantBody {
+					t.Fatalf("body = %s, want %s", encoded, tc.wantBody)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"rendering"}`))
+			}))
+			defer server.Close()
+
+			client, err := NewClient(server.URL, "operator-secret", server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.RenderRecording(context.Background(), tc.recName, tc.keepPauses); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestClientNoteActivityPostsEmptyBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/recording/activity" {
+			t.Fatalf("path = %q", r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body) != 0 {
+			t.Fatalf("body = %#v, want empty object", body)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	client, err := NewClient(server.URL, "operator-secret", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.NoteActivity(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}

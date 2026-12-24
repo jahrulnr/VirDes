@@ -26,8 +26,8 @@ audience needs to see what the agent sees—and step in when judgment matters.
 - Hybrid agent grounding: bounded AT-SPI accessibility snapshots plus PNG
   screenshots for visual or canvas-based interfaces.
 - Validated XTEST mouse and keyboard input; no arbitrary shell endpoint.
-- Chromium, Terminal, and Files included, with guarded APT or local `.deb`
-  installation for runtime apps such as Electron packages.
+- Chromium, Terminal, and Files included, with one command, `relay-install`, for
+  languages, Debian packages, and local `.deb` files such as Electron apps.
 - Headed Playwright MCP controlling the same visible Chromium profile, with
   browser DOM, console, and network debugging available to Coddy.
 - A calm local `index.html` start page in Chromium, with the empty bookmarks bar
@@ -36,9 +36,12 @@ audience needs to see what the agent sees—and step in when judgment matters.
   activity live in a sidebar, while an automatic 200% showcase camera follows
   AI pointer movement, clicks, drags, and button actions, but not scrolling,
   without adding another agent tool.
+- Screen recordings that need no editing: the camera is planned after the take, holds
+  still on what matters, and pauses in which nothing happens are left out.
 - A shared `~/workspace` the human can browse, with opt-in persistence for
-  home, approved-install state, and Coddy conversations.
-- An in-container `os-operator` skill and `relayctl.py` client for AI agents.
+  home, recorded installs, and Coddy conversations.
+- A [plugin](plugin/README.md) for NusaShell, Claude Code, and Codex that brings the
+  MCP connection and a `virtual-desktop` skill, plus a `relayctl` client for scripts.
 - A pinned [Coddy Agent](https://github.com/coddy-project/coddy-agent) Go binary,
   optional persistent conversations, and a first-party Go MCP computer server.
 - A tablet/desktop Coddy flight-recorder panel with task streaming, tool
@@ -52,10 +55,8 @@ and the Mousepad GUI editor. Create a Python virtual environment before
 installing project packages. The Node runtime also runs the bundled Playwright
 MCP service; changing its system files can break that service.
 
-For additional language versions without root, install [mise](https://mise.jdx.dev/)
-in the desktop user's home directory and follow its installation and shell
-activation instructions. Versions installed there are user data, not disposable
-caches.
+Anything else is one command away; see
+[Installing languages and packages](#installing-languages-and-packages).
 
 ## Quick start
 
@@ -120,6 +121,10 @@ changes who may send input, not which desktop they are connected to.
    observer mode. The AI can claim a fresh lease and continue from the exact same
    screen.
 
+If you take control and then leave the page unused for five minutes, Relay warns you
+and gives control back to the agent. Set `RELAY_CONTROL_IDLE_SECONDS` to change the
+time, or to `0` to keep control until you release it.
+
 Human claims always win. A preempted agent receives HTTP 409 on its next heartbeat
 or input request, so a well-behaved operator stops immediately.
 
@@ -131,7 +136,8 @@ mouse down/up, cursor position, typing, key chords, hold-key, four-direction
 scroll, wait, and release-control. Successful pointer moves, clicks, drags, and
 button actions update the activity-driven 200% showcase camera; scrolling does
 not move or activate it. Camera retargets ease for 240 ms from the currently
-visible position and are baked into saved 30 fps recordings. Click and scroll may
+visible position. Saved recordings get their own calmer camera, planned after the take.
+Click and scroll may
 omit coordinates to act at the current pointer. Pointer paths use a friction-like
 ease-in/ease-out curve. Text is sent as small blocking deltas of up to 12
 Unicode characters, preferring word boundaries, with a 110 ms per-character
@@ -139,11 +145,12 @@ delay. MCP clicks and key chords leave a short blocking settle pause so window
 and page transitions remain legible. `wait` holds the agent lease so a human
 takeover can cancel it. `ui_inspect` returns a bounded AT-SPI tree.
 
-For browser work, Coddy also has a `playwright` MCP server on container loopback.
-Use it for DOM locators, browser console/network inspection, and browser-level
-debugging; use `computer` for the shared OS surface. Playwright launches the
-headed Chromium window visible in the same framebuffer and keeps its profile in
-the desktop home directory.
+For browser work, Coddy also has a `playwright` MCP server reached through the
+lease-gated admission proxy on the computer-mcp listener. Use it for DOM
+locators, browser console/network inspection, and browser-level debugging;
+use `computer` for the shared OS surface. Playwright attaches to the headed
+Chromium window visible in the same framebuffer — the same browser `open_url`
+and `apps/open` drive — and keeps its profile in the desktop home directory.
 
 Coddy handles model, session, and tool orchestration while the small Go MCP
 process owns the stable computer-use contract. Both run in the desktop container,
@@ -156,22 +163,25 @@ orchestrator, NusaShell) can operate the desktop with the same tools. Set
 token of at least 16 characters. The token-free internal listener keeps the
 pinned Coddy configuration unchanged. See [the API reference](docs/API.md).
 
-The image installs the agent skill at
-`/home/desktop/.agents/skills/os-operator`. Its helper wraps lease management,
-screenshots, accessibility, input, and approved installs:
+The easiest way to connect an outside agent is the [plugin](plugin/README.md). It
+brings both MCP servers and the `virtual-desktop` skill, which teaches an agent to
+reuse the project folder, keep caches and results in their places, and hand control
+back. The image carries the same skill in `/home/desktop/.agents/skills`.
+
+For scripts without MCP, `relayctl` wraps lease management, screenshots,
+accessibility, input, and installs:
 
 ```bash
 docker compose exec -T desktop sh -lc '
   export RELAY_OPERATOR_TOKEN="$(cat /run/ai-desktop/operator-token)"
-  cd /home/desktop/.agents/skills/os-operator
-  python3 scripts/relayctl.py status
-  python3 scripts/relayctl.py accessibility
-  python3 scripts/relayctl.py claim --agent-id demo
-  python3 scripts/relayctl.py input --agent-id demo --actions '\''[
+  relayctl status
+  relayctl accessibility
+  relayctl claim --agent-id demo
+  relayctl input --agent-id demo --actions '\''[
     {"type":"move","x":420,"y":260},
     {"type":"click","button":"left"}
   ]'\''
-  python3 scripts/relayctl.py release --agent-id demo
+  relayctl release --agent-id demo
 '
 ```
 
@@ -181,17 +191,38 @@ small action batch followed by observation. Coordinates always refer to the
 apply the automatic camera around the current AI pointer without changing that
 coordinate contract. The full wire contract is in [the API reference](docs/API.md).
 
-## Installing desktop and Electron apps
+## Installing languages and packages
 
-The agent cannot approve its own package installation. A human opens the desktop
-controls, approves an exact APT package list or a `.deb` already located under
-`/home/desktop/Downloads`, then gives the short-lived approval ID to the operator.
-The approval is single-use, expires after two minutes, and—for local packages—is
-bound to the file's SHA-256 digest.
+Inside the desktop, the agent and the human use the same command. It needs no
+`sudo` and waits for no approval:
 
-Successful install plans are recorded under `/var/lib/relay` and replayed on
-startup when that state is persisted. This does not turn the control API into a
-root shell.
+```bash
+relay-install go                              # newest Go, through mise
+relay-install java@21 node@22                 # chosen versions
+relay-install postgresql-client               # Debian package
+relay-install ~/Downloads/demo.deb            # local package file
+relay-install repo:postgresql postgresql-client-17   # extra signed repository
+```
+
+Languages come from [mise](https://mise.jdx.dev/) and live in the desktop user's
+home. The Node.js version that ships with the image also runs the bundled
+Playwright MCP service, so installing another one does not affect it. Extra
+repositories come from Debian's [extrepo](https://extrepo-team.pages.debian.net/)
+index, which supplies their signing keys. Its `contrib` and `non-free` entries are
+enabled too, so check a package's licence before you redistribute it.
+
+In a project, `relay-install --project go` also writes the exact version to
+`mise.toml`. In a clean desktop, `mise install` in that folder brings it back.
+Existing files such as `.nvmrc`, `.go-version`, and `.tool-versions` work too.
+
+Every install appears in the activity stream and in
+`/var/log/relay-install/installs.jsonl`. System packages are recorded under
+`/var/lib/relay` and restored at startup when that state is persisted.
+
+**What this trades away:** package scripts run as root in the container, so an
+agent that can install any `.deb` can effectively become root there. Keep Relay on
+loopback, and do not use it as a boundary against a hostile package. See
+[the architecture notes](docs/ARCHITECTURE.md#runtime-installs).
 
 ## Persistence and reset
 
@@ -264,8 +295,8 @@ browser ── noVNC/WebSocket ──┐
 browser ── task/SSE ────────┼── one desktop container
                              ├── Xvfb :0 + XFCE + apps
                              ├── noVNC + bounded control API
-                             ├── Go computer MCP
-                             ├── headed Playwright MCP + Chromium
+                             ├── Go computer MCP (+ Playwright proxy)
+                             ├── headed Playwright MCP + shared Chromium
                              └── Coddy + sessions
 ```
 

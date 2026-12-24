@@ -36,7 +36,10 @@ func (fakeBackend) ControlState(context.Context) ([]byte, error) {
 func (fakeBackend) StartRecording(context.Context) ([]byte, error) {
 	return []byte(`{"active":true}`), nil
 }
-func (fakeBackend) StopRecording(context.Context, bool) ([]byte, error) {
+func (fakeBackend) StopRecording(context.Context, bool, bool) ([]byte, error) {
+	return []byte(`{"status":"saved"}`), nil
+}
+func (fakeBackend) RenderRecording(context.Context, string, bool) ([]byte, error) {
 	return []byte(`{"status":"saved"}`), nil
 }
 func (fakeBackend) RecordingState(context.Context) ([]byte, error) {
@@ -65,6 +68,9 @@ func (fakeBackend) DestroyTerminal(context.Context, string) ([]byte, error) {
 }
 func (fakeBackend) OpenURL(_ context.Context, target string) ([]byte, error) {
 	return []byte(`{"url":"` + target + `","windowId":1,"focused":true}`), nil
+}
+func (fakeBackend) Storage(_ context.Context, action string) ([]byte, error) {
+	return []byte(`{"action":"` + action + `","freeBytes":2048}`), nil
 }
 
 // recordingBackend captures the action batches applied through the relay.
@@ -597,5 +603,43 @@ func TestWaitForIdleAction(t *testing.T) {
 	}
 	if !strings.Contains(text.Text, "idle") {
 		t.Fatalf("text = %q, want idle message", text.Text)
+	}
+}
+
+func TestStorageToolStatusAndPreview(t *testing.T) {
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "coddy-test")))
+	for _, args := range []map[string]any{
+		{"action": "status"},
+		{"action": "preview"},
+		{}, // missing action defaults to status
+	} {
+		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "storage",
+			Arguments: args,
+		})
+		if err != nil {
+			t.Fatalf("storage %v: %v", args, err)
+		}
+		if result.IsError {
+			t.Fatalf("storage %v returned error: %#v", args, result.Content[0])
+		}
+		text, _ := result.Content[0].(*mcp.TextContent)
+		if !strings.Contains(text.Text, `"freeBytes":2048`) {
+			t.Fatalf("storage %v text = %q", args, text.Text)
+		}
+	}
+}
+
+func TestStorageToolRejectsUnknownAction(t *testing.T) {
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "coddy-test")))
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "storage",
+		Arguments: map[string]any{"action": "DELETE"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatal("expected error for invalid action")
 	}
 }

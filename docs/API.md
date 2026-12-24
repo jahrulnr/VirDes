@@ -17,14 +17,16 @@ X-Human-Control-Token: <VNC password>
 ```
 
 The custom client holds this value only in memory after VNC authentication. It is
-required for takeover, release, heartbeat, and installation approval. On a remote
+required for takeover, release, and heartbeat. On a remote
 deployment it must travel only over HTTPS.
 
 ## Health and lease
 
 - `GET /api/v1/health` — status, uptime, display dimensions, current lease, recording
   state, streaming backend (`vnc` or `selkies`), last observed desktop browser
-  launch state, and AI showcase zoom state; public.
+  launch state, storage free/total summary, AI showcase zoom state, and
+  `handoff.idleLimitSeconds`, the time a viewer keeps control without input
+  (`0` means no limit); public.
 - `GET /api/v1/events` — recent control and lifecycle events; public.
 - `GET /api/v1/events/stream` — Server-Sent Events stream of the same event log; public.
 - `GET /metrics` — Prometheus text exposition of relay counters; public.
@@ -50,8 +52,11 @@ unhealthy because the rest of the desktop remains usable.
 
 Human claim always preempts. Agent conflicts and input after preemption return 409.
 If takeover occurs while a batch is already running, the controller cancels the
-current xdotool process, releases tracked keys/buttons, and re-checks the lease
-before every remaining action. The interrupted agent request also returns 409.
+current xdotool process, releases every key and pointer button that X still
+reports as pressed, and re-checks the lease before every remaining action. The
+release finishes before the claim returns, so a key the agent was typing does not
+repeat into the human's window. A claim while a human already has control leaves
+pressed keys alone. The interrupted agent request also returns 409.
 
 ## Observe
 
@@ -172,27 +177,32 @@ The AI's 1440×900 coordinates and the guest application are unchanged.
 
 ## Screen recording
 
-Recording first captures the X11 framebuffer to a hidden temporary MP4 and
-records the automatic camera timeline. On save, FFmpeg samples the same 240 ms
-ease-out on real 30 fps presentation timestamps, applies the activity-driven zoom and
-pointer-following crop, and produces the public MP4 under
-`/home/desktop/Downloads/recordings/` (created by the container entrypoint with
-group-writable permissions for the control API). The camera timeline is
-decimated and rendered in bounded segments, so multi-minute recordings with
-heavy pointer activity stay within FFmpeg's zoompan expression limits and save
-successfully. Saved files are capped at 512 MiB. Rendering has a
-duration-proportional timeout, and dimensions that cannot be encoded as
-`yuv420p` fail before capture begins. A render failure never publishes the raw
-framebuffer capture as the final showcase video; the raw file is retained and
-reported by the recovery endpoints below.
+Recording first captures the X11 framebuffer at 1:1 to a hidden MP4. On save, the
+recorder plans a camera from the whole take, skips pauses, and renders the public MP4
+under `/home/desktop/Downloads/recordings/` (created by the container entrypoint with
+group-writable permissions for the control API). See
+[Recording camera](ARCHITECTURE.md#recording-camera) for the rules. Saved files are
+capped at 512 MiB. Rendering has a duration-proportional timeout, and dimensions that
+cannot be encoded as `yuv420p` fail before capture begins.
+
+A skipped pause is a still screen that ends with the agent's next action. Time in which
+the app works is kept. Set `keepPauses` to keep every pause.
+
+The capture and its timeline are kept for a while, so a take can be rendered again
+without repeating it: the 3 newest saved takes, for at most 24 hours. The timeline holds
+action kinds, times, positions, and window rectangles, never typed text. A render failure
+never publishes the raw capture as the final video; that capture is kept until you
+remove it and is reported by the recovery endpoints below.
 
 - `GET /api/v1/recording` — bearer token; returns `{active, startedAtMs?,
   outputPath?, render?}`. `render` reports the post-stop showcase render job:
   `{status:"rendering"|"saved"|"failed", path, rawPath?, sizeBytes?,
-  durationMs?, error?}`.
+  durationMs?, videoDurationMs?, skippedMs?, error?}`. `durationMs` is the captured
+  time, `videoDurationMs` the length of the saved video, and `skippedMs` the pauses
+  that were left out.
 - `POST /api/v1/recording/start` — bearer token or human capability; starts capture.
-- `POST /api/v1/recording/stop` — bearer token or human capability; stops
-  capture and renders the showcase camera. Short takes that finish inside a
+- `POST /api/v1/recording/stop` — bearer token or human capability; optional body
+  `{"keepPauses": true}`; stops capture and renders the video. Short takes that finish inside a
   short grace window return `{status:"saved", path, sizeBytes, durationMs}` as
   before; longer renders return `{status:"rendering", path, rawPath,
   durationMs}` and keep running in the background — poll `GET
@@ -201,6 +211,14 @@ reported by the recovery endpoints below.
   conflict. A render that fails inside the grace window returns 503 and keeps
   the raw capture for recovery; one that fails later surfaces through
   `render.status:"failed"`.
+- `POST /api/v1/recording/render` — bearer token or human capability; renders a kept
+  take again and replaces its MP4. Optional body `{"name": "relay-….mp4",
+  "keepPauses": true}`; without `name` it uses the newest kept take. Answers like
+  `stop`. Returns 404 when the take is no longer kept and 409 while a capture or render
+  is running.
+- `POST /api/v1/recording/activity` — operator bearer token; body `{}`. Notes on the
+  timeline that the agent just acted outside `/api/v1/input`. The MCP server sends it for
+  `browser` tool calls. Returns 204, also when nothing is being recorded.
 - `POST /api/v1/recording/discard` — bearer token or human capability; stops without
   saving and returns `{status:"discarded"}`. Returns 409 while a render is
   still running.
@@ -241,12 +259,44 @@ against ordinary mistakes, not a hard security boundary. In native mode, shells
 run as the host user. Prefer `POST /api/v1/apps/open` (or the MCP `computer`
 `open_url` action) for browser windows with canonical placement.
 
+## Disk cleanup
+
+- `GET /api/v1/storage` — operator bearer token or human capability; returns
+  the last completed scan: `{freeBytes, totalBytes, warnings, autoEnabled,
+  scannedAt, categories, workspace, busy, job}`. `categories` maps each
+  measured root (`scratch`, `temp`, `cache`, `toolchains`, `downloads`,
+  `artifacts`, `screenshots`, `recordings`, `workspace`) to `{bytes, complete}`;
+  `workspace` adds `{largest, duplicates}` project summaries. This call
+  never scans the filesystem — it reads the adapter's cached report.
+- `POST /api/v1/storage` — operator bearer token or human capability; body
+  `{"action":"preview"}` or `{"action":"run"}`. Any other action (including
+  `status` or a missing action) is a 422 validation error; use GET for
+  status. A successful POST returns 202 with the reserved job
+  `{id, action, state:"running", startedAt}`; the job then completes or
+  fails asynchronously and is observed through the next GET, whose `job`
+  field carries `state`, `candidates` (bounded list plus `candidateCount`),
+  `freedBytes`, `skipped` counters, `evictions`, `warnings`, and `message`.
+  Job IDs are scoped to the running adapter and are not durable: a service
+  restart drops the in-memory job and the next scan starts fresh — an
+  interrupted `run` is never replayed. Only one cleanup job runs at a time;
+  a second POST while one is active (manual or scheduled) returns 409
+  `STORAGE_BUSY`. An unreachable session adapter returns 503.
+
+`GET /api/v1/health` embeds a short `storage` object
+(`{freeBytes, totalBytes, warnings}` or `{"status":"unavailable"}`) from the
+same cheap summary, and `/metrics` publishes `relay_storage_free_bytes` and
+`relay_storage_total_bytes` gauges when the summary is available. Neither
+path ever triggers a filesystem scan.
+
+The computer MCP `storage` tool mirrors this contract: `action` accepts
+`status` (default), `preview`, or `run` and returns the same JSON documents.
+
 ## Applications
 
 - `POST /api/v1/apps/open` — bearer token; body `{"url":"http://127.0.0.1:8077"}`.
   Opens the URL inside the human's desktop session (the `desktop` account,
-  shared `/home/desktop/.config/chromium` profile, and the same launch
-  arguments as the Playwright browser in `/etc/relay/playwright.json`). The
+  shared `/home/desktop/.config/chromium` profile, and the Chromium flags
+  every container browser launch sources from `/etc/chromium.d/relay`). The
   request is forwarded to the UID-1000 session adapter on
   `/run/relay-access/a11y.sock`. When a visible Chromium window already
   exists, the URL opens as a tab in the frontmost one; otherwise a new window
@@ -281,30 +331,46 @@ credential. The server exposes:
   holds it (default 30 s, max 120 s; pass it as `duration`);
 - `desktop_info` — one-call snapshot combining runtime status (including the
   browser launch state), recording state, showcase camera, and cursor
-  position; recommended as the first call;
+  position; make it the first call. `workingRules` is a short digest of the
+  `virtual-desktop` skill, for clients that do not load the skill by themselves;
 - `ui_inspect`, returning the bounded AT-SPI JSON snapshot;
 - `record_screen` with modes `START_RECORDING`, `SAVE_RECORDING`,
-  `DISCARD_RECORDING`, `RENDER_STATUS`, and `RECOVERY`. `SAVE_RECORDING` stops
-  capture immediately and waits a bounded time for the showcase render; on
+  `DISCARD_RECORDING`, `RENDER_STATUS`, `RENDER_AGAIN`, and `RECOVERY`. `SAVE_RECORDING`
+  stops capture immediately and waits a bounded time for the render; on
   multi-minute takes that outlive the wait it answers with a `rendering`
   status instead of blocking until client timeouts — keep polling
   `RENDER_STATUS` until it reports `saved` (with `path` and `sizeBytes`) or
-  `failed`. `RECOVERY` reports the retained raw capture (`rawPath`,
+  `failed`. `RENDER_AGAIN` renders a kept take again; `name` selects it and defaults to
+  the newest. `SAVE_RECORDING` and `RENDER_AGAIN` accept `keep_pauses`. `RECOVERY` reports the retained raw capture (`rawPath`,
   `sizeBytes`, `recordingActive`, `downloadPath`) after a failed render
   without disturbing anything;
-- `terminal` with actions `list`, `create`, `capture`, `send`, and `destroy`.
+- `terminal` with actions `list`, `create`, `capture`, `send`, and `destroy`;
+- `storage` with `action` `status` (default), `preview`, or `run` — disk usage
+  categories plus age-based cleanup preview or an explicit cleanup run, see
+  [Disk cleanup](#disk-cleanup).
 
 ### Playwright browser automation
 
-Coddy also connects to the headed Playwright MCP server at
-`http://localhost:8931/mcp` inside the container. It owns the visible
-`/usr/bin/chromium` process, uses the persistent
-`/home/desktop/.config/chromium` profile, and enables browser inspection/debug
-tools. This endpoint binds to container loopback and is not published through
-nginx or Compose. Use Playwright tools for DOM, console, network, and browser
-debugging; use `relay__computer` for the OS desktop, window manager, pointer,
-keyboard, and non-browser surfaces. Both surfaces address the same visible
-browser session.
+Coddy also connects to the headed Playwright MCP server through the
+admission proxy at `http://127.0.0.1:8090/playwright/mcp` inside the
+container (external agents use `http://127.0.0.1:8091/playwright/mcp` with
+the MCP bearer token). The proxy forwards Streamable HTTP to the pinned
+Playwright MCP upstream on `127.0.0.1:8931`, which attaches over CDP to the
+visible `/usr/bin/chromium` on `127.0.0.1:9222` — the same browser
+`apps/open` and the desktop launcher drive, with the persistent
+`/home/desktop/.config/chromium` profile. The first browser tool call on a
+cold desktop launches the shared browser through the normal `apps/open`
+path, so Playwright and desktop actions always address one visible session.
+While a human (or another agent) holds the control lease, the admission
+gate refuses new browser requests with a JSON-RPC error; operations
+already handed to Chromium may still finish, and protocol discovery
+(`initialize`, `tools/list`, `ping`) stays available. The DevTools
+endpoint (`127.0.0.1:9222`) and the Playwright upstream
+(`127.0.0.1:8931`) bind to container loopback only — raw CDP and direct
+Playwright access are never published. Use Playwright tools
+for DOM, console, network, and browser debugging; use `relay__computer` for
+the OS desktop, window manager, pointer, keyboard, and non-browser
+surfaces. Both surfaces address the same visible browser session.
 
 ### External agents
 
@@ -323,6 +389,10 @@ characters; the container refuses to start the external listener otherwise. The
 internal loopback listener stays token-free so the pinned Coddy configuration
 keeps working unchanged.
 
+The same external listener also serves the Playwright admission proxy at
+`POST /playwright/mcp` behind the same bearer token and the same control-lease
+gating described above.
+
 Recorded MP4s are not returned through MCP; external agents download rendered
 MP4s or retained raw `.source.mp4` captures from
 `GET /api/v1/recordings/{name}` on the shared origin using the operator token
@@ -330,8 +400,8 @@ MP4s or retained raw `.source.mp4` captures from
 reports a `downloadPath`.
 
 Screenshots travel inside the MCP `computer` result as an `image` content
-block carrying the raw, unzoomed 1440x900 framebuffer (the 200% showcase
-camera affects only the observer view and saved recordings). MCP clients that
+block carrying the raw, unzoomed 1440x900 framebuffer (the observer camera and the
+recording camera never affect it). MCP clients that
 cannot render image content can instead call `screenshot` with a bare
 `save_path` filename and then fetch `GET /api/v1/screenshots/{name}` — the
 same path is exposed on the external MCP listener itself and accepts the MCP
@@ -345,6 +415,11 @@ Example client config for an external agent:
     "relay": {
       "type": "http",
       "url": "http://127.0.0.1:8091/mcp",
+      "headers": { "Authorization": "Bearer <MCP_AUTH_TOKEN>" }
+    },
+    "playwright": {
+      "type": "http",
+      "url": "http://127.0.0.1:8091/playwright/mcp",
       "headers": { "Authorization": "Bearer <MCP_AUTH_TOKEN>" }
     }
   }
@@ -363,8 +438,8 @@ wrappers, `{"x":..,"y":..}`, and numeric strings) and normalizes them to
 input action on the live lease so human takeover can cancel it. A live human
 lease is never preempted and surfaces as a tool error.
 
-The control runtime automatically applies the current AI showcase camera to web
-observers and saved recordings. Coddy only chooses normal `computer` actions;
+The control runtime automatically applies the AI showcase camera for web observers and
+plans the camera of saved recordings. Coddy only chooses normal `computer` actions;
 camera zoom and follow behavior never enter the model's tool-selection loop and
 do not change the MCP framebuffer coordinate contract.
 
@@ -385,37 +460,46 @@ permission limits.
 
 ## Runtime installs
 
-The browser first creates an exact, single-use, two-minute approval:
-
-```http
-POST /api/v1/approvals
-X-Human-Control-Token: <VNC password>
-Content-Type: application/json
-
-{"plan":{"kind":"apt","packages":["jq"]}}
-```
-
-Alternatively, a local package must already be under Downloads:
-
-```json
-{"plan":{"kind":"deb","path":"/home/desktop/Downloads/demo.deb"}}
-```
-
-The response includes `approvalId`, expiry, and the normalized plan. A `.deb` plan
-also includes the server-computed SHA-256 digest. The agent must submit the same
-raw plan with the returned ID:
+Inside the desktop, use `relay-install` (run `relay-install --help`). It picks the
+route, waits for other installs, and prints a short result. Over HTTP, the same
+broker accepts one plan at a time and needs no approval:
 
 ```http
 POST /api/v1/installs
 Authorization: Bearer <operator token>
 Content-Type: application/json
 
-{"approvalId":"...","plan":{"kind":"apt","packages":["jq"]}}
+{"plan":{"kind":"apt","packages":["jq"]}}
 ```
 
-The broker consumes the approval before invoking apt. It accepts no shell command,
-repository edit, URL, maintainer-script override, or arbitrary filesystem path.
-Package installation may take several minutes; the client timeout is 920 seconds.
+| Plan | Effect |
+| --- | --- |
+| `{"kind":"apt","packages":["jq","tree"]}` | Installs 1 to 20 packages from the enabled repositories |
+| `{"kind":"deb","path":"/home/desktop/Downloads/demo.deb"}` | Installs a regular `.deb` file inside `/home/desktop` |
+| `{"kind":"repo","name":"postgresql"}` | Enables an [extrepo](https://extrepo-team.pages.debian.net/) repository with its signing key |
+
+```json
+{
+  "status": "installed",
+  "plan": {"kind": "apt", "packages": ["jq"]},
+  "versions": {"jq": "1.6-2.1"},
+  "diskUsed": "1.1 MB",
+  "seconds": 4.2,
+  "log": "/var/log/relay-install/apt.log"
+}
+```
+
+`status` is `unchanged` when there was nothing to do. An invalid or unknown name
+returns 422, and for an unknown package the message lists close matches. The broker
+accepts no shell command, URL, or path outside the desktop home. Package lists
+refresh at most once an hour, and again after a repository is enabled. An install
+may take several minutes; the client timeout is 920 seconds.
+
+Languages are not available on this route, because mise runs as the desktop user.
+Use `relay-install` in a terminal session.
+
+Each install emits `install.completed` or `install.failed` in the event log,
+including installs started with `relay-install`.
 
 ## Streaming backends
 
@@ -436,6 +520,6 @@ Errors have a stable envelope:
 
 Expected statuses are 400 malformed JSON, 401 missing/invalid bearer token, 403
 missing/invalid human capability, 404 unknown route or missing terminal
-session, 409 lease/approval conflict, 413 oversized
+session, 409 lease conflict, 413 oversized
 body, 422 validation failure, and 503 failed desktop dependency. Internal exception
 details are not returned.

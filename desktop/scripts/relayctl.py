@@ -93,13 +93,13 @@ class RelayClient:
     def accessibility(self) -> dict[str, object]:
         return self._request("GET", "/api/v1/accessibility")  # type: ignore[return-value]
 
-    def install(self, approval_id: str, plan: object) -> dict[str, object]:
+    def install(self, plan: object) -> dict[str, object]:
         if not isinstance(plan, dict):
             raise ValueError("plan must be a JSON object")
         return self._request(
             "POST",
             "/api/v1/installs",
-            {"approvalId": approval_id, "plan": plan},
+            {"plan": plan},
             timeout=920,
         )  # type: ignore[return-value]
 
@@ -130,7 +130,6 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("cursor")
     commands.add_parser("accessibility")
     install = commands.add_parser("install")
-    install.add_argument("--approval-id", required=True)
     install.add_argument("--plan", required=True, type=json_argument)
     return root
 
@@ -158,7 +157,7 @@ def main() -> int:
         elif args.command == "accessibility":
             result = client.accessibility()
         else:
-            result = client.install(args.approval_id, args.plan)
+            result = client.install(args.plan)
         print(json.dumps(result, indent=2))
         return 0
     except (OSError, RuntimeError, ValueError) as error:

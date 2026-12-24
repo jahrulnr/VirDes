@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "desktop": {
+      "type": "http",
+      "url": "http://127.0.0.1:8091/mcp",
+      "bearer_token_env_var": "MCP_AUTH_TOKEN"
+    },
+    "browser": {
+      "type": "http",
+      "url": "http://127.0.0.1:8091/playwright/mcp",
+      "bearer_token_env_var": "MCP_AUTH_TOKEN"
+    }
+  }
+}

@@ -1,8 +1,13 @@
+import subprocess
 import unittest
 from unittest.mock import patch
 
 from desktop.control.domain import ConflictError, ControlLease, ValidationError
-from desktop.control.input_controller import InputController, SubprocessRunner
+from desktop.control.input_controller import (
+    RELEASE_ALL_COMMAND,
+    InputController,
+    SubprocessRunner,
+)
 
 
 class FakeClock:
@@ -97,6 +102,102 @@ class InputControllerTests(unittest.TestCase):
         )
 
         self.assertEqual(self.runner.commands, [["xdotool", "click", "1"]])
+
+    def test_action_observer_logs_every_action_kind(self):
+        logged = []
+        self.controller.set_action_observer(
+            lambda kind, start, end, x, y: logged.append((kind, start, end, x, y))
+        )
+
+        self.controller.apply(
+            "agent-1",
+            [
+                {"type": "move", "x": 120, "y": 240},
+                {"type": "click", "button": "left"},
+                {"type": "drag", "x": 40, "y": 50, "toX": 400, "toY": 500},
+                {"type": "button", "button": "right", "state": "down"},
+                {"type": "text", "text": "secret text"},
+                {"type": "key", "keys": ["ctrl", "L"]},
+                {"type": "hold_key", "key": "alt", "durationMs": 50},
+                {"type": "scroll", "direction": "down", "delta": -1},
+                {"type": "wait", "durationMs": 10},
+            ],
+        )
+
+        kinds = [entry[0] for entry in logged]
+        # wait produces no call; everything else maps to the contract kinds.
+        self.assertEqual(
+            kinds,
+            ["move", "click", "drag", "click", "type", "key", "key", "scroll"],
+        )
+        for kind, start, end, x, y in logged:
+            self.assertLessEqual(start, end)
+        self.assertEqual(logged[0][3:], (120, 240))
+        self.assertEqual(logged[1][3:], (120, 240))  # last pointer position
+        self.assertEqual(logged[2][3:], (400, 500))
+        self.assertEqual(logged[3][3:], (400, 500))
+        self.assertEqual(logged[4][3:], (None, None))
+        # Typed text and key names never reach the observer payload.
+        for entry in logged:
+            self.assertNotIn("secret", repr(entry))
+            self.assertNotIn("ctrl", repr(entry))
+
+    def test_action_observer_uses_click_coordinates_when_present(self):
+        logged = []
+        self.controller.set_action_observer(
+            lambda *args: logged.append(args)
+        )
+        self.controller.apply(
+            "agent-1",
+            [
+                {"type": "click", "button": "left", "x": 33, "y": 44},
+                {"type": "click", "button": "left"},
+            ],
+        )
+        self.assertEqual(logged[0][3:], (33, 44))
+        self.assertEqual(logged[1][3:], (33, 44))
+
+    def test_action_observer_failure_does_not_change_the_result(self):
+        def broken_observer(*_args):
+            raise RuntimeError("recorder gone")
+
+        self.controller.set_action_observer(broken_observer)
+
+        self.controller.apply(
+            "agent-1",
+            [{"type": "click", "button": "left"}],
+        )
+
+        self.assertEqual(self.runner.commands, [["xdotool", "click", "1"]])
+
+    def test_preempted_action_is_still_logged(self):
+        logged = []
+        self.controller.set_action_observer(
+            lambda *args: logged.append(args)
+        )
+        controller = self.controller
+        lease = self.lease
+
+        class TakeoverRunner(RecordingRunner):
+            def run(self, command, cancelled=None):
+                super().run(command, cancelled)
+                if command[:2] == ["xdotool", "mousemove"]:
+                    lease.claim_human("browser-1")
+                    controller.preempt()
+                    raise subprocess.CalledProcessError(-15, command)
+
+        runner = TakeoverRunner()
+        controller.runner = runner
+
+        with self.assertRaises(ConflictError):
+            controller.apply(
+                "agent-1",
+                [{"type": "move", "x": 10, "y": 20}],
+            )
+
+        self.assertEqual(len(logged), 1)
+        self.assertEqual(logged[0][0], "move")
+        self.assertEqual(logged[0][3:], (10, 20))
 
     def test_executes_validated_actions_without_a_shell(self):
         self.controller.apply(
@@ -391,7 +492,10 @@ class InputControllerTests(unittest.TestCase):
                 ],
             )
 
-        self.assertEqual(runner.commands, [["xdotool", "mousemove", "100", "100"]])
+        self.assertEqual(
+            runner.commands,
+            [["xdotool", "mousemove", "100", "100"], RELEASE_ALL_COMMAND],
+        )
         self.assertEqual(runner.cancel_calls, 1)
 
     def test_preemption_releases_held_mouse_and_key_state(self):
@@ -417,6 +521,51 @@ class InputControllerTests(unittest.TestCase):
 
         self.assertIn(["xdotool", "keyup", "alt"], runner.commands)
         self.assertEqual(runner.cancel_calls, 1)
+
+    def test_takeover_during_typing_releases_every_key_before_the_claim_returns(self):
+        controller = self.controller
+        lease = self.lease
+        after_claim = []
+
+        class TypingRunner(RecordingRunner):
+            def run(self, command, cancelled=None):
+                super().run(command, cancelled)
+                if command[:2] == ["xdotool", "type"]:
+                    lease.claim_human("browser-1")
+                    controller.preempt()
+                    after_claim.append(len(self.commands))
+                    raise subprocess.CalledProcessError(-15, command)
+
+        runner = TypingRunner()
+        controller.runner = runner
+
+        with self.assertRaises(ConflictError):
+            controller.apply("agent-1", [{"type": "text", "text": "Release Notes!"}])
+
+        self.assertEqual(runner.commands[-1], RELEASE_ALL_COMMAND)
+        # The agent's own thread must stay out of the way once the human owns
+        # the keyboard: it would release the keys the human is pressing.
+        self.assertEqual(after_claim, [len(runner.commands)])
+
+    def test_preempt_keeps_keys_of_a_human_who_already_had_control(self):
+        self.controller.preempt(release_all=False)
+
+        self.assertNotIn(RELEASE_ALL_COMMAND, self.runner.commands)
+
+    def test_failed_typing_without_takeover_releases_every_key(self):
+        class FailingRunner(RecordingRunner):
+            def run(self, command, cancelled=None):
+                super().run(command, cancelled)
+                if command[:2] == ["xdotool", "type"]:
+                    raise subprocess.TimeoutExpired(command, 15)
+
+        runner = FailingRunner()
+        self.controller.runner = runner
+
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.controller.apply("agent-1", [{"type": "text", "text": "abc"}])
+
+        self.assertEqual(runner.commands[-1], RELEASE_ALL_COMMAND)
 
     def test_drag_does_not_use_sync_for_same_position(self):
         self.controller.apply(

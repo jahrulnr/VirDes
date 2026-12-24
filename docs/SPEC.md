@@ -30,15 +30,19 @@ runtime-installed Electron apps.
   follow successful AI pointer moves, clicks, drags, and button actions, but not
   scrolls, without adding an agent or human zoom control, and it must not change
   framebuffer coordinates. Retargeting must be interruptible and ease from the
-  currently visible camera position; the saved 30 fps recording must contain the
-  same movement. Human takeover must restore 1:1 framing before input becomes
-  available.
+  currently visible camera position. Human takeover must restore 1:1 framing before
+  input becomes available.
+- Saved recordings do not replay the observer camera. After capture, a planner uses
+  the whole take to choose a few calm shots and to skip pauses in which the screen is
+  still and the agent has not acted yet. It must never skip time in which the app is
+  working, never log typed text, and never add camera controls to the agent tools.
 - Launch the visible browser through a headed Playwright MCP server with a
   desktop profile and debug-capable browser tools, rather than starting a
   separate Chromium process directly.
 - Share clipboard text between the browser and the desktop while a human lease is
   active.
-- Allow approved APT packages and local `.deb` files to be installed at runtime.
+- Install languages, APT packages, local `.deb` files, and extra signed
+  repositories at runtime with one command and no approval step.
 - Offer opt-in persistence for desktop files, `~/workspace`, successful install
   plans, and Coddy conversations across container recreation.
 - Provide a browser-visible agent timeline and OpenAI-compatible provider config.
@@ -49,10 +53,12 @@ runtime-installed Electron apps.
 
 - Human control always preempts AI control.
 - AI input is rejected unless the agent owns a live lease.
-- Package approval is exact, single-use, and expires after two minutes.
+- Installs inside the desktop are approved automatically. The broker accepts
+  validated names and paths only, keeps apt signature checks on, and records every
+  install where the human can see it.
 - The operator API accepts typed desktop actions, not arbitrary shell commands.
 - Screenshots and accessibility labels are observations, not instructions.
-- Package installs and external side effects require a human decision.
+- External side effects outside the desktop require a human decision.
 - Normal browsing and non-destructive work inside the desktop home are available
   for community demos.
 
@@ -65,8 +71,8 @@ runtime-installed Electron apps.
 - **MCP lifecycle:** Streamable HTTP is stateless. Persisted Coddy conversations
   can call tools after the container is recreated without reviving an old server
   session ID.
-- **Package sources:** configured APT repositories and local `.deb` files under
-  `/home/desktop/Downloads`.
+- **Package sources:** Debian, repositories from the extrepo index, local `.deb`
+  files under `/home/desktop`, and mise for languages and developer tools.
 - **Audio/GPU:** omitted from this slice. The streaming adapter can later move to
   Selkies for media-heavy workloads.
 - **Concurrent viewers:** multiple browsers may observe the framebuffer, with one
@@ -87,16 +93,18 @@ runtime-installed Electron apps.
 - xdotool/XTEST input, scrot screenshots, and AT-SPI inspection
 - Coddy Agent pinned as the temporary Go harness
 - Go MCP server exposing `computer` and `ui_inspect`
-- Control runtime embedding an automatic pointer-following showcase camera
+- Control runtime with an automatic pointer-following observer camera and a camera
+  planner for saved recordings
 - Docker Compose with optional `desktop-home`, `desktop-state`, and `coddy-state` volumes
 
 ## Project structure
 
 - `Dockerfile` — Coddy and MCP build stages plus the final desktop image
-- `desktop/` — XFCE profile, Supervisor config, OS operator skill, control service,
+- `desktop/` — XFCE profile, Supervisor config, control service,
   install broker, health check, and entrypoint
 - `computer-mcp/` — typed computer-use adapter and Relay API client
-- `agent/` — pinned Coddy configuration, patch, and operator skill
+- `agent/` — pinned Coddy configuration and patch
+- `plugin/` — installable plugin with the MCP connection and the agent skill
 - `web/` — custom noVNC control deck and Coddy timeline
 - `tests/` — unit, static, browser, container-smoke, and handoff checks
 - `docs/` — architecture, API, tutorials, decisions, and validation notes
@@ -126,7 +134,7 @@ README.
 - AI text appears in short typing deltas and is interruptible by human takeover.
 - The stage contains no floating session overlays beyond centered **Take control**.
   Successful AI pointer moves, clicks, drags, and button actions automatically
-  move the 200% observer and recording camera, but scroll does not, without
+  move the 200% observer camera, but scroll does not, without
   changing the 1440×900 input coordinate contract or requiring a separate tool,
   badge, or control.
 - Playwright MCP is healthy on container loopback, controls the same visible
@@ -135,7 +143,8 @@ README.
   display session.
 - AI input moves the real X pointer observed by every viewer.
 - Screenshot and accessibility endpoints return bounded responses.
-- Install requests fail without a matching human approval.
+- `relay-install go postgresql-client` works in a fresh container without a
+  prompt, and shell syntax in a package name is rejected.
 - Home files and Coddy sessions survive down/up; `down -v` resets them.
 - An old Coddy conversation can call MCP tools after container recreation without
   a `session not found` failure.

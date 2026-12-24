@@ -5,8 +5,11 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import threading
+import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Protocol
 
 from .domain import ConflictError, ControlLease, ValidationError
@@ -79,6 +82,13 @@ class SubprocessRunner:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=1)
+
+
+RELEASE_ALL_COMMAND = [
+    sys.executable or "python3",
+    "-I",
+    str(Path(__file__).with_name("release_input.py")),
+]
 
 
 class InputController:
@@ -164,12 +174,23 @@ class InputController:
         self._held_buttons: set[str] = set()
         self._held_keys: set[str] = set()
         self._pointer_observer: Callable[[int | None, int | None], None] | None = None
+        self._action_observer: Callable[
+            [str, float, float, int | None, int | None], None
+        ] | None = None
+        self._pointer_position: tuple[int, int] | None = None
 
     def set_pointer_observer(
         self, observer: Callable[[int | None, int | None], None]
     ) -> None:
         """Attach the presentation camera without adding another agent action."""
         self._pointer_observer = observer
+
+    def set_action_observer(
+        self,
+        observer: Callable[[str, float, float, int | None, int | None], None],
+    ) -> None:
+        """Attach the recording action log; it never sees typed content."""
+        self._action_observer = observer
 
     def apply(self, owner_id: str, actions: object) -> None:
         self.lease.assert_owner("agent", owner_id)
@@ -178,6 +199,7 @@ class InputController:
         with self._state_lock:
             generation = self._generation
         for action, action_commands in zip(actions, commands, strict=True):
+            started = time.monotonic()
             self._assert_active(owner_id, generation)
             assert isinstance(action, dict)
             self._mark_held(action)
@@ -189,12 +211,19 @@ class InputController:
                     )
             except Exception:
                 self._release_held()
+                # After a takeover the pressed keys may be the human's, and
+                # preempt() has already released the agent's. The generation
+                # check keeps this thread from touching them.
+                self._release_all(lambda: self._cancelled(generation))
+                self._notify_action(action, started, time.monotonic())
                 if self._cancelled(generation):
                     raise ConflictError("desktop input was preempted") from None
                 raise
             else:
                 self._complete_action(action)
                 self._report_pointer_activity(action)
+                self._remember_pointer(action)
+                self._notify_action(action, started, time.monotonic())
 
     def _report_pointer_activity(self, action: dict[object, object]) -> None:
         observer = self._pointer_observer
@@ -215,14 +244,82 @@ class InputController:
             # an input error could make an agent retry a destructive click.
             print(f"input-controller: showcase camera update failed: {error}", flush=True)
 
-    def preempt(self) -> None:
-        """Cancel live AI input and release any X state before human claim returns."""
+    def _remember_pointer(self, action: dict[object, object]) -> None:
+        action_type = action.get("type")
+        if action_type == "move":
+            self._pointer_position = (int(action["x"]), int(action["y"]))
+        elif action_type == "drag":
+            self._pointer_position = (int(action["toX"]), int(action["toY"]))
+        elif action_type in {"click", "button"}:
+            x, y = action.get("x"), action.get("y")
+            if (
+                isinstance(x, int)
+                and not isinstance(x, bool)
+                and isinstance(y, int)
+                and not isinstance(y, bool)
+            ):
+                self._pointer_position = (x, y)
+
+    def _notify_action(
+        self,
+        action: dict[object, object],
+        start: float,
+        end: float,
+    ) -> None:
+        observer = self._action_observer
+        if observer is None:
+            return
+        action_type = action.get("type")
+        kinds = {
+            "move": "move",
+            "click": "click",
+            "drag": "drag",
+            "button": "click",
+            "text": "type",
+            "key": "key",
+            "hold_key": "key",
+            "scroll": "scroll",
+        }
+        kind = kinds.get(action_type)  # type: ignore[arg-type]
+        if kind is None:
+            return
+        x = y = None
+        if action_type == "move":
+            x, y = int(action["x"]), int(action["y"])
+        elif action_type == "drag":
+            x, y = int(action["toX"]), int(action["toY"])
+        elif action_type in {"click", "button"}:
+            known_x, known_y = action.get("x"), action.get("y")
+            if (
+                isinstance(known_x, int)
+                and not isinstance(known_x, bool)
+                and isinstance(known_y, int)
+                and not isinstance(known_y, bool)
+            ):
+                x, y = known_x, known_y
+            elif self._pointer_position is not None:
+                x, y = self._pointer_position
+        try:
+            observer(kind, start, end, x, y)
+        except Exception as error:
+            # The X action already ran; a broken action log must never turn
+            # into an input error the agent could retry destructively.
+            print(f"input-controller: action log failed: {error}", flush=True)
+
+    def preempt(self, release_all: bool = True) -> None:
+        """Cancel live AI input and release any X state before human claim returns.
+
+        Pass release_all=False when a human already had control: the keys that
+        are down then belong to them.
+        """
         with self._state_lock:
             self._generation += 1
         cancel = getattr(self.runner, "cancel_current", None)
         if callable(cancel):
             cancel()
         self._release_held()
+        if release_all:
+            self._release_all()
 
     def _assert_active(self, owner_id: str, generation: int) -> None:
         # Renew before expiry checks so long batches (smooth paths, hold_key, wait)
@@ -270,6 +367,15 @@ class InputController:
             self._cleanup(["xdotool", "keyup", key])
         for button in buttons:
             self._cleanup(["xdotool", "mouseup", self.BUTTONS[button]])
+
+    def _release_all(self, cancelled: Callable[[], bool] | None = None) -> None:
+        """Release keys a stopped xdotool left down; `type` does not track them."""
+        try:
+            self.runner.run(RELEASE_ALL_COMMAND, cancelled)
+        except ConflictError:
+            pass
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"input-controller: releasing pressed keys failed: {error}", flush=True)
 
     def _cleanup(self, command: list[str]) -> None:
         try:

@@ -13,7 +13,9 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import traceback
+from collections.abc import Mapping
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,9 +25,15 @@ from urllib.parse import urlsplit
 from .auth import secrets_match
 from .domain import ConflictError, ControlLease, ValidationError
 from .events import EventLog
+from . import install_feed
 from .input_controller import InputController, SubprocessRunner
 from .metrics import MetricsRegistry
-from .recording import RecordingConflictError, RecordingError, ScreenRecorder
+from .recording import (
+    RecordingConflictError,
+    RecordingError,
+    RecordingNotFoundError,
+    ScreenRecorder,
+)
 from .showcase import ShowcaseCamera
 from .tmux_bridge import (
     TerminalError,
@@ -94,10 +102,26 @@ class BrokerClient:
         if not document.get("ok"):
             error = document.get("error", {})
             message = error.get("message", "install broker rejected the request")
-            if error.get("code") == "ApprovalError":
-                raise ConflictError(message)
             raise ValidationError(message)
         return document["data"]
+
+
+DEFAULT_IDLE_LIMIT_SECONDS = 300
+
+
+def idle_limit_seconds(env: Mapping[str, str]) -> int:
+    """How long a viewer keeps human control without input; 0 means no limit."""
+    raw = env.get("RELAY_CONTROL_IDLE_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_IDLE_LIMIT_SECONDS
+    if raw.isascii() and raw.isdigit() and (int(raw) == 0 or int(raw) >= 10):
+        return int(raw)
+    print(
+        "control-api: RELAY_CONTROL_IDLE_SECONDS must be 0 or at least 10; "
+        f"using {DEFAULT_IDLE_LIMIT_SECONDS}",
+        flush=True,
+    )
+    return DEFAULT_IDLE_LIMIT_SECONDS
 
 
 class ScrotScreenshot:
@@ -280,6 +304,77 @@ class SocketTerminals:
         )
 
 
+class StorageBusyError(Exception):
+    """A storage cleanup job is already running on the session adapter."""
+
+
+STORAGE_RESPONSE_LIMIT = 1024 * 1024
+STORAGE_SOCKET_TIMEOUT = 1.0
+
+
+class SocketStorage:
+    """Storage status/cleanup client for the desktop-user session adapter.
+
+    All ops are cheap on the adapter side: status/summary read cached state
+    and cleanup only reserves a background job, so the socket timeout stays
+    near one second and scans never block this caller.
+    """
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def _request(self, document: dict[str, object]) -> dict[str, object]:
+        payload = json.dumps(document).encode("utf-8") + b"\n"
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(STORAGE_SOCKET_TIMEOUT)
+                client.connect(self.path)
+                client.sendall(payload)
+                response = bytearray()
+                while (
+                    not response.endswith(b"\n")
+                    and len(response) <= STORAGE_RESPONSE_LIMIT
+                ):
+                    chunk = client.recv(65536)
+                    if not chunk:
+                        break
+                    response.extend(chunk)
+        except OSError as error:
+            raise SessionAdapterError(f"session adapter request failed: {error}") from error
+        if len(response) > STORAGE_RESPONSE_LIMIT:
+            raise SessionAdapterError("session adapter response is too large")
+        try:
+            reply = json.loads(response)
+        except json.JSONDecodeError as error:
+            raise SessionAdapterError("session adapter returned malformed JSON") from error
+        if not isinstance(reply, dict) or reply.get("ok") is not True:
+            error = reply.get("error") if isinstance(reply, dict) else None
+            code = error.get("code") if isinstance(error, dict) else None
+            message = (
+                error.get("message", "session adapter rejected the request")
+                if isinstance(error, dict)
+                else "session adapter rejected the request"
+            )
+            if code == "STORAGE_BUSY":
+                raise StorageBusyError(str(message))
+            if code == "VALIDATION":
+                raise ValidationError(str(message))
+            raise SessionAdapterError(str(message))
+        data = reply.get("data")
+        if not isinstance(data, dict):
+            raise SessionAdapterError("session adapter returned an invalid response")
+        return data
+
+    def summary(self) -> dict[str, object]:
+        return self._request({"op": "storage_summary"})
+
+    def status(self) -> dict[str, object]:
+        return self._request({"op": "storage_status"})
+
+    def cleanup(self, action: str) -> dict[str, object]:
+        return self._request({"op": "storage_cleanup", "action": action})
+
+
 class XdotoolCursor:
     FIELDS = {"X": "x", "Y": "y", "SCREEN": "screen", "WINDOW": "window"}
 
@@ -359,6 +454,7 @@ class ControlApplication:
         recorder: ScreenRecorder | None = None,
         terminals: TerminalBackend | None = None,
         launcher: LauncherSource | None = None,
+        storage: SocketStorage | None = None,
     ) -> None:
         if len(token) < 12:
             raise ValueError("operator token must have at least 12 characters")
@@ -367,6 +463,7 @@ class ControlApplication:
         self.token = token
         self.human_token = human_token
         self.lease = lease
+        self.idle_limit_seconds = idle_limit_seconds(os.environ)
         self.input = input_controller
         self.broker = broker
         self.screenshotter = screenshotter
@@ -383,11 +480,32 @@ class ControlApplication:
             pass
         self.terminals = terminals or SocketTerminals("/run/relay-access/a11y.sock")
         self.launcher = launcher or SocketLauncher("/run/relay-access/a11y.sock")
+        self.storage = storage or SocketStorage("/run/relay-access/a11y.sock")
         self.showcase = ShowcaseCamera(width=width, height=height)
         self.showcase.subscribe(self._showcase_changed)
         set_pointer_observer = getattr(self.input, "set_pointer_observer", None)
         if callable(set_pointer_observer):
             set_pointer_observer(self._showcase_pointer_activity)
+        set_action_observer = getattr(self.input, "set_action_observer", None)
+        if callable(set_action_observer):
+            set_action_observer(self.recorder.log_action)
+
+    def _refresh_storage_metrics(self) -> None:
+        """Publish storage free/total gauges; never scans the filesystem."""
+        health = self._storage_health()
+        free = health.get("freeBytes")
+        total = health.get("totalBytes")
+        if (
+            isinstance(free, bool)
+            or isinstance(total, bool)
+            or not isinstance(free, int)
+            or not isinstance(total, int)
+        ):
+            self.metrics.unset("relay_storage_free_bytes")
+            self.metrics.unset("relay_storage_total_bytes")
+            return
+        self.metrics.set("relay_storage_free_bytes", free)
+        self.metrics.set("relay_storage_total_bytes", total)
 
     def _browser_status(self) -> dict[str, object]:
         """Last observed browser launch state for the public health document.
@@ -406,6 +524,37 @@ class ControlApplication:
             return {"status": "unavailable"}
         return {"status": value}
 
+    def _storage_health(self) -> dict[str, object]:
+        """Last storage summary for the public health document.
+
+        Same degrade contract as _browser_status: any socket, timeout, or
+        malformed-response failure reports unavailable instead of stalling
+        health. The adapter only ever answers with its cheap cached summary.
+        """
+        try:
+            summary = self.storage.summary()
+        except Exception:
+            return {"status": "unavailable"}
+        if not isinstance(summary, dict):
+            return {"status": "unavailable"}
+        free = summary.get("freeBytes")
+        total = summary.get("totalBytes")
+        if (
+            isinstance(free, bool)
+            or isinstance(total, bool)
+            or not isinstance(free, int)
+            or not isinstance(total, int)
+            or free < 0
+            or total < 0
+        ):
+            return {"status": "unavailable"}
+        warnings = summary.get("warnings")
+        return {
+            "freeBytes": free,
+            "totalBytes": total,
+            "warnings": [str(w) for w in warnings] if isinstance(warnings, list) else [],
+        }
+
     def _emit(self, kind: str, title: str, detail: dict[str, object] | None = None) -> None:
         self.events.emit(kind, title, detail)
 
@@ -422,10 +571,14 @@ class ControlApplication:
         except RecordingConflictError as error:
             self.metrics.inc("relay_control_conflicts_total")
             return self._error(409, "CONTROL_CONFLICT", str(error))
+        except RecordingNotFoundError as error:
+            return self._error(404, "NOT_FOUND", str(error))
         except TerminalValidationError as error:
             return self._error(422, "VALIDATION_ERROR", str(error))
         except TerminalNotFoundError as error:
             return self._error(404, "NOT_FOUND", str(error))
+        except StorageBusyError as error:
+            return self._error(409, "STORAGE_BUSY", str(error))
         except (RecordingError, TerminalError, SessionAdapterError) as error:
             return self._error(503, "DEPENDENCY_UNAVAILABLE", str(error))
         except (subprocess.SubprocessError, OSError, json.JSONDecodeError) as error:
@@ -447,16 +600,19 @@ class ControlApplication:
                     "uptimeMs": self.events.uptime_ms(),
                     "display": {"width": self.width, "height": self.height},
                     "control": self.lease.state(),
+                    "handoff": {"idleLimitSeconds": self.idle_limit_seconds},
                     "recording": self.recorder.state().as_dict(),
                     "streaming": {
                         "backend": streaming_backend,
                         "selkiesPath": "/selkies/" if streaming_backend == "selkies" else None,
                     },
                     "browser": self._browser_status(),
+                    "storage": self._storage_health(),
                     "showcase": self.showcase.state(),
                 },
             )
         if method == "GET" and path == "/metrics":
+            self._refresh_storage_metrics()
             return Response(200, self.metrics.prometheus().encode("utf-8"), "text/plain; version=0.0.4; charset=utf-8")
         if method == "GET" and path == "/api/v1/events":
             return json_response(200, {"events": self.events.list(50)})
@@ -527,6 +683,11 @@ class ControlApplication:
             name = path.split("/")[4]
             return json_response(200, self.terminals.capture(name))
 
+        if method == "GET" and path == "/api/v1/storage":
+            if not self._operator_request(headers):
+                return self._unauthorized()
+            return json_response(200, self.storage.status())
+
         if method != "POST":
             return self._error(404, "NOT_FOUND", "route not found")
         if not isinstance(body, dict):
@@ -537,25 +698,18 @@ class ControlApplication:
                 return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
             return json_response(200, self._human_control(path.rsplit("/", 1)[-1], body))
 
-        if path == "/api/v1/approvals":
-            if not self._human_request(headers):
-                return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
-            return json_response(
-                201, self.broker.request({"action": "approve", "plan": body.get("plan")})
-            )
-
         if path == "/api/v1/recording/start":
             if not self._operator_request(headers):
                 return self._unauthorized()
             state = self.recorder.start()
-            self.recorder.track_camera(self.showcase.state())
             self.metrics.inc("relay_recording_actions_total")
             self._emit("recording.started", "Screen recording started", state.as_dict())
             return json_response(200, state.as_dict())
         if path == "/api/v1/recording/stop":
             if not self._operator_request(headers):
                 return self._unauthorized()
-            result = self.recorder.stop(save=True)
+            keep_pauses = self._keep_pauses(body)
+            result = self.recorder.stop(save=True, keep_pauses=keep_pauses)
             self.metrics.inc("relay_recording_actions_total")
             if result.get("status") == "rendering":
                 self._emit(
@@ -564,6 +718,35 @@ class ControlApplication:
                     result,
                 )
             return json_response(200, result)
+        if path == "/api/v1/recording/render":
+            if not self._operator_request(headers):
+                return self._unauthorized()
+            keep_pauses = self._keep_pauses(body)
+            name = body.get("name")
+            if name is not None and (
+                not isinstance(name, str) or not RECORDING_NAME.fullmatch(name)
+            ):
+                raise ValidationError(
+                    "name must match relay-YYYYMMDD-HHMMSS.mp4"
+                )
+            result = self.recorder.render_again(
+                name if isinstance(name, str) else None,
+                keep_pauses=keep_pauses,
+            )
+            self.metrics.inc("relay_recording_actions_total")
+            if result.get("status") == "rendering":
+                self._emit(
+                    "recording.rendering",
+                    "Showcase render running",
+                    result,
+                )
+            return json_response(200, result)
+        if path == "/api/v1/recording/activity":
+            if not self._authorized(headers):
+                return self._unauthorized()
+            now = time.monotonic()
+            self.recorder.log_action("note", now, now)
+            return Response(204)
         if path == "/api/v1/recording/discard":
             if not self._operator_request(headers):
                 return self._unauthorized()
@@ -580,6 +763,15 @@ class ControlApplication:
                 return self._unauthorized()
             return self._save_screenshot(body)
 
+        if path == "/api/v1/storage":
+            if not self._operator_request(headers):
+                return self._unauthorized()
+            action = body.get("action")
+            if action == "preview" or action == "run":
+                job = self.storage.cleanup(action)
+                return json_response(202, job)
+            raise ValidationError("action must be preview or run")
+
         if not self._authorized(headers):
             return self._unauthorized()
 
@@ -587,7 +779,9 @@ class ControlApplication:
             url = body.get("url")
             if not isinstance(url, str) or not url:
                 raise ValidationError("url is required")
+            started = time.monotonic()
             result = self.launcher.open_url(url)
+            self.recorder.log_action("other", started, time.monotonic())
             self.metrics.inc("relay_app_launches_total")
             self._emit("app.opened", "Desktop application window opened", result)
             return json_response(200, result)
@@ -618,7 +812,9 @@ class ControlApplication:
             enter = body.get("enter", True)
             if not isinstance(enter, bool):
                 raise ValidationError("enter must be a boolean")
+            started = time.monotonic()
             result = self.terminals.send(name, text, enter=enter)
+            self.recorder.log_action("other", started, time.monotonic())
             self.metrics.inc("relay_terminal_commands_total")
             return json_response(200, result)
         if path.startswith("/api/v1/terminals/") and path.endswith("/destroy"):
@@ -628,10 +824,11 @@ class ControlApplication:
             self._emit("terminal.destroyed", f"Terminal session {name} destroyed", result)
             return json_response(200, result)
         if path == "/api/v1/installs":
+            if not self._operator_request(headers):
+                return self._unauthorized()
             result = self.broker.request(
                 {
                     "action": "install",
-                    "approvalId": body.get("approvalId"),
                     "plan": body.get("plan"),
                 }
             )
@@ -710,6 +907,13 @@ class ControlApplication:
             y = self._cursor_coordinate(position, "y")
         self.showcase.follow(x, y)
 
+    @staticmethod
+    def _keep_pauses(body: dict[object, object]) -> bool:
+        value = body.get("keepPauses", False)
+        if not isinstance(value, bool):
+            raise ValidationError("keepPauses must be a boolean")
+        return value
+
     def _recording_render_finished(self, result: dict[str, object]) -> None:
         """Emit the terminal event for a background showcase render."""
         self.metrics.inc("relay_recording_renders_total")
@@ -719,7 +923,6 @@ class ControlApplication:
             self._emit("recording.failed", "Screen recording render failed", result)
 
     def _showcase_changed(self, state: dict[str, object]) -> None:
-        self.recorder.track_camera(state)
         self._emit(
             "showcase.camera",
             "Showcase camera followed the AI pointer",
@@ -739,7 +942,7 @@ class ControlApplication:
         if action == "claim":
             previous = self.lease.state()
             state = self.lease.claim_human(owner_id)
-            self.input.preempt()
+            self.input.preempt(release_all=previous.get("owner") != "human")
             if previous.get("owner") == "agent":
                 self._emit(
                     "control.preempted",
@@ -910,7 +1113,7 @@ def main() -> None:
     parser.add_argument("--height", type=int, default=int(os.environ.get("HEIGHT", "900")))
     parser.add_argument("--token-file", default="/run/ai-desktop/operator-token")
     parser.add_argument("--human-token-file", default="/run/ai-desktop/human-token")
-    parser.add_argument("--broker-socket", default="/run/ai-desktop/installer.sock")
+    parser.add_argument("--broker-socket", default="/run/relay-install/installer.sock")
     parser.add_argument("--accessibility-socket", default="/run/relay-access/a11y.sock")
     args = parser.parse_args()
     token = Path(args.token_file).read_text(encoding="utf-8").strip()
@@ -940,7 +1143,10 @@ def main() -> None:
         metrics=metrics,
         terminals=terminals,
         launcher=SocketLauncher(args.accessibility_socket),
+        storage=SocketStorage(args.accessibility_socket),
     )
+    if os.environ.get("RELAY_NATIVE") != "1":
+        install_feed.start(args.broker_socket, events)
     ControlHTTPServer((args.host, args.port), app).serve_forever()
 
 

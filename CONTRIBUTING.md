@@ -1,7 +1,7 @@
 # Contributing to Relay AI Desktop
 
 Relay sits at an awkward and interesting boundary: browser UI, Linux desktop
-plumbing, input arbitration, and a deliberately narrow privilege broker all meet
+plumbing, input arbitration, and a small root install broker all meet
 in one container. Small changes can cross several trust boundaries, so a useful
 contribution is one that explains its effect and proves the handoff still works.
 
@@ -26,9 +26,9 @@ Keep the existing boundaries visible:
 - Human takeover must remain immediate and must never create a second desktop.
 - AI input must pass through the typed API and an active lease. Do not add raw
   shell, xdotool, VNC, Docker socket, or host-mount escape hatches.
-- Package installation needs an exact, expiring, human-created approval.
-- Desktop applications must not gain access to the API capability files or broker
-  socket.
+- The install broker is the only root part the desktop user can reach. It accepts
+  validated package names, repository names, and `.deb` paths, never shell text.
+- Desktop applications must not gain access to the API capability files.
 - Persistent data belongs in `/home/desktop` or `/var/lib/relay`; image defaults
   belong in the home template.
 

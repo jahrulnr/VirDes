@@ -40,6 +40,9 @@ services:
       RELAY_OPERATOR_TOKEN: "${CONTROL_TOKEN:-test-control-token}"
       RELAY_AGENT_ID: "coddy-agent"
       RELAY_STREAMING: "${RELAY_STREAMING:-vnc}"
+      # Seconds without input before a viewer gives control back to the agent.
+      # 0 keeps control until the viewer releases it.
+      RELAY_CONTROL_IDLE_SECONDS: "${RELAY_CONTROL_IDLE_SECONDS:-300}"
       # External MCP listener (127.0.0.1:8091) for agents outside the
       # container. Requires a token of at least 16 characters.
       RELAY_MCP_EXTERNAL_LISTEN: "0.0.0.0:8091"
@@ -47,6 +50,17 @@ services:
       OPENAI_BASE_URL: "${OPENAI_BASE_URL:-https://api.openai.com/v1}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       OPENAI_MODEL: "${OPENAI_MODEL:-gpt-4o}"
+      # Storage cleanup policy (desktop/control/storage.py). Ages are
+      # seconds; byte values are bytes. RELAY_CLEANUP_ENABLED=false keeps
+      # reporting while disabling automatic deletions/evictions.
+      RELAY_CLEANUP_ENABLED: "${RELAY_CLEANUP_ENABLED:-true}"
+      RELAY_CLEANUP_INTERVAL_SECONDS: "${RELAY_CLEANUP_INTERVAL_SECONDS:-3600}"
+      RELAY_CLEANUP_SCRATCH_AGE_SECONDS: "${RELAY_CLEANUP_SCRATCH_AGE_SECONDS:-604800}"
+      RELAY_CLEANUP_TEMP_AGE_SECONDS: "${RELAY_CLEANUP_TEMP_AGE_SECONDS:-86400}"
+      RELAY_CLEANUP_CACHE_LIMIT_BYTES: "${RELAY_CLEANUP_CACHE_LIMIT_BYTES:-2147483648}"
+      RELAY_CLEANUP_LOW_FREE_BYTES: "${RELAY_CLEANUP_LOW_FREE_BYTES:-1073741824}"
+      RELAY_CLEANUP_KEPT_WARN_BYTES: "${RELAY_CLEANUP_KEPT_WARN_BYTES:-1073741824}"
+      RELAY_CLEANUP_RECENT_SECONDS: "${RELAY_CLEANUP_RECENT_SECONDS:-900}"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "/opt/relay/scripts/healthcheck.sh"]

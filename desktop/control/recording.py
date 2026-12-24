@@ -1,7 +1,8 @@
-"""FFmpeg recording with a pointer-following AI showcase camera."""
+"""FFmpeg recording with a planned camera for saved takes."""
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import signal
@@ -12,39 +13,46 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .showcase import (
-    SHOWCASE_ACTIVE_ZOOM,
-    SHOWCASE_IDLE_ZOOM,
-    SHOWCASE_TRANSITION_SECONDS,
+from .camera_plan import (
+    CELL,
+    SAMPLE_RATE,
+    Action,
+    CameraMove,
+    Plan,
+    Rect,
+    Window,
+    plan as plan_camera,
 )
 
 
 RECORDING_FRAME_RATE = 30
+MOVES_PER_FILTER = 20
 
-# FFmpeg's expression evaluator rejects nested if() chains beyond roughly
-# 90-100 calls (verified against ffmpeg 5.1 and 6.x). Each piecewise camera
-# expression is therefore capped well below that limit and long recordings
-# are rendered in bounded segments that are later concatenated.
-ZOOM_MAX_EXPRESSION_POINTS = 72
-ZOOM_KEYFRAME_PROBE_TIMEOUT_SECONDS = 60
-ZOOM_CONCAT_TIMEOUT_SECONDS = 300
-
-# Tolerances for the over-budget timeline simplification. A zoom chord
-# error of 0.01 displaces frame edges by <4 px; a 1 px crop error is
-# imperceptible next to encoder noise. Both are far tighter than the
-# uniform stride they replace, which stretched transitions by the stride.
-ZOOM_SIMPLIFY_TOLERANCE = 0.01
-CROP_SIMPLIFY_TOLERANCE = 1.0
-
-# stop() waits this long for the showcase render before returning a
-# "rendering" status. Short takes still answer "saved" in one call; longer
-# renders finish in the background and are reported through the render state.
+# stop() waits this long for the render before returning a "rendering"
+# status. Short takes still answer "saved" in one call; longer renders
+# finish in the background and are reported through the render state.
 RENDER_SYNC_GRACE_SECONDS = 25
+
+# Rendered takes keep their raw source for a while so the camera plan can
+# be tried again; older or excess sources are pruned. A raw file without a
+# timeline, or one whose timeline says "rendered": false, is a failed take
+# kept for recovery and is never pruned.
+KEEP_SOURCES = 3
+KEEP_SOURCE_SECONDS = 24 * 60 * 60
+
+# The active-window sampler runs while capturing so the planner knows which
+# rectangle was in front. It only records changes, never titles or text.
+WINDOW_SAMPLE_SECONDS = 0.5
+DESKTOP_COMMAND_TIMEOUT = 2.0
+
+# The first captured frame lands after ffmpeg starts; this bounds how far
+# the action/window log may be shifted to line up with frame zero.
+MAX_CAPTURE_OFFSET_SECONDS = 3.0
 
 
 def render_timeout_seconds(duration_seconds: float) -> int:
     """Bound rendering time while allowing long recordings to finish."""
-    return max(900, math.ceil(max(0.0, duration_seconds) * 4 + 60))
+    return max(900, int(max(0.0, duration_seconds) * 4 + 60))
 
 
 class RecordingError(Exception):
@@ -53,6 +61,10 @@ class RecordingError(Exception):
 
 class RecordingConflictError(RecordingError):
     """A recording is already active or no recording is active."""
+
+
+class RecordingNotFoundError(RecordingError):
+    """The requested kept source is no longer available."""
 
 
 @dataclass(frozen=True)
@@ -75,13 +87,15 @@ class RecordingState:
 
 @dataclass(frozen=True)
 class RenderState:
-    """Terminal-or-progress state of one showcase render job."""
+    """Terminal-or-progress state of one render job."""
 
     status: str  # "rendering" | "saved" | "failed"
     path: str | None = None
     rawPath: str | None = None
     sizeBytes: int | None = None
     durationMs: int | None = None
+    videoDurationMs: int | None = None
+    skippedMs: int | None = None
     error: str | None = None
 
     def as_dict(self) -> dict[str, object]:
@@ -94,136 +108,27 @@ class RenderState:
             payload["sizeBytes"] = self.sizeBytes
         if self.durationMs is not None:
             payload["durationMs"] = self.durationMs
+        if self.videoDurationMs is not None:
+            payload["videoDurationMs"] = self.videoDurationMs
+        if self.skippedMs is not None:
+            payload["skippedMs"] = self.skippedMs
         if self.error is not None:
             payload["error"] = self.error
         return payload
 
 
 @dataclass(frozen=True)
-class CameraKeyframe:
-    elapsed_seconds: float
-    crop_x: int
-    crop_y: int
-    zoom: float = SHOWCASE_ACTIVE_ZOOM
+class _RenderJob:
+    """Everything one render needs, from stop() or render_again()."""
 
-
-def smooth_camera_keyframes(
-    keyframes: list[CameraKeyframe],
-    *,
-    duration_seconds: float,
-) -> list[CameraKeyframe]:
-    """Sample interruptible ease-out camera motion at the recording frame rate."""
-    if not keyframes:
-        return []
-
-    recording_end = max(0.0, duration_seconds)
-    ordered = [frame for frame in keyframes if frame.elapsed_seconds <= recording_end]
-    if not ordered:
-        return []
-
-    initial = ordered[0]
-    samples = [CameraKeyframe(0.0, initial.crop_x, initial.crop_y, initial.zoom)]
-    # The crop chase retargets on every camera event, matching the live
-    # transform-origin animation. The zoom ramp only restarts when the target
-    # zoom changes, matching the CSS scale transition: re-emitting the same
-    # zoom value must not stretch the ramp across the whole pointer path.
-    pan_started = 0.0
-    pan_end = 0.0
-    pan_from = (float(initial.crop_x), float(initial.crop_y))
-    pan_to = pan_from
-    zoom_started = 0.0
-    zoom_end = 0.0
-    zoom_from = float(initial.zoom)
-    zoom_to = zoom_from
-
-    def transition_end_for(timestamp: float) -> float:
-        frame_index = math.floor(
-            (timestamp + SHOWCASE_TRANSITION_SECONDS) * RECORDING_FRAME_RATE + 0.5
-        )
-        return max(timestamp, frame_index / RECORDING_FRAME_RATE)
-
-    def eased(start: float, end: float, timestamp: float) -> float:
-        duration = end - start
-        if duration <= 0:
-            return 1.0
-        progress = min(1.0, max(0.0, (timestamp - start) / duration))
-        return 1.0 - (1.0 - progress) ** 3
-
-    def position_at(timestamp: float) -> tuple[float, float]:
-        eased_progress = eased(pan_started, pan_end, timestamp)
-        return (
-            pan_from[0] + (pan_to[0] - pan_from[0]) * eased_progress,
-            pan_from[1] + (pan_to[1] - pan_from[1]) * eased_progress,
-        )
-
-    def zoom_at(timestamp: float) -> float:
-        eased_progress = eased(zoom_started, zoom_end, timestamp)
-        return zoom_from + (zoom_to - zoom_from) * eased_progress
-
-    event_index = 1
-    last_frame_index = max(
-        0,
-        math.ceil(recording_end * RECORDING_FRAME_RATE - 1e-9) - 1,
-    )
-    motion_end = min(
-        last_frame_index / RECORDING_FRAME_RATE,
-        transition_end_for(max(0.0, ordered[-1].elapsed_seconds)),
-    )
-    final_frame_index = math.floor(motion_end * RECORDING_FRAME_RATE + 1e-9)
-    for frame_index in range(1, final_frame_index + 1):
-        timestamp = frame_index / RECORDING_FRAME_RATE
-        while (
-            event_index < len(ordered)
-            and ordered[event_index].elapsed_seconds <= timestamp
-        ):
-            event = ordered[event_index]
-            event_time = max(0.0, event.elapsed_seconds)
-            pan_from = position_at(event_time)
-            pan_to = (float(event.crop_x), float(event.crop_y))
-            pan_started = event_time
-            pan_end = transition_end_for(event_time)
-            target_zoom = float(event.zoom)
-            if target_zoom != zoom_to:
-                zoom_from = zoom_at(event_time)
-                zoom_to = target_zoom
-                zoom_started = event_time
-                zoom_end = transition_end_for(event_time)
-            event_index += 1
-
-        position = position_at(timestamp)
-        zoom = zoom_at(timestamp)
-        sample = CameraKeyframe(timestamp, round(position[0]), round(position[1]), zoom)
-        previous = samples[-1]
-        settled_on_target = (
-            event_index > 1
-            and frame_index == final_frame_index
-            and timestamp >= pan_end
-            and timestamp >= zoom_end
-        )
-        if (
-            (sample.crop_x, sample.crop_y) != (previous.crop_x, previous.crop_y)
-            or sample.zoom != previous.zoom
-            or settled_on_target
-        ):
-            samples.append(sample)
-
-    return samples
-
-
-def camera_crop(
-    width: int,
-    height: int,
-    zoom: float,
-    pivot: dict[str, int],
-) -> tuple[int, int, int, int]:
-    """Return an even crop rectangle equivalent to CSS scale around a pivot."""
-    crop_width = max(2, int(width / zoom) // 2 * 2)
-    crop_height = max(2, int(height / zoom) // 2 * 2)
-    x = round(pivot["x"] * (1 - 1 / zoom))
-    y = round(pivot["y"] * (1 - 1 / zoom))
-    x = min(width - crop_width, max(0, x))
-    y = min(height - crop_height, max(0, y))
-    return crop_width, crop_height, x, y
+    raw_path: Path
+    output_path: Path
+    timeline_path: Path | None
+    actions: list[dict[str, object]]
+    windows: list[dict[str, object]]
+    duration_seconds: float
+    duration_ms: int
+    keep_pauses: bool
 
 
 class ScreenRecorder:
@@ -240,9 +145,15 @@ class ScreenRecorder:
         self._lock = threading.RLock()
         self._process: subprocess.Popen[bytes] | None = None
         self._started_at = 0.0
+        self._ffmpeg_started = 0.0
+        self._sigint_at = 0.0
         self._raw_path: Path | None = None
         self._output_path: Path | None = None
-        self._camera_keyframes: list[CameraKeyframe] = []
+        self._timeline_path: Path | None = None
+        self._actions: list[dict[str, object]] = []
+        self._windows: list[dict[str, object]] = []
+        self._sampler_stop = threading.Event()
+        self._sampler: threading.Thread | None = None
         self._render: RenderState | None = None
         self._render_thread: threading.Thread | None = None
         self.on_render_finished: Callable[[dict[str, object]], None] | None = None
@@ -265,6 +176,7 @@ class ScreenRecorder:
     def start(self) -> RecordingState:
         with self._lock:
             self._cleanup_finished()
+            self._prune_sources()
             if self._render_active_locked() or (
                 self._process is not None and self._process.poll() is None
             ):
@@ -273,6 +185,7 @@ class ScreenRecorder:
             suffix = time.strftime("%Y%m%d-%H%M%S")
             output_path = self.output_dir / f"relay-{suffix}.mp4"
             raw_path = self.output_dir / f".relay-{suffix}.source.mp4"
+            timeline_path = self.output_dir / f".relay-{suffix}.timeline.json"
             command = [
                 "ffmpeg",
                 "-hide_banner",
@@ -292,73 +205,155 @@ class ScreenRecorder:
                 "libx264",
                 "-preset",
                 "veryfast",
+                "-crf",
+                "18",
                 "-pix_fmt",
                 "yuv420p",
                 str(raw_path),
             ]
+            self._ffmpeg_started = time.monotonic()
             self._process = subprocess.Popen(command)
-            self._started_at = time.monotonic()
+            self._started_at = self._ffmpeg_started
+            self._sigint_at = 0.0
             self._raw_path = raw_path
             self._output_path = output_path
-            self._camera_keyframes = []
+            self._timeline_path = timeline_path
+            self._actions = []
+            self._windows = []
+            self._sampler_stop = threading.Event()
+            self._sampler = threading.Thread(
+                target=self._sample_windows,
+                args=(self._sampler_stop,),
+                name="relay-window-sampler",
+                daemon=True,
+            )
+            self._sampler.start()
             self._render = None
             self._render_thread = None
             return self.state()
 
-    def track_camera(self, state: dict[str, object]) -> None:
-        """Record a camera keyframe only while X11 capture is active."""
+    def log_action(
+        self,
+        kind: str,
+        start: float,
+        end: float,
+        x: int | None = None,
+        y: int | None = None,
+    ) -> None:
+        """Record one agent action for the camera planner.
+
+        Only the kind, monotonic times, and pointer coordinates are kept;
+        typed text, key names, and window titles never reach the timeline.
+        """
         with self._lock:
             if self._process is None or self._process.poll() is not None:
                 return
-            pivot = state.get("pivot")
-            if not isinstance(pivot, dict):
-                return
-            x = pivot.get("x")
-            y = pivot.get("y")
-            if isinstance(x, bool) or not isinstance(x, int):
-                return
-            if isinstance(y, bool) or not isinstance(y, int):
-                return
-            zoom = state.get("zoom")
-            if isinstance(zoom, bool) or not isinstance(zoom, (int, float)):
-                return
-            if not math.isfinite(float(zoom)):
-                return
-            if not SHOWCASE_IDLE_ZOOM <= float(zoom) <= SHOWCASE_ACTIVE_ZOOM:
-                return
-            _, _, crop_x, crop_y = camera_crop(
-                self.width,
-                self.height,
-                float(zoom),
-                {"x": x, "y": y},
-            )
-            if self._camera_keyframes:
-                latest = self._camera_keyframes[-1]
-                if (latest.crop_x, latest.crop_y) == (crop_x, crop_y) and math.isclose(
-                    latest.zoom, float(zoom), rel_tol=0.0, abs_tol=1e-6
-                ):
-                    return
-            self._camera_keyframes.append(
-                CameraKeyframe(
-                    elapsed_seconds=max(0.0, time.monotonic() - self._started_at),
-                    crop_x=crop_x,
-                    crop_y=crop_y,
-                    zoom=float(zoom),
-                )
+            self._actions.append(
+                {
+                    "kind": kind,
+                    "start": start,
+                    "end": end,
+                    "x": x,
+                    "y": y,
+                }
             )
 
-    def stop(self, *, save: bool) -> dict[str, object]:
+    # --- Active-window sampler -------------------------------------------
+
+    def _desktop_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        env["DISPLAY"] = self.display
+        return env
+
+    def _run_desktop_command(self, command: list[str]) -> subprocess.CompletedProcess[bytes] | None:
+        try:
+            return subprocess.run(
+                command,
+                capture_output=True,
+                timeout=DESKTOP_COMMAND_TIMEOUT,
+                env=self._desktop_env(),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    def _active_window(self) -> tuple[int, int, int, int, int] | None:
+        """Id and geometry of the active window, or None without one."""
+        result = self._run_desktop_command(
+            ["xdotool", "getactivewindow", "getwindowgeometry", "--shell"]
+        )
+        if result is None or result.returncode != 0:
+            return None
+        fields = dict(
+            line.split("=", 1)
+            for line in result.stdout.decode("utf-8", "replace").splitlines()
+            if "=" in line
+        )
+        try:
+            return tuple(int(fields[name]) for name in ("WINDOW", "X", "Y", "WIDTH", "HEIGHT"))
+        except (KeyError, ValueError):
+            return None
+
+    def _visible_rect(
+        self, window: tuple[int, int, int, int, int] | None
+    ) -> tuple[int, int, int, int]:
+        """The window with its title bar, clipped to the frame; full frame without one."""
+        full = (0, 0, self.width, self.height)
+        if window is None:
+            return full
+        identifier, x, y, width, height = window
+        left = right = top = bottom = 0
+        extents = self._run_desktop_command(
+            ["xprop", "-id", str(identifier), "_NET_FRAME_EXTENTS"]
+        )
+        if extents is not None and extents.returncode == 0:
+            try:
+                values = extents.stdout.decode("utf-8", "replace").split("=", 1)[1]
+                left, right, top, bottom = (int(part) for part in values.split(",")[:4])
+            except (IndexError, ValueError):
+                left = right = top = bottom = 0
+        x0, y0 = max(0, x - left), max(0, y - top)
+        x1 = min(self.width, x + width + right)
+        y1 = min(self.height, y + height + bottom)
+        if x1 <= x0 or y1 <= y0:
+            return full
+        return x0, y0, x1 - x0, y1 - y0
+
+    def _sample_windows(self, stop: threading.Event) -> None:
+        """Log the active window whenever it changes, moves, or is resized."""
+        last_window: object = object()
+        last_rect = None
+        while True:
+            window = self._active_window()
+            if window != last_window:
+                last_window = window
+                rect = self._visible_rect(window)
+                with self._lock:
+                    if self._sampler is not threading.current_thread():
+                        return
+                    if rect != last_rect:
+                        last_rect = rect
+                        x, y, width, height = rect
+                        self._windows.append(
+                            {"at": time.monotonic(), "x": x, "y": y, "width": width, "height": height}
+                        )
+            if stop.wait(WINDOW_SAMPLE_SECONDS):
+                return
+
+    # --- Stop / render ----------------------------------------------------
+
+    def stop(self, *, save: bool, keep_pauses: bool = False) -> dict[str, object]:
         """Stop capture and save or discard it.
 
-        Saving returns once the showcase render finishes or the sync grace
-        window elapses; longer renders continue in a background thread and are
-        reported through state()["render"]. Calling stop(save=True) again while
-        a render is in flight returns the live render status instead of a 409.
+        Saving writes the action/window timeline next to the raw file and
+        renders the planned camera in the background when it takes longer
+        than the sync grace window. Calling stop(save=True) again while a
+        render is in flight returns the live render status instead of a 409.
         """
         thread: threading.Thread | None = None
         with self._lock:
-            process, raw_path, output_path, keyframes = self._stop_capture_locked()
-            if process is None or output_path is None or raw_path is None:
+            job = self._stop_capture_locked()
+            if job is None:
                 if not self._render_active_locked():
                     raise RecordingConflictError("no recording is active")
                 if not save:
@@ -367,27 +362,35 @@ class ScreenRecorder:
                     )
                 thread = self._render_thread
             else:
-                duration_ms = round((time.monotonic() - self._started_at) * 1000)
                 if not save:
-                    raw_path.unlink(missing_ok=True)
+                    job.raw_path.unlink(missing_ok=True)
                     return {"status": "discarded"}
-                if process.returncode not in (0, None) and not raw_path.exists():
+                if job.process.returncode not in (0, None) and not job.raw_path.exists():
                     raise RecordingError("recording process failed before saving")
-                if not raw_path.exists() or raw_path.stat().st_size <= 0:
+                if not job.raw_path.exists() or job.raw_path.stat().st_size <= 0:
                     raise RecordingError("recording produced an empty file")
+                duration_seconds = probe_duration_seconds(job.raw_path)
+                if duration_seconds is None or duration_seconds <= 0:
+                    raise RecordingError("recording produced an unreadable file")
+                actions, windows = self._take_log(job, duration_seconds)
+                job = _RenderJob(
+                    raw_path=job.raw_path,
+                    output_path=job.output_path,
+                    timeline_path=job.timeline_path,
+                    actions=actions,
+                    windows=windows,
+                    duration_seconds=duration_seconds,
+                    duration_ms=job.duration_ms,
+                    keep_pauses=keep_pauses,
+                )
+                self._write_timeline(job)
                 self._render = RenderState(
                     status="rendering",
-                    path=str(output_path),
-                    rawPath=str(raw_path),
-                    durationMs=duration_ms,
+                    path=str(job.output_path),
+                    rawPath=str(job.raw_path),
+                    durationMs=job.duration_ms,
                 )
-                thread = threading.Thread(
-                    target=self._finish_render,
-                    args=(raw_path, output_path, keyframes, duration_ms),
-                    daemon=True,
-                )
-                self._render_thread = thread
-                thread.start()
+                thread = self._spawn_render_locked(job)
         if thread is not None:
             thread.join(RENDER_SYNC_GRACE_SECONDS)
         with self._lock:
@@ -395,53 +398,154 @@ class ScreenRecorder:
         if render is None:
             raise RecordingConflictError("no recording is active")
         if render.status == "failed":
-            raise RecordingError(render.error or "showcase render failed")
+            raise RecordingError(render.error or "recording render failed")
         return render.as_dict()
 
-    def _finish_render(
-        self,
-        raw_path: Path,
-        output_path: Path,
-        keyframes: list[CameraKeyframe],
-        duration_ms: int,
-    ) -> None:
-        try:
-            self._render_showcase(
-                raw_path,
-                output_path,
-                keyframes,
-                duration_seconds=duration_ms / 1000,
+    def render_again(
+        self, name: str | None = None, *, keep_pauses: bool = False
+    ) -> dict[str, object]:
+        """Render a kept take again to the same output path.
+
+        `name` is the output file name (relay-YYYYMMDD-HHMMSS.mp4); None
+        picks the newest kept take. The raw source and its timeline must
+        still exist.
+        """
+        thread: threading.Thread | None = None
+        with self._lock:
+            if self._render_active_locked() or (
+                self._process is not None and self._process.poll() is None
+            ):
+                if self._process is not None and self._process.poll() is None:
+                    raise RecordingConflictError("a recording is already active")
+                raise RecordingConflictError("a recording render is still in progress")
+            source = self._find_kept_source(name)
+            if source is None:
+                raise RecordingNotFoundError(
+                    "the source of this recording is no longer kept"
+                )
+            raw_path, timeline_path, output_path, document = source
+            try:
+                actions = document["actions"]
+                windows = document["windows"]
+                duration_seconds = float(document["durationSeconds"])
+            except (KeyError, TypeError, ValueError):
+                raise RecordingNotFoundError(
+                    "the source of this recording is no longer kept"
+                ) from None
+            duration_ms = round(duration_seconds * 1000)
+            job = _RenderJob(
+                raw_path=raw_path,
+                output_path=output_path,
+                timeline_path=timeline_path,
+                actions=actions,
+                windows=windows,
+                duration_seconds=duration_seconds,
+                duration_ms=duration_ms,
+                keep_pauses=keep_pauses,
             )
-            size = output_path.stat().st_size if output_path.exists() else 0
-            if size <= 0:
-                output_path.unlink(missing_ok=True)
-                raise RecordingError("showcase render produced an empty file")
-            if size > self.MAX_BYTES:
-                output_path.unlink(missing_ok=True)
-                raise RecordingError("recording exceeded the 512 MiB limit")
-            raw_path.unlink(missing_ok=True)
-            result = RenderState(
-                status="saved",
+            self._render = RenderState(
+                status="rendering",
                 path=str(output_path),
                 rawPath=str(raw_path),
-                sizeBytes=size,
                 durationMs=duration_ms,
+            )
+            thread = self._spawn_render_locked(job)
+        if thread is not None:
+            thread.join(RENDER_SYNC_GRACE_SECONDS)
+        with self._lock:
+            render = self._render
+        if render is None:
+            raise RecordingConflictError("no recording is active")
+        if render.status == "failed":
+            raise RecordingError(render.error or "recording render failed")
+        return render.as_dict()
+
+    def _find_kept_source(
+        self, name: str | None
+    ) -> tuple[Path, Path, Path, dict[str, object]] | None:
+        """Locate a raw source plus its timeline, newest first when unnamed."""
+        candidates: list[tuple[float, Path, Path, Path, dict[str, object]]] = []
+        for raw_path in self.output_dir.glob(".relay-*.source.mp4"):
+            timeline_path = raw_path.with_name(
+                raw_path.name[: -len(".source.mp4")] + ".timeline.json"
+            )
+            if not timeline_path.is_file():
+                continue
+            try:
+                document = json.loads(timeline_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            stamp = raw_path.name[len(".relay-") : -len(".source.mp4")]
+            output_name = f"relay-{stamp}.mp4"
+            if name is not None and output_name != name:
+                continue
+            output_path = self.output_dir / output_name
+            candidates.append(
+                (timeline_path.stat().st_mtime, raw_path, timeline_path, output_path, document)
+            )
+        if not candidates:
+            return None
+        candidates.sort(key=lambda entry: entry[0], reverse=True)
+        _, raw_path, timeline_path, output_path, document = candidates[0]
+        return raw_path, timeline_path, output_path, document
+
+    def _spawn_render_locked(self, job: _RenderJob) -> threading.Thread:
+        thread = threading.Thread(
+            target=self._finish_render,
+            args=(job,),
+            daemon=True,
+        )
+        self._render_thread = thread
+        thread.start()
+        return thread
+
+    def _finish_render(self, job: _RenderJob) -> None:
+        skipped_ms: int | None = None
+        video_ms: int | None = None
+        try:
+            plan = self._plan_for(job)
+            skipped_ms = (
+                round(sum(end - start for start, end in plan.skips) * 1000)
+                if plan is not None
+                else 0
+            )
+            self._render_video(job, plan)
+            size = job.output_path.stat().st_size if job.output_path.exists() else 0
+            if size <= 0:
+                job.output_path.unlink(missing_ok=True)
+                raise RecordingError("recording render produced an empty file")
+            if size > self.MAX_BYTES:
+                job.output_path.unlink(missing_ok=True)
+                raise RecordingError("recording exceeded the 512 MiB limit")
+            duration = probe_duration_seconds(job.output_path)
+            if duration is not None and duration > 0:
+                video_ms = round(duration * 1000)
+            self._mark_timeline_rendered(job.timeline_path)
+            self._prune_sources()
+            result = RenderState(
+                status="saved",
+                path=str(job.output_path),
+                rawPath=str(job.raw_path),
+                sizeBytes=size,
+                durationMs=job.duration_ms,
+                videoDurationMs=video_ms,
+                skippedMs=skipped_ms,
             )
         except RecordingError as error:
             result = RenderState(
                 status="failed",
-                path=str(output_path),
-                rawPath=str(raw_path),
-                durationMs=duration_ms,
+                path=str(job.output_path),
+                rawPath=str(job.raw_path),
+                durationMs=job.duration_ms,
                 error=str(error),
             )
         except Exception as error:
             result = RenderState(
                 status="failed",
-                path=str(output_path),
-                rawPath=str(raw_path),
-                durationMs=duration_ms,
-                error=f"showcase render failed: {error}",
+                path=str(job.output_path),
+                rawPath=str(job.raw_path),
+                durationMs=job.duration_ms,
+                error=f"recording render failed: {error}",
             )
         with self._lock:
             self._render = result
@@ -452,379 +556,258 @@ class ScreenRecorder:
             except Exception:
                 pass
 
-    def _render_showcase(
-        self,
-        raw_path: Path,
-        output_path: Path,
-        keyframes: list[CameraKeyframe],
-        *,
-        duration_seconds: float,
-    ) -> None:
-        """Render the pointer-following camera in bounded FFmpeg segments.
+    # --- Planning ---------------------------------------------------------
 
-        Each segment's zoompan expressions stay under the evaluator's nesting
-        limit, so long recordings with heavy pointer activity no longer fail
-        with "Missing ')' or too many args". Segments are trimmed from the raw
-        capture with exact frame bounds and concatenated losslessly.
-        """
-        motion = smooth_camera_keyframes(
-            keyframes,
-            duration_seconds=duration_seconds,
-        )
-        if not motion:
-            motion = [CameraKeyframe(0.0, 0, 0, SHOWCASE_IDLE_ZOOM)]
-        points = self._timeline_points(motion, duration_seconds)
-        recording_end_frame = max(
-            points[-1][0] + 1,
-            math.ceil(max(0.0, duration_seconds) * RECORDING_FRAME_RATE - 1e-9),
-        )
-
-        chunk_paths: list[Path] = []
-        list_path = output_path.with_name(f".{output_path.stem}.chunks.txt")
-        rendering_path = output_path.with_name(f".{output_path.stem}.rendering.mp4")
-        keyframe_frames: list[float] | None = None
+    def _plan_for(self, job: _RenderJob) -> Plan | None:
+        """Build the camera plan; a failure renders the plain full frame."""
         try:
-            for segment_index in range(0, len(points), ZOOM_MAX_EXPRESSION_POINTS):
-                segment = points[segment_index : segment_index + ZOOM_MAX_EXPRESSION_POINTS]
-                start_frame = segment[0][0]
-                end_frame = (
-                    points[segment_index + ZOOM_MAX_EXPRESSION_POINTS][0]
-                    if segment_index + ZOOM_MAX_EXPRESSION_POINTS < len(points)
-                    else recording_end_frame
+            actions = [
+                Action(
+                    kind=str(entry.get("kind", "other")),
+                    start=float(entry["start"]),
+                    end=float(entry["end"]),
+                    x=entry.get("x") if isinstance(entry.get("x"), int) else None,
+                    y=entry.get("y") if isinstance(entry.get("y"), int) else None,
                 )
-                if end_frame <= start_frame:
-                    end_frame = start_frame + 1
-                start_seconds = start_frame / RECORDING_FRAME_RATE
-                duration = (end_frame - start_frame) / RECORDING_FRAME_RATE
-
-                # ffprobe rescans the whole capture per call; probe once and
-                # reuse it now that long timelines render many segments.
-                if keyframe_frames is None and start_frame > 0:
-                    keyframe_frames = self._probe_keyframes(raw_path)
-                seek_seconds = self._seek_before(
-                    keyframe_frames or [],
-                    start_frame,
-                    duration,
+                for entry in job.actions
+            ]
+            windows = [
+                Window(
+                    at=float(entry["at"]),
+                    rect=Rect(
+                        float(entry["x"]),
+                        float(entry["y"]),
+                        float(entry["width"]),
+                        float(entry["height"]),
+                    ),
                 )
-                trim_start = start_seconds - seek_seconds
-                trim_end = trim_start + duration
-                chunk_target = output_path.with_name(
-                    f".{output_path.stem}.chunk{segment_index}.mp4"
-                )
-                chunk_paths.append(chunk_target)
-                filter_graph = self._segment_filter_graph(
-                    segment,
-                    start_frame,
-                    trim_start,
-                    trim_end,
-                )
-                command = [
-                    "ffmpeg",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-ss",
-                    f"{seek_seconds:.6f}",
-                    "-i",
-                    str(raw_path),
-                    "-vf",
-                    filter_graph,
-                    "-t",
-                    f"{trim_end:.6f}",
-                    "-an",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-pix_fmt",
-                    "yuv420p",
-                    str(chunk_target),
-                ]
-                subprocess.run(
-                    command,
-                    check=True,
-                    timeout=render_timeout_seconds(duration),
-                )
-                if not chunk_target.exists() or chunk_target.stat().st_size <= 0:
-                    raise RecordingError(
-                        "showcase render failed; raw capture retained for recovery"
-                    )
-
-            list_path.write_text(
-                "".join(f"file '{path.as_posix()}'\n" for path in chunk_paths),
-                encoding="utf-8",
+                for entry in job.windows
+            ]
+            changes = self._screen_changes(job.raw_path, job.duration_seconds)
+            return plan_camera(
+                actions,
+                windows,
+                changes,
+                duration=job.duration_seconds,
+                width=self.width,
+                height=self.height,
+                keep_pauses=job.keep_pauses,
             )
+        except Exception as error:
+            print(f"recording: camera plan failed: {error}", flush=True)
+            return None
+
+    def _screen_changes(self, raw_path: Path, duration_seconds: float) -> list[set[int]]:
+        """Grid cells that changed, one set per sampled frame."""
+        columns = self.width // CELL
+        rows = self.height // CELL
+        frame_bytes = columns * rows
+        command = [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(raw_path),
+            "-vf",
+            (
+                f"fps={SAMPLE_RATE},scale={columns}:{rows}:flags=area,"
+                "format=gray,tblend=all_mode=difference,"
+                "lut=y='if(gte(val,8),255,0)'"
+            ),
+            "-f",
+            "rawvideo",
+            "-",
+        ]
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        changes: list[set[int]] = []
+        assert process.stdout is not None
+        try:
+            while True:
+                frame = process.stdout.read(frame_bytes)
+                if len(frame) < frame_bytes:
+                    break
+                changed = any(frame)
+                changes.append(
+                    {index for index, value in enumerate(frame) if value} if changed else set()
+                )
+        finally:
+            process.stdout.close()
+            try:
+                process.wait(timeout=render_timeout_seconds(duration_seconds))
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if process.returncode != 0 or not changes:
+            # Without this, a failed comparison would look like a still screen.
+            raise RecordingError("the take could not be compared")
+        return changes
+
+    # --- Render ------------------------------------------------------------
+
+    def _render_video(self, job: _RenderJob, plan: Plan | None) -> None:
+        """Render one ffmpeg pass: skip pauses, apply the camera path."""
+        rendering_path = job.output_path.with_name(f".{job.output_path.stem}.rendering.mp4")
+        script_path = job.output_path.with_name(f".{job.output_path.stem}.filter.txt")
+        try:
+            graph = self._filter_graph(plan)
+            script_path.write_text(graph + "\n", encoding="utf-8")
+            command = [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                str(job.raw_path),
+                "-filter_script:v",
+                str(script_path),
+                "-r",
+                str(RECORDING_FRAME_RATE),
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "20",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(rendering_path),
+            ]
             subprocess.run(
-                [
-                    "ffmpeg",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-f",
-                    "concat",
-                    "-safe",
-                    "0",
-                    "-i",
-                    str(list_path),
-                    "-c",
-                    "copy",
-                    "-movflags",
-                    "+faststart",
-                    str(rendering_path),
-                ],
+                command,
                 check=True,
-                timeout=ZOOM_CONCAT_TIMEOUT_SECONDS,
+                timeout=render_timeout_seconds(job.duration_seconds),
             )
         except (OSError, subprocess.SubprocessError):
             rendering_path.unlink(missing_ok=True)
             raise RecordingError(
-                "showcase render failed; raw capture retained for recovery"
+                "recording render failed; raw capture retained for recovery"
             ) from None
         finally:
-            for path in chunk_paths:
-                path.unlink(missing_ok=True)
-            list_path.unlink(missing_ok=True)
-
+            script_path.unlink(missing_ok=True)
         if not rendering_path.exists() or rendering_path.stat().st_size <= 0:
             rendering_path.unlink(missing_ok=True)
             raise RecordingError(
-                "showcase render failed; raw capture retained for recovery"
+                "recording render failed; raw capture retained for recovery"
             )
-        rendering_path.replace(output_path)
+        rendering_path.replace(job.output_path)
 
-    @staticmethod
-    def _timeline_points(
-        motion: list[CameraKeyframe],
-        duration_seconds: float,
-    ) -> list[tuple[int, float, int, int]]:
-        """Collapse eased motion to (frame, zoom, x, y) samples.
-
-        Two fidelity rules keep the rendered camera at live-transition speed:
-        settled spans get a hold anchor just before motion resumes (the ramp
-        expressions interpolate linearly, so an unanchored gap would smear
-        the next transition backwards), and over-budget timelines are
-        simplified by interpolation error instead of a uniform stride that
-        used to stretch every transition.
-        """
-        points: list[tuple[int, float, int, int]] = []
-        for frame in motion:
-            frame_index = max(0, round(frame.elapsed_seconds * RECORDING_FRAME_RATE))
-            sample = (frame_index, float(frame.zoom), frame.crop_x, frame.crop_y)
-            if points and points[-1][0] == frame_index:
-                points[-1] = sample
-            else:
-                points.append(sample)
-        if not points:
-            points.append((0, SHOWCASE_IDLE_ZOOM, 0, 0))
-        if points[0][0] != 0:
-            points.insert(0, (0, points[0][1], points[0][2], points[0][3]))
-        points = ScreenRecorder._hold_anchors(points)
-        if len(points) > ZOOM_MAX_EXPRESSION_POINTS:
-            points = ScreenRecorder._simplify_points(
-                points,
-                zoom_tolerance=ZOOM_SIMPLIFY_TOLERANCE,
-                crop_tolerance=CROP_SIMPLIFY_TOLERANCE,
+    def _filter_graph(self, plan: Plan | None) -> str:
+        parts = [f"fps={RECORDING_FRAME_RATE}"]
+        if plan is not None and plan.skips:
+            terms = "+".join(
+                f"between(n,{round(start * RECORDING_FRAME_RATE)},"
+                f"{round(end * RECORDING_FRAME_RATE) - 1})"
+                for start, end in plan.skips
             )
-        return points
+            parts.append(f"select='not({terms})'")
+            parts.append(f"setpts=N/{RECORDING_FRAME_RATE}/TB")
+        if plan is not None and self._needs_perspective(plan):
+            parts.extend(_camera_filters(plan))
+        return ",".join(parts)
 
-    @staticmethod
-    def _hold_anchors(
-        points: list[tuple[int, float, int, int]],
-    ) -> list[tuple[int, float, int, int]]:
-        """Pin a settled value until the frame before motion resumes.
-
-        The piecewise-linear ramp expressions interpolate between consecutive
-        points, so without an anchor a (deduplicated) hold of N frames would
-        be rendered as a slow drift into the next transition.
-        """
-        anchored: list[tuple[int, float, int, int]] = []
-        for index, point in enumerate(points):
-            if index > 0:
-                previous = anchored[-1]
-                if point[0] - previous[0] > 1 and point[1:] != previous[1:]:
-                    anchored.append(
-                        (point[0] - 1, previous[1], previous[2], previous[3])
-                    )
-            anchored.append(point)
-        return anchored
-
-    @staticmethod
-    def _simplify_points(
-        points: list[tuple[int, float, int, int]],
-        *,
-        zoom_tolerance: float,
-        crop_tolerance: float,
-    ) -> list[tuple[int, float, int, int]]:
-        """Drop samples a linear chord reproduces within tight tolerances.
-
-        Unlike the old uniform stride, this preserves every ramp: eased
-        transitions curve too sharply to survive a chord check, so they keep
-        their per-frame samples, while steady pans and holds collapse.
-        The result may still exceed the per-expression budget; segmentation
-        bounds each rendered chunk instead of stretching motion.
-        """
-        if len(points) <= 2:
-            return points
-        kept = [points[0]]
-        anchor = 0
-        while anchor < len(points) - 1:
-            far = anchor + 1
-            probe = anchor + 2
-            while probe < len(points) and ScreenRecorder._chord_within(
-                points,
-                anchor,
-                probe,
-                zoom_tolerance=zoom_tolerance,
-                crop_tolerance=crop_tolerance,
-            ):
-                far = probe
-                probe += 1
-            kept.append(points[far])
-            anchor = far
-        return kept
-
-    @staticmethod
-    def _chord_within(
-        points: list[tuple[int, float, int, int]],
-        start: int,
-        end: int,
-        *,
-        zoom_tolerance: float,
-        crop_tolerance: float,
-    ) -> bool:
-        """True when every interior sample stays on the start→end chord."""
-        frame_start, zoom_start, x_start, y_start = points[start]
-        frame_end, zoom_end, x_end, y_end = points[end]
-        span = frame_end - frame_start
-        if span <= 0:
-            return False
-        for index in range(start + 1, end):
-            frame, zoom, x, y = points[index]
-            progress = (frame - frame_start) / span
-            if abs(zoom_start + (zoom_end - zoom_start) * progress - zoom) > zoom_tolerance:
-                return False
-            if abs(x_start + (x_end - x_start) * progress - x) > crop_tolerance:
-                return False
-            if abs(y_start + (y_end - y_start) * progress - y) > crop_tolerance:
-                return False
-        return True
-
-    def _segment_filter_graph(
-        self,
-        segment: list[tuple[int, float, int, int]],
-        start_frame: int,
-        trim_start: float,
-        trim_end: float,
-    ) -> str:
-        """Build trim + zoompan with chunk-local expressions and linear ramps."""
-        local = [(frame - start_frame, zoom, x, y) for frame, zoom, x, y in segment]
-        zoom_expression = ScreenRecorder._ramp_expression(
-            [(frame, zoom) for frame, zoom, _, _ in local]
-        )
-        x_expression = ScreenRecorder._ramp_expression(
-            [(frame, x) for frame, _, x, _ in local]
-        )
-        y_expression = ScreenRecorder._ramp_expression(
-            [(frame, y) for frame, _, _, y in local]
-        )
-        zoompan = (
-            f"zoompan=z='{zoom_expression}':x='{x_expression}':y='{y_expression}':"
-            f"d=1:s={self.width}x{self.height}:fps={RECORDING_FRAME_RATE}"
-        )
-        return (
-            f"trim=start={trim_start:.6f}:end={trim_end:.6f},"
-            f"setpts=PTS-STARTPTS,{zoompan}"
+    def _needs_perspective(self, plan) -> bool:
+        """Moves need the camera; a non-full-frame opening needs a static crop."""
+        if plan.moves:
+            return True
+        opening = plan.opening
+        return not (
+            abs(opening.x) <= 0.001
+            and abs(opening.y) <= 0.001
+            and abs(opening.width - self.width) <= 0.001
+            and abs(opening.height - self.height) <= 0.001
         )
 
-    @staticmethod
-    def _ramp_expression(points: list[tuple[int, float]]) -> str:
-        """Piecewise linear expression: if(lt(on,F),v+(dv)*(on-f)/d,next)."""
-        if not points:
-            return "0"
-        segments: list[str] = []
-        for index in range(len(points) - 1):
-            frame, value = points[index]
-            next_frame, next_value = points[index + 1]
-            step = next_frame - frame
-            if step <= 0:
-                continue
-            delta = next_value - value
-            segments.append(
-                f"if(lt(on,{next_frame}),{value:.2f}+({delta:.2f})*(on-{frame})/{step},"
-            )
-        return "".join(segments) + f"{points[-1][1]:.2f}" + ")" * len(segments)
+    # --- Timeline ----------------------------------------------------------
 
-    @staticmethod
-    def _probe_keyframes(raw_path: Path) -> list[float]:
-        """Return absolute keyframe times (seconds) of the raw capture."""
+    def _write_timeline(self, job: _RenderJob) -> None:
+        """Persist actions and window rectangles next to the raw file."""
+        if job.timeline_path is None:
+            return
+        document = {
+            "version": 1,
+            "width": self.width,
+            "height": self.height,
+            "durationSeconds": round(job.duration_seconds, 3),
+            "rendered": False,
+            "actions": job.actions,
+            "windows": job.windows,
+        }
         try:
-            result = subprocess.run(
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-select_streams",
-                    "v:0",
-                    "-skip_frame",
-                    "nokey",
-                    "-show_entries",
-                    "frame=pts_time",
-                    "-of",
-                    "csv=p=0",
-                    str(raw_path),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=ZOOM_KEYFRAME_PROBE_TIMEOUT_SECONDS,
-                check=False,
+            job.timeline_path.write_text(
+                json.dumps(document, separators=(",", ":")), encoding="utf-8"
             )
-        except (OSError, subprocess.SubprocessError, ValueError):
-            return []
-        frames: list[float] = []
-        for line in result.stdout.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                frames.append(float(line))
-            except ValueError:
-                continue
-        return sorted(frames)
+        except OSError as error:
+            print(f"recording: timeline write failed: {error}", flush=True)
+
+    def _take_log(
+        self, take: _StoppedTake, duration_seconds: float
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        """Actions and windows in seconds from the first captured frame."""
+        # ffmpeg needs a moment before it captures the first frame.
+        offset = (self._sigint_at - self._ffmpeg_started) - duration_seconds
+        first_frame = self._ffmpeg_started + min(MAX_CAPTURE_OFFSET_SECONDS, max(0.0, offset))
+
+        def take_time(value: float) -> float:
+            return round(max(0.0, value - first_frame), 3)
+
+        actions = [
+            {**entry, "start": take_time(entry["start"]), "end": take_time(entry["end"])}
+            for entry in take.actions
+        ]
+        windows = [
+            {**entry, "at": take_time(entry["at"]) if index else 0.0}
+            for index, entry in enumerate(take.windows)
+        ]
+        return actions, windows
 
     @staticmethod
-    def _seek_before(
-        keyframe_frames: list[float],
-        start_frame: int,
-        segment_duration: float,
-    ) -> float:
-        """Choose an exact (keyframe-aligned) seek point for a segment start.
+    def _mark_timeline_rendered(timeline_path: Path | None) -> None:
+        if timeline_path is None or not timeline_path.is_file():
+            return
+        try:
+            document = json.loads(timeline_path.read_text(encoding="utf-8"))
+            document["rendered"] = True
+            timeline_path.write_text(
+                json.dumps(document, separators=(",", ":")), encoding="utf-8"
+            )
+        except (OSError, json.JSONDecodeError):
+            pass
 
-        Falls back to the exact start when there is no usable keyframe, so the
-        trim offset never exceeds the segment itself.
-        """
-        start_seconds = start_frame / RECORDING_FRAME_RATE
-        usable = [
-            frame
-            for frame in keyframe_frames
-            if frame <= start_seconds + 1e-9
-            and start_seconds - frame < segment_duration - 1 / RECORDING_FRAME_RATE
-        ]
-        if not usable:
-            return start_seconds
-        return max(usable)
+    # --- Source pruning ------------------------------------------------------
+
+    def _prune_sources(self) -> None:
+        """Drop rendered sources that are old or beyond the newest few."""
+        try:
+            entries: list[tuple[float, Path, Path]] = []
+            for raw_path in self.output_dir.glob(".relay-*.source.mp4"):
+                timeline_path = raw_path.with_name(
+                    raw_path.name[: -len(".source.mp4")] + ".timeline.json"
+                )
+                if not timeline_path.is_file():
+                    continue
+                try:
+                    document = json.loads(timeline_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if document.get("rendered") is not True:
+                    continue
+                entries.append((timeline_path.stat().st_mtime, raw_path, timeline_path))
+            entries.sort(key=lambda entry: entry[0], reverse=True)
+            cutoff = time.time() - KEEP_SOURCE_SECONDS
+            for index, (mtime, raw_path, timeline_path) in enumerate(entries):
+                if mtime < cutoff or index >= KEEP_SOURCES:
+                    raw_path.unlink(missing_ok=True)
+                    timeline_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    # --- Recovery / cleanup ---------------------------------------------------
 
     def recovery_info(self) -> dict[str, object]:
-        """Return raw recording file status without stopping anything.
-
-        Used when a showcase render fails so the agent can recover the raw
-        capture file instead of losing the recording entirely. While a
-        capture is live this reports the growing raw file; after stop() it
-        reports the raw file tracked by the in-flight or failed render. The
-        downloadPath is served by the control API (operator token) so the
-        raw file can be fetched without docker cp.
-        """
+        """Return raw recording file status without stopping anything."""
         with self._lock:
             active = self._process is not None and self._process.poll() is None
             raw_path = self._raw_path
@@ -851,26 +834,36 @@ class ScreenRecorder:
             self._process = None
             self._raw_path = None
             self._output_path = None
-            self._camera_keyframes = []
+            self._timeline_path = None
+            self._actions = []
+            self._windows = []
+            self._stop_sampler()
 
-    def _stop_capture_locked(
-        self,
-    ) -> tuple[
-        subprocess.Popen[bytes] | None,
-        Path | None,
-        Path | None,
-        list[CameraKeyframe],
-    ]:
+    def _stop_sampler(self) -> None:
+        # Do not wait: the sampler needs the lock the caller holds, and it stops
+        # logging as soon as it is no longer the current sampler.
+        self._sampler_stop.set()
+        self._sampler = None
+
+    def _stop_capture_locked(self) -> _StoppedTake | None:
+        """SIGINT ffmpeg and gather the take's log; None when idle."""
+        self._stop_sampler()
         if self._process is None:
-            return None, None, None, []
+            return None
         process = self._process
         raw_path = self._raw_path
         output_path = self._output_path
-        keyframes = list(self._camera_keyframes)
+        timeline_path = self._timeline_path
+        actions = list(self._actions)
+        windows = list(self._windows)
+        duration_ms = round((time.monotonic() - self._started_at) * 1000)
         self._process = None
         self._raw_path = None
         self._output_path = None
-        self._camera_keyframes = []
+        self._timeline_path = None
+        self._actions = []
+        self._windows = []
+        self._sigint_at = time.monotonic()
         if process.poll() is None:
             process.send_signal(signal.SIGINT)
             try:
@@ -878,4 +871,106 @@ class ScreenRecorder:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=2)
-        return process, raw_path, output_path, keyframes
+        return _StoppedTake(
+            process=process,
+            raw_path=raw_path,
+            output_path=output_path,
+            timeline_path=timeline_path,
+            actions=actions,
+            windows=windows,
+            duration_ms=duration_ms,
+        )
+
+
+@dataclass(frozen=True)
+class _StoppedTake:
+    process: subprocess.Popen[bytes]
+    raw_path: Path
+    output_path: Path
+    timeline_path: Path | None
+    actions: list[dict[str, object]]
+    windows: list[dict[str, object]]
+    duration_ms: int
+
+
+def probe_duration_seconds(path: Path) -> float | None:
+    """Container duration of a media file via ffprobe, or None."""
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "csv=p=0",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=DESKTOP_COMMAND_TIMEOUT * 15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        return float(result.stdout.strip())
+    except ValueError:
+        return None
+
+
+def _camera_filters(plan: Plan) -> list[str]:
+    """The camera path as perspective filters, which sample at subpixel positions.
+
+    FFmpeg refuses very long expressions, so each filter handles a few moves and
+    is active only for its own part of the video.
+    """
+    filters = []
+    opening = plan.opening
+    first_frame = 0
+    for index in range(0, max(1, len(plan.moves)), MOVES_PER_FILTER):
+        moves = plan.moves[index : index + MOVES_PER_FILTER]
+        following = plan.moves[index + MOVES_PER_FILTER : index + MOVES_PER_FILTER + 1]
+        last_frame = (
+            math.ceil(following[0].start * RECORDING_FRAME_RATE) - 1 if following else None
+        )
+        text = f"perspective={_camera_path(opening, moves)}"
+        if first_frame or last_frame is not None:
+            text += (
+                f":enable='between(n,{first_frame},{last_frame})'"
+                if last_frame is not None
+                else f":enable='gte(n,{first_frame})'"
+            )
+            first_frame = (last_frame or 0) + 1
+        filters.append(text)
+        if moves:
+            opening = moves[-1].view
+    return filters
+
+
+def _camera_path(opening: Rect, moves: list[CameraMove]) -> str:
+    """Smoothstep between views, as a flat sum with one term for each move."""
+
+    def path(side: str) -> str:
+        text = f"{getattr(opening, side):.3f}"
+        current = opening
+        for move in moves:
+            delta = getattr(move.view, side) - getattr(current, side)
+            current = move.view
+            if abs(delta) < 0.001:
+                continue
+            start = move.start * RECORDING_FRAME_RATE
+            span = (move.end - move.start) * RECORDING_FRAME_RATE
+            text += (
+                f"+({delta:.3f})*(st(0,clip((on-{start:.2f})/{span:.2f},0,1))*0"
+                "+ld(0)*ld(0)*(3-2*ld(0)))"
+            )
+        return text
+
+    x, y, width, height = (path(side) for side in ("x", "y", "width", "height"))
+    return (
+        f"x0='{x}':y0='{y}':x1='{x}+{width}':y1='{y}':"
+        f"x2='{x}':y2='{y}+{height}':x3='{x}+{width}':y3='{y}+{height}':"
+        "interpolation=cubic:sense=source:eval=frame"
+    )

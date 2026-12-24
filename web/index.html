@@ -41,6 +41,11 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 3 12.5 8.2-6.1 1.3-3.1 5.2L5 3Z"/></svg>
         <span>Take control</span>
       </button>
+
+      <div class="idle-notice" id="idle-notice" hidden>
+        <p id="idle-notice-text"></p>
+        <button class="drawer-close" id="idle-notice-dismiss" type="button" aria-label="Dismiss message">×</button>
+      </div>
     </main>
 
     <aside class="sidebar-reopen" id="sidebar-reopen" hidden>
@@ -156,20 +161,15 @@
             <pre id="activity-log" aria-live="polite"></pre>
           </details>
 
-          <details class="approval-panel">
-            <summary>Install an application</summary>
-            <p class="panel-copy">Creates a short-lived approval for one exact install plan.</p>
-            <form id="approval-form">
-              <label for="install-kind">Source</label>
-              <select id="install-kind" name="kind">
-                <option value="apt">APT repository</option>
-                <option value="deb">Local .deb file</option>
-              </select>
-              <label for="install-value" id="install-value-label">Package names</label>
-              <input id="install-value" name="value" type="text" autocomplete="off" placeholder="firefox-esr jq" required>
-              <button class="approve-action" type="submit">Approve exact plan</button>
-              <output id="approval-output" aria-live="polite"></output>
-            </form>
+          <details class="storage-panel" id="storage-panel">
+            <summary>Disk usage</summary>
+            <p id="storage-status" role="status">Loading disk usage...</p>
+            <dl id="storage-usage"></dl>
+            <div class="tool-actions">
+              <button type="button" class="drawer-tool" id="storage-preview">Preview cleanup</button>
+              <button type="button" class="drawer-tool" id="storage-run">Clean now</button>
+            </div>
+            <pre id="storage-result" hidden></pre>
           </details>
 
           <footer class="drawer-footer">

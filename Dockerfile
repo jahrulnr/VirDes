@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
 
+ARG MISE_VERSION=2026.12.16
+
 FROM golang:1.25-bookworm AS computer-mcp-build
 
 WORKDIR /src/computer-mcp
@@ -28,6 +30,8 @@ ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 WORKDIR /opt/playwright-mcp
 RUN npm init --yes >/dev/null \
     && npm install --omit=dev --ignore-scripts "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}"
+
+FROM jdxcode/mise:${MISE_VERSION} AS mise
 
 FROM debian:bookworm-slim
 
@@ -101,6 +105,14 @@ RUN if [ "$INSTALL_SELKIES" = "true" ]; then \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
+# extrepo gets its own layer: it is only needed for `relay-install repo:NAME`
+# and must not invalidate the big cached apt layer above.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends extrepo \
+    && sed -i 's/^# - /- /' /etc/extrepo/config.yaml \
+    && grep -qx -- '- non-free' /etc/extrepo/config.yaml \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --gid 1000 desktop \
     && groupadd --gid 1001 relayapi \
     && groupadd --gid 1002 relayaccess \
@@ -110,8 +122,8 @@ RUN groupadd --gid 1000 desktop \
     && useradd --uid 1002 --gid coddy --groups desktop --no-create-home --home-dir /var/lib/coddy --shell /usr/sbin/nologin coddy \
     && install -d -o desktop -g desktop /home/desktop/Downloads /home/desktop/Desktop /home/desktop/workspace \
     && install -d -o coddy -g coddy -m 0700 /var/lib/coddy \
-    && install -d -o coddy -g coddy -m 0750 /opt/relay-agent/skills/os-operator \
-    && install -d /etc/relay /opt/relay/control /opt/relay/broker /opt/relay/web /usr/share/licenses/coddy
+    && install -d -o coddy -g coddy -m 0750 /opt/relay-agent/skills/virtual-desktop \
+    && install -d /etc/relay /etc/mise /opt/relay/control /opt/relay/broker /opt/relay/web /usr/share/licenses/coddy
 
 COPY --from=computer-mcp-build /out/relay-computer-mcp /usr/local/bin/relay-computer-mcp
 COPY --from=coddy-build /out/coddy /usr/local/bin/coddy
@@ -119,23 +131,31 @@ COPY --from=coddy-build /src/coddy/LICENSE /usr/share/licenses/coddy/LICENSE
 COPY --from=playwright-mcp-build /usr/local/bin/node /usr/local/bin/node
 COPY --from=playwright-mcp-build /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=playwright-mcp-build /opt/playwright-mcp /opt/playwright-mcp
+COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 COPY desktop/control/ /opt/relay/control/
 COPY desktop/broker/ /opt/relay/broker/
 COPY desktop/config/supervisord.conf /etc/supervisor/supervisord.conf
 COPY desktop/config/nginx.conf /etc/nginx/nginx.conf
 COPY desktop/config/playwright.json /etc/relay/playwright.json
 COPY desktop/config/playwright-init.ts /etc/relay/playwright-init.ts
+COPY desktop/config/cleanup-npmrc /etc/relay/cleanup-npmrc
+COPY desktop/config/chromium-relay /etc/chromium.d/relay
+COPY desktop/config/desktop-profile.sh /etc/profile.d/relay-desktop.sh
+COPY desktop/config/mise.toml /etc/mise/config.toml
 COPY desktop/scripts/ /opt/relay/scripts/
 COPY desktop/home/ /opt/relay/home-template/
 COPY web/ /opt/relay/web/
 COPY --chown=coddy:coddy agent/config.yaml /etc/coddy/config.yaml
-COPY --chown=coddy:coddy agent/skills/os-operator/SKILL.md /opt/relay-agent/skills/os-operator/SKILL.md
+COPY --chown=coddy:coddy plugin/skills/virtual-desktop/ /opt/relay-agent/skills/virtual-desktop/
+COPY plugin/skills/virtual-desktop/ /opt/relay/home-template/.agents/skills/virtual-desktop/
 
-RUN chmod 0755 /opt/relay/scripts/*.sh /opt/relay/control/*.py /opt/relay/broker/*.py \
-    /opt/relay/home-template/.agents/skills/os-operator/scripts/*.py \
+RUN chmod 0755 /opt/relay/scripts/*.sh /opt/relay/scripts/relayctl.py \
+    /opt/relay/control/*.py /opt/relay/broker/*.py \
     && chown -R desktop:desktop /opt/relay/web \
     && ln -sfn ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -sfn ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && ln -sfn /opt/relay/broker/relay_install.py /usr/local/bin/relay-install \
+    && ln -sfn /opt/relay/scripts/relayctl.py /usr/local/bin/relayctl \
     && rm -rf /etc/supervisor/conf.d \
     && rm -f /etc/nginx/sites-enabled/default
 

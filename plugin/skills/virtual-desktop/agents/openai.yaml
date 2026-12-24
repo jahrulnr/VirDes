@@ -1,0 +1,4 @@
+interface:
+  display_name: "Virtual Desktop"
+  short_description: "Build, run, and demo apps in the shared Relay desktop"
+  default_prompt: "Use $virtual-desktop to do this task in the Relay desktop."

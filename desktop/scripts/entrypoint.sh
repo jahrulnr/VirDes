@@ -1,6 +1,13 @@
 #!/bin/sh
 set -eu
 
+# x11vnc walks every possible file descriptor for each new viewer. Some Docker
+# hosts allow about a billion, and the live view then never connects.
+relay_nofile=$(ulimit -Sn)
+if [ "$relay_nofile" = unlimited ] || [ "$relay_nofile" -gt 65536 ]; then
+  ulimit -Sn 65536
+fi
+
 /opt/relay/scripts/validate-config.sh
 /opt/relay/scripts/project-setup.sh
 
@@ -8,10 +15,14 @@ install -d -m 0710 -o desktop -g relayapi /run/user/1000
 install -d -m 0710 -o desktop -g relayapi /run/user/1000/at-spi
 install -d -m 0750 -o relayapi -g relayapi /run/user/1000/relay-tmux
 install -d -m 0750 -o root -g relayapi /run/ai-desktop
+install -d -m 0750 -o root -g relayaccess /run/relay-install
+install -d -m 0755 -o root -g root /var/log/relay-install
+install -d -m 0755 -o desktop -g desktop /var/log/relay-install/mise
 install -d -m 0770 -o root -g relayaccess /run/relay-access
 install -d -m 0700 -o desktop -g desktop /run/relay-vnc
 install -d -m 1777 -o root -g root /tmp/.X11-unix
 install -d -m 0700 -o root -g root /var/lib/relay
+install -d -m 0750 -o desktop -g desktop /var/log/relay-storage
 install -d -m 0700 -o coddy -g coddy /var/lib/coddy
 install -d -m 0755 -o desktop -g desktop /home/desktop/Downloads /home/desktop/Desktop /home/desktop/workspace
 install -d -m 0755 -o desktop -g desktop \
@@ -32,7 +43,9 @@ if [ ! -e /home/desktop/.relay-xfce-v2 ]; then
   touch /home/desktop/.relay-xfce-v2
 fi
 install -d -m 0755 /home/desktop/.agents/skills
-cp -a /opt/relay/home-template/.agents/skills/os-operator \
+rm -rf /home/desktop/.agents/skills/os-operator \
+  /home/desktop/.agents/skills/virtual-desktop
+cp -a /opt/relay/home-template/.agents/skills/virtual-desktop \
   /home/desktop/.agents/skills/
 
 if [ ! -e /home/desktop/.relay-initialized ]; then
@@ -74,7 +87,7 @@ python3 /opt/relay/scripts/configure-chromium-profile.py
 
 if [ "${RESTORE_INSTALLS:-true}" = true ] && [ -s /var/lib/relay/install-manifest.json ]; then
   if ! python3 /opt/relay/broker/restore_installs.py; then
-    echo "Warning: one or more approved install plans could not be restored" >&2
+    echo "Warning: one or more install plans could not be restored" >&2
   fi
 fi
 
