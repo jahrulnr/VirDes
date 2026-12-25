@@ -16,12 +16,12 @@ Run these commands on the user's computer.
    - Connection refused: it is not running. Continue with step 2.
 
 2. Find the Relay repository, the folder whose `compose.yaml` has a `desktop` service
-   with the image `relay-ai-desktop:local`. Ask the user if it is not obvious.
+   with the image `relay-ai-desktop:local`, or a released image in `RELAY_IMAGE`. Ask the user if it is not obvious.
 
 3. See whether the image exists:
 
    ```bash
-   docker image inspect relay-ai-desktop:local --format '{{.Created}}'
+   docker image inspect "${RELAY_IMAGE:-relay-ai-desktop:local}" --format '{{.Created}}'
    ```
 
    - It exists: start the desktop with `docker compose up -d` in that repository. If

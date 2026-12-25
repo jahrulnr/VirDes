@@ -15,7 +15,7 @@ assert set(config["services"]) == {"desktop"}, "community build must use one con
 environment = config["services"]["desktop"]["environment"]
 assert len(environment["VNC_PASSWORD"]) >= 8, "default VNC_PASSWORD must be at least 8 characters"
 assert len(environment["CONTROL_TOKEN"]) >= 12, "default CONTROL_TOKEN must be at least 12 characters"
-assert len(environment["CODDY_HTTP_TOKEN"]) >= 16
+assert len(environment["RELAY_MCP_TOKEN"]) >= 16, "default MCP token must be at least 16 characters"
 desktop = config["services"]["desktop"]
 assert not desktop.get("volumes"), "default compose must not mount volumes"
 assert not config.get("volumes"), "default compose must not declare volumes"
@@ -28,11 +28,10 @@ config = json.load(sys.stdin)
 mounts = config["services"]["desktop"].get("volumes") or []
 pairs = sorted((m.get("source"), m.get("target")) for m in mounts)
 assert pairs == [
-    ("coddy-state", "/var/lib/coddy"),
     ("desktop-home", "/home/desktop"),
     ("desktop-state", "/var/lib/relay"),
 ], pairs
-assert set(config.get("volumes") or {}) == {"desktop-home", "desktop-state", "coddy-state"}
+assert set(config.get("volumes") or {}) == {"desktop-home", "desktop-state"}
 '
   relay_project_dir=$(mktemp -d)
   relay_empty_env="$relay_project_dir/empty.env"
@@ -66,11 +65,10 @@ mounts = config["services"]["desktop"].get("volumes") or []
 pairs = sorted((m.get("type"), m.get("source"), m.get("target")) for m in mounts)
 assert pairs == [
     ("bind", sys.argv[1], "/home/desktop/workspace/host-project"),
-    ("volume", "coddy-state", "/var/lib/coddy"),
     ("volume", "desktop-home", "/home/desktop"),
     ("volume", "desktop-state", "/var/lib/relay"),
 ], pairs
-assert set(config.get("volumes") or {}) == {"desktop-home", "desktop-state", "coddy-state"}
+assert set(config.get("volumes") or {}) == {"desktop-home", "desktop-state"}
 ' "$relay_project_dir"
   RELAY_PROJECT_PATH="$relay_project_dir" RELAY_DESKTOP_UID=12345 RELAY_DESKTOP_GID=12346 \
     docker compose --env-file "$relay_empty_env" -f compose.yaml -f compose.project.yaml config --format json | python3 -c '
@@ -94,9 +92,17 @@ text = pathlib.Path("compose.yaml").read_text()
 assert "127.0.0.1:3000:8080" in text
 assert re.search(r"VNC_PASSWORD:.*testtest", text)
 assert re.search(r"CONTROL_TOKEN:.*test-control-token", text)
-assert "CODDY_HTTP_TOKEN" in text
+assert "MCP_AUTH_TOKEN" in text
 print("compose.yaml fixtures checked without docker")
 '
+fi
+sh -n tests/pull-check.sh
+python3 -m py_compile tests/integration-check.py
+rg -q 'org.opencontainers.image.version="\$RELAY_VERSION"' Dockerfile
+rg -q 'RELAY_IMAGE:-relay-ai-desktop:local' compose.yaml
+if rg -n 'VNC_PASSWORD|_TOKEN' Dockerfile; then
+  echo "no password or token belongs in the image" >&2
+  exit 1
 fi
 if rg -n '^VOLUME' Dockerfile; then
   echo "image must not declare VOLUME; the writable layer is the default store" >&2
@@ -108,11 +114,9 @@ if rg -n '^\s*(#\s*)?volumes:' compose.yaml; then
 fi
 rg -q 'desktop-home:/home/desktop' compose.persist.yaml
 rg -q 'desktop-state:/var/lib/relay' compose.persist.yaml
-rg -q 'coddy-state:/var/lib/coddy' compose.persist.yaml
 rg -q '^volumes:' compose.persist.yaml
 rg -q '^  desktop-home:' compose.persist.yaml
 rg -q '^  desktop-state:' compose.persist.yaml
-rg -q '^  coddy-state:' compose.persist.yaml
 rg -q 'host-project' compose.project.yaml
 rg -q 'create_host_path: false' compose.project.yaml
 rg -q 'RELAY_PROJECT_MOUNT' compose.project.yaml
@@ -135,17 +139,17 @@ if rg -n 'chown -R desktop:desktop /home/desktop' desktop/scripts/entrypoint.sh 
   echo "recursive home chown must not traverse the project mount" >&2
   exit 1
 fi
-VNC_PASSWORD=test CONTROL_TOKEN=test-control-token CODDY_HTTP_TOKEN=test-coddy-http-token-change-me \
+VNC_PASSWORD=test CONTROL_TOKEN=test-control-token \
   desktop/scripts/validate-config.sh >/dev/null 2>&1 && {
     echo "short VNC_PASSWORD unexpectedly passed validation" >&2
     exit 1
   }
-VNC_PASSWORD=testtest CONTROL_TOKEN=test CODDY_HTTP_TOKEN=test-coddy-http-token-change-me \
+VNC_PASSWORD=testtest CONTROL_TOKEN=test \
   desktop/scripts/validate-config.sh >/dev/null 2>&1 && {
     echo "short CONTROL_TOKEN unexpectedly passed validation" >&2
     exit 1
   }
-VNC_PASSWORD=testtest CONTROL_TOKEN=test-control-token CODDY_HTTP_TOKEN=test-coddy-http-token-change-me \
+VNC_PASSWORD=testtest CONTROL_TOKEN=test-control-token \
   desktop/scripts/validate-config.sh
 
 for relay_script in desktop/scripts/*.sh tests/*.sh; do
@@ -159,13 +163,17 @@ fi
 
 rg -q '127.0.0.1:3000:8080' compose.yaml
 rg -q '127.0.0.1:8091:8091' compose.yaml
-rg -q 'RELAY_MCP_EXTERNAL_LISTEN: "0.0.0.0:8091"' compose.yaml
+rg -q 'RELAY_MCP_EXTERNAL_LISTEN:-0.0.0.0:8091' desktop/scripts/entrypoint.sh
 rg -q 'MCP_AUTH_TOKEN' compose.yaml .env.example
 rg -q 'NewExternalHTTPHandler' computer-mcp/internal/mcpserver/server.go
 rg -q 'RELAY_MCP_EXTERNAL_LISTEN requires RELAY_MCP_TOKEN' computer-mcp/cmd/server/main.go
 rg -q 'RELAY_MCP_EXTERNAL_LISTEN requires RELAY_MCP_TOKEN' desktop/scripts/validate-config.sh
 rg -q 'Content-Security-Policy' desktop/config/nginx.conf
 rg -q 'X-Content-Type-Options' desktop/config/nginx.conf
+for relay_nginx in desktop/config/nginx.conf desktop/config/nginx-native.conf; do
+  rg -qF 'frame-ancestors $relay_frame_ancestors;' "$relay_nginx"
+  rg -qF 'X-Frame-Options $relay_frame_options always' "$relay_nginx"
+done
 rg -Uq 'location ~ \\.mjs\$ \{[^}]*default_type application/javascript;' desktop/config/nginx.conf
 rg -q '^user=relayapi$' desktop/config/supervisord.conf
 rg -q '^COPY desktop/home/ /opt/relay/home-template/$' Dockerfile
@@ -205,30 +213,31 @@ if rg -n 'nodejs' Dockerfile; then
   echo "Debian nodejs must not be installed; Node comes from the Playwright stage" >&2
   exit 1
 fi
+test "$(rg -c 'expires -1;' desktop/config/nginx.conf)" = 2
 rg -q 'Downloads/recordings' desktop/scripts/entrypoint.sh
 rg -q 'chown desktop:relayaccess /home/desktop/Downloads/recordings' desktop/scripts/entrypoint.sh
 rg -q 'chmod 2770 /home/desktop/Downloads/recordings' desktop/scripts/entrypoint.sh
+rg -q 'Downloads/screenshots' desktop/scripts/entrypoint.sh
 rg -q 'chgrp relayaccess /home/desktop/Downloads' desktop/scripts/entrypoint.sh
 rg -q '0751' desktop/scripts/entrypoint.sh
-rg -q '^directory=/home/desktop/workspace$' desktop/config/supervisord.conf
 rg -q -- '-dpi 80' desktop/config/supervisord.conf desktop/scripts/run-native.sh
 if rg -n -- '-dpi 96' desktop/config/supervisord.conf desktop/scripts/run-native.sh; then
   echo "Xvfb logical DPI must use the compact 80 DPI profile" >&2
   exit 1
 fi
-rg -q 'aria-controls="control-drawer"' web/index.html
-rg -q 'aria-controls="agent-drawer"' web/index.html
-rg -q 'data-agent-open' web/index.html web/app.js web/styles.css
-rg -q 'X-Human-Control-Token' desktop/control/agent_gateway.py
+rg -q 'aria-controls="sidebar"' web/index.html
+rg -q 'data-sidebar-open' web/index.html web/app.js web/styles.css
+rg -q 'X-Human-Control-Token' web/app.js
 rg -q 'plugin/skills/ ' Dockerfile
 rg -q 'REVIEW' computer-mcp/internal/mcpserver/server.go
-rg -q '2ba0ec9cc531e31954c2565b2984d92d4bc890d3' compose.yaml Dockerfile
+rg -qF 'mux.Handle("/mcp", mcpserver.NewExternalHTTPHandler(service, token))' computer-mcp/cmd/server/main.go
+rg -qF 'mux.Handle("/playwright/mcp", mcpserver.BearerAuth(browser, token))' computer-mcp/cmd/server/main.go
+rg -q 'func healthMux' computer-mcp/cmd/server/main.go
+rg -q 'func mcpMux' computer-mcp/cmd/server/main.go
+rg -q '"mcp-agent"' computer-mcp/cmd/server/main.go
 rg -q '^\[program:computer-mcp\]$' desktop/config/supervisord.conf
-rg -q '^\[program:coddy\]$' desktop/config/supervisord.conf
 rg -q '^\[program:playwright-mcp\]$' desktop/config/supervisord.conf
 rg -q 'PLAYWRIGHT_MCP_VERSION' Dockerfile compose.yaml
-rg -q 'name: playwright' agent/config.yaml
-rg -qF 'url: "http://127.0.0.1:8090/playwright/mcp"' agent/config.yaml
 rg -q '127.0.0.1' desktop/scripts/start-playwright.sh
 rg -q 'cdpEndpoint.*127.0.0.1:9222' desktop/config/playwright.json
 rg -Uq 'initPage[\s\S]*playwright-init.ts' desktop/config/playwright.json
@@ -237,12 +246,13 @@ if rg -n 'userDataDir|launchOptions|executablePath|contextOptions' desktop/confi
   exit 1
 fi
 rg -q 'COPY desktop/config/chromium-relay /etc/chromium.d/relay' Dockerfile
+rg -q 'COPY desktop/config/chromium-policy.json /etc/chromium/policies/recommended/relay.json' Dockerfile
+rg -q '"PasswordManagerEnabled": false' desktop/config/chromium-policy.json
 rg -q 'remote-debugging-address=127.0.0.1' desktop/config/chromium-relay
 rg -q 'remote-debugging-port=9222' desktop/config/chromium-relay
 rg -q 'user-data-dir=/home/desktop/.config/chromium' desktop/config/chromium-relay
 rg -q 'force-renderer-accessibility' desktop/config/chromium-relay
-rg -q 'window-size=1100,680' desktop/config/chromium-relay
-rg -qF 'mux.Handle("/playwright/mcp", browser)' computer-mcp/cmd/server/main.go
+rg -q 'profiles.py chromium-flags' desktop/config/chromium-relay
 rg -qF 'BearerAuth(browser, token)' computer-mcp/cmd/server/main.go
 rg -q 'NewPlaywrightProxy' computer-mcp/internal/mcpserver/playwright.go
 rg -q 'func \(c \*Client\) Lease' computer-mcp/internal/relay/client.go
@@ -269,14 +279,24 @@ if rg -n 'showcase_zoom|/api/v1/showcase/zoom' \
   computer-mcp/internal/mcpserver/server.go \
   computer-mcp/internal/computer/service.go \
   computer-mcp/internal/relay/client.go \
-  desktop/control agent; then
+  desktop/control; then
   echo "showcase camera must stay automatic and out of the agent tool surface" >&2
   exit 1
 fi
 rg -q 'pointerOrigin' web/zoom.mjs web/app.js
-rg -q 'TEXT_DELAY_MS = 110' desktop/control/input_controller.py
-rg -q 'textDeltaRunes = 12' computer-mcp/internal/computer/service.go
-rg -q 'actionSettleDelayMS = 180' computer-mcp/internal/computer/service.go
+# The profiles are the one source of these values; the Go service reads them over HTTP.
+rg -q 'character_ms=110' desktop/control/profiles.py
+rg -q '"/api/v1/profile"' computer-mcp/internal/relay/client.go
+if rg -n 'textDeltaRunes|actionSettleDelayMS|moveDelayMS|\bTEXT_DELAY_MS|SHOWCASE_ACTIVE_ZOOM|SHOWCASE_WINDOW' \
+  computer-mcp desktop web -g '!*_test.go'; then
+  echo "profile values belong in desktop/control/profiles.py only" >&2
+  exit 1
+fi
+# The agent may read the profile, not change it.
+if rg -n 'MethodPost, "/api/v1/profile"' computer-mcp; then
+  echo "only a person switches the profile" >&2
+  exit 1
+fi
 rg -q 'splitTextDeltas' computer-mcp/internal/computer/service.go
 if rg -n 'lease-warning|renew-lease|Control lease expiring soon' web; then
   echo "lease expiry warning must stay out of the observer viewport" >&2
@@ -290,7 +310,7 @@ if rg -n 'connection-(dot|label|chip)|mode-banner|lease-countdown|showcaseZoomLe
   echo "removed session badges must not leave dead UI state in the web client" >&2
   exit 1
 fi
-rg -q 'class="sidebar-session"' web/index.html
+rg -q 'class="sidebar"' web/index.html
 rg -q 'class="sidebar-reopen"' web/index.html
 rg -q 'class="control-pill take-control"' web/index.html
 rg -q 'Ready for the next task\.' web/start-page/index.html
@@ -307,10 +327,10 @@ rg -q 'body\[data-owner="human-self"\].*observer-shield.*display: none' web/styl
 rg -Uq '\.observer-shield \{[^}]*cursor: default;' web/styles.css
 rg -q 'document.body.dataset.owner' web/app.js
 rg -q 'id="shortcuts-dialog"' web/index.html
-rg -q 'id="new-agent-session"' web/index.html
-rg -q 'id="collapse-agent"' web/index.html
-rg -q 'aria-label="Collapse sidebar"' web/index.html
-rg -q 'aria-label="Expand sidebar"' web/index.html
+rg -q 'id="collapse-sidebar"' web/index.html
+rg -q 'id="open-sidebar"' web/index.html
+rg -q 'aria-label="Hide sidebar"' web/index.html
+rg -q 'aria-label="Show sidebar"' web/index.html
 rg -q 'runtime_status' computer-mcp/internal/mcpserver/server.go
 rg -q 'path == "/api/v1/events"' desktop/control/api.py
 rg -q 'events/stream' desktop/control/api.py
@@ -333,9 +353,22 @@ rg -q 'Name: +"terminal"' computer-mcp/internal/mcpserver/server.go
 rg -q 'RENDER_STATUS' computer-mcp/internal/mcpserver/server.go
 rg -q 'RENDER_AGAIN' computer-mcp/internal/mcpserver/server.go
 rg -q 'api/v1/screenshots/' desktop/control/api.py
-rg -q 'RELAY_STREAMING' compose.yaml
+rg -q 'api/v1/ui/observe' desktop/control/api.py
+rg -q 'api/v1/ui/resolve' desktop/control/api.py
+rg -q 'OBSERVE_AGAIN' desktop/control/api.py
 rg -q 'location = /metrics' desktop/config/nginx.conf
-rg -q 'location /selkies/' desktop/config/nginx.conf
+if rg -qi selkies . --glob '!docs/ARCHITECTURE.md' --glob '!docs/decisions/**' --glob '!tests/static-checks.sh'; then
+  echo "selkies references remain outside docs/ARCHITECTURE.md and docs/decisions/" >&2
+  exit 1
+fi
+if rg -i 'coddy|openai' . --glob '!docs/decisions/**' --glob '!docs/ARCHITECTURE.md' --glob '!README.md' --glob '!tests/static-checks.sh'; then
+  echo "coddy/openai references remain outside docs/decisions/, docs/ARCHITECTURE.md, and README.md" >&2
+  exit 1
+fi
+if rg -l 'import pyatspi' desktop/ | rg -v 'a11y_service\.py|a11y_snapshot\.py'; then
+  echo "pyatspi imports must stay inside the a11y adapter modules" >&2
+  exit 1
+fi
 rg -q 'id="recording-toggle"' web/index.html
 if rg -n 'id="start-recording"|id="stop-recording"|id="reconnect"|id="copy-session-id"|id="disconnect"|id="session-meta"' web/index.html; then
   echo "desktop controls must use the compact stateful actions" >&2
@@ -343,8 +376,6 @@ if rg -n 'id="start-recording"|id="stop-recording"|id="reconnect"|id="copy-sessi
 fi
 rg -q 'id="activity-log"' web/index.html
 rg -q 'EventSource\("/api/v1/events/stream"\)' web/app.js
-rg -qF -- '--addr 127.0.0.1' desktop/scripts/start-selkies.sh
-rg -q 'connectSelkies' web/app.js
 rg -q 'RELAY_NATIVE_DISPLAY:-99' desktop/scripts/run-native.sh
 rg -q 'native-smoke' Makefile
 if rg -n 'TODO|\[TODO' plugin; then
@@ -362,10 +393,19 @@ rg -q -- '--no-sandbox' desktop/scripts/start-desktop.sh && {
 
 if command -v node >/dev/null 2>&1; then
   node --check web/app.js
-  node --check web/agent-view.mjs
+  node --check web/clipboard.mjs
   node --check web/desktop-keyboard.mjs
+  node --check web/embed.mjs
+  node --check web/view.js
+  node --check web/evidence.mjs
+  node --check web/files.mjs
+  node --check web/previews.mjs
+  node --check web/handoff.mjs
+  node --check web/choice.mjs
+  node --check web/profile.mjs
+  node --check web/takeover.mjs
   node --check web/idle-control.mjs
-  node --test tests/web-agent-view.test.mjs tests/web-desktop-keyboard.test.mjs tests/web-idle-control.test.mjs tests/web-shell.test.mjs tests/web-zoom.test.mjs
+  node --test tests/web-clipboard.test.mjs tests/web-desktop-keyboard.test.mjs tests/web-embed.test.mjs tests/web-evidence.test.mjs tests/web-files.test.mjs tests/web-handoff.test.mjs tests/web-idle-control.test.mjs tests/web-previews.test.mjs tests/web-profile.test.mjs tests/web-shell.test.mjs tests/web-zoom.test.mjs
 fi
 
 echo "Static checks passed"

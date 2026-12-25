@@ -2,6 +2,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -26,6 +27,7 @@ from desktop.control.recording import (
     RecordingError,
     RecordingNotFoundError,
     ScreenRecorder,
+    VIDEO_COLORS,
     _RenderJob,
     render_timeout_seconds,
 )
@@ -107,6 +109,61 @@ class ScreenRecorderTests(unittest.TestCase):
         self.assertEqual(command[command.index("-crf") + 1], "18")
         self.assertTrue(command[-1].endswith("/.relay-test.source.mp4"))
         self.assertTrue(state.outputPath.endswith("/relay-test.mp4"))
+
+    def test_a_pause_stops_the_capture_process_and_resume_continues_it(self):
+        recorder = ScreenRecorder(width=800, height=600)
+        recorder.output_dir = self.output_dir
+        self.assertFalse(recorder.pause())
+        _, process = self.start_recording(recorder)
+        self.assertTrue(recorder.pause())
+        self.assertFalse(recorder.pause())
+        self.assertTrue(recorder.state().as_dict()["paused"])
+        self.assertTrue(recorder.resume())
+        self.assertFalse(recorder.resume())
+        self.assertNotIn("paused", recorder.state().as_dict())
+        self.assertEqual([action["kind"] for action in recorder._actions], ["takeover"])
+        self.assertEqual(
+            [call.args[0] for call in process.send_signal.call_args_list],
+            [signal.SIGSTOP, signal.SIGCONT],
+        )
+
+    def test_a_take_saved_during_a_pause_ends_before_the_pause(self):
+        recorder = ScreenRecorder(width=800, height=600)
+        recorder.output_dir = self.output_dir
+        _, process = self.start_recording(recorder)
+        raw_path = recorder._raw_path
+        raw_path.write_bytes(b"raw" * 16)
+        recorder.pause()
+        recorder._ffmpeg_started = recorder._paused_at - 2.0
+        with (
+            patch(
+                "desktop.control.recording.subprocess.run", side_effect=self.run_for("30.0")
+            ) as run,
+            patch(
+                "desktop.control.recording.subprocess.Popen",
+                side_effect=self.popen_for(process),
+            ),
+        ):
+            recorder.stop(save=True)
+        cut = next(c.args[0] for c in run.call_args_list if "copy" in c.args[0])
+        self.assertEqual(cut[cut.index("-t") + 1], "1.800")
+        self.assertEqual(
+            [call.args[0] for call in process.send_signal.call_args_list],
+            [signal.SIGSTOP, signal.SIGINT, signal.SIGCONT],
+        )
+
+    def test_a_take_that_cannot_be_cut_at_the_pause_is_removed(self):
+        recorder = ScreenRecorder(width=800, height=600)
+        recorder.output_dir = self.output_dir
+        self.start_recording(recorder)
+        raw_path = recorder._raw_path
+        raw_path.write_bytes(b"raw" * 16)
+        recorder.pause()
+        recorder._ffmpeg_started = recorder._paused_at
+        with patch("desktop.control.recording.subprocess.run", side_effect=self.run_for()):
+            with self.assertRaisesRegex(RecordingError, "nothing was saved"):
+                recorder.stop(save=True)
+        self.assertFalse(raw_path.exists())
 
     def test_log_action_is_a_noop_without_a_capture(self):
         recorder = ScreenRecorder(width=800, height=600)
@@ -412,13 +469,13 @@ class ScreenRecorderTests(unittest.TestCase):
         self.assertIn("perspective=", graph)
 
         full_frame = Plan(opening=frame, moves=[], skips=[])
-        self.assertEqual(recorder._filter_graph(full_frame), "fps=30")
+        self.assertEqual(recorder._filter_graph(full_frame), f"fps=30,{VIDEO_COLORS}")
 
         # A zoomed opening with no moves still needs the static crop.
         cropped = Plan(opening=zoomed, moves=[], skips=[])
         self.assertIn("perspective=", recorder._filter_graph(cropped))
 
-        self.assertEqual(recorder._filter_graph(None), "fps=30")
+        self.assertEqual(recorder._filter_graph(None), f"fps=30,{VIDEO_COLORS}")
 
     def test_visible_rect_applies_frame_extents_and_clips(self):
         recorder = ScreenRecorder(width=800, height=600)
@@ -769,6 +826,34 @@ class RealFfmpegRenderTests(unittest.TestCase):
             self.assertLess(max(pixels[:3]), 60)
             self.assertGreater(min(pixels[3:]), 200)
 
+    @staticmethod
+    def _colors(path):
+        return subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=color_range,color_space,color_transfer,color_primaries",
+             "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, check=True, timeout=60,
+        ).stdout.strip()
+
+    def test_the_capture_keeps_the_colors_of_the_screen(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            recorder = ScreenRecorder(width=320, height=240)
+            command = recorder._capture_command(Path(temp_dir, "take.mp4"))
+            # The same command, with a red picture in place of the screen.
+            source = command.index("x11grab")
+            command[source:command.index("-an")] = [
+                "lavfi", "-i", "color=c=0xCA3C3C:size=320x240:rate=30:duration=0.2,format=bgr0",
+            ]
+            subprocess.run(command, check=True, timeout=60)
+            self.assertEqual(self._colors(command[-1]), "tv,bt709,bt709,bt709")
+            pixel = subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", command[-1], "-frames:v", "1", "-vf",
+                 "scale=1:1:in_color_matrix=bt709,format=rgb24", "-f", "rawvideo", "-"],
+                capture_output=True, check=True, timeout=60,
+            ).stdout
+            for value, wanted in zip(pixel, (0xCA, 0x3C, 0x3C), strict=True):
+                self.assertLessEqual(abs(value - wanted), 3)
+
     def test_long_move_path_renders_with_real_ffmpeg(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             directory = Path(temp_dir)
@@ -818,6 +903,7 @@ class RealFfmpegRenderTests(unittest.TestCase):
             )
             duration = float(probe.stdout.strip())
             self.assertAlmostEqual(duration, 24.0, delta=0.2)
+            self.assertEqual(self._colors(output_path), "tv,bt709,bt709,bt709")
             # Odd moves return to the full frame; even ones hold the close view.
             for number in (0, 19, 20, 21, 99, 118):
                 view = moves[number].view

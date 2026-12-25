@@ -82,7 +82,9 @@ class Action:
     """One agent action.
 
     `kind` is move, click, drag, type, key, scroll, or other. A `note` marks a
-    moment the agent acted without telling where, such as a browser tool call.
+    moment the agent acted without telling where, such as a browser tool call. A
+    `takeover` is the time a person had control: the capture was paused, so the
+    screen stands still in it.
     """
 
     kind: str
@@ -228,6 +230,7 @@ def _find_pauses(
     pages: list[float],
     duration: float,
 ) -> list[tuple[float, float]]:
+    takeovers = {(action.start, action.end) for action in actions if action.kind == "takeover"}
     silent = {(action.start, action.end) for action in actions if action.kind in {"note", "other"}}
     busy = [(action.start, action.end, True) for action in actions]
     busy += [
@@ -260,6 +263,8 @@ def _find_pauses(
             skip = (still_since + hold, start - lead)
             if skip[1] - skip[0] >= MIN_SKIP:
                 skips.append(skip)
+        if (start, end) in takeovers and end - start >= MIN_SKIP:
+            skips.append((start, end))
         still_since = max(still_since, end)
     return skips
 
@@ -287,7 +292,7 @@ def _find_beats(
     # A pointer path is many small moves, and typing arrives in small pieces.
     moves = _merge([action for action in actions if action.kind == "move"], "move", 0.2)
     acts = _merge(
-        [action for action in actions if action.kind not in {"move", "note"}], "type", 1.0
+        [action for action in actions if action.kind not in {"move", "note", "takeover"}], "type", 1.0
     )
     clicked: Rect | None = None
     for index, act in enumerate(acts):

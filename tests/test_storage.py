@@ -1619,7 +1619,7 @@ class StorageApiTests(unittest.TestCase):
                 return {}
 
         class _Launcher:
-            def open_url(self, url):
+            def open_url(self, url, window):
                 return {}
 
             def browser_status(self):

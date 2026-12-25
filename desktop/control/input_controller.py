@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .domain import ConflictError, ControlLease, ValidationError
+from .profiles import DEFAULT_PROFILE, PROFILES, Pace
 
 
 def _split_by_ascii(text: str) -> list[tuple[bool, str]]:
@@ -94,11 +95,11 @@ RELEASE_ALL_COMMAND = [
 class InputController:
     BUTTONS = {"left": "1", "middle": "2", "right": "3"}
     KEY_PATTERN = re.compile(r"^[A-Za-z0-9_]+$")
-    TEXT_DELAY_MS = 110
+    MAX_TEXT_DELAY_MS = 200
     # The xdotool version in the desktop image halves --delay once for key-down
-    # and once again for key-up. Double the wire value to keep the effective
-    # inter-character delay at the user-facing 110 ms target.
-    XDOTOOL_TEXT_DELAY_MS = TEXT_DELAY_MS * 2
+    # and once again for key-up. Double the wire value to keep the wanted time
+    # between two characters.
+    XDOTOOL_DELAY_FACTOR = 2
 
     # Canonical X11 keysyms xdotool accepts. Names outside this map (after
     # alias resolution) are rejected instead of being silently ignored by
@@ -169,6 +170,8 @@ class InputController:
         self.height = height
         self.runner = runner
         self.lease = lease
+        # The control API replaces this with the pace of the active profile.
+        self.pace: Callable[[], Pace] = lambda: PROFILES[DEFAULT_PROFILE].pace
         self._state_lock = threading.Lock()
         self._generation = 0
         self._held_buttons: set[str] = set()
@@ -459,6 +462,14 @@ class InputController:
         value = action.get("text")
         if not isinstance(value, str) or not 1 <= len(value) <= 4096:
             raise ValidationError("text must contain between 1 and 4096 characters")
+        delay = action.get("delayMs", self.pace().character_ms)
+        if (
+            isinstance(delay, bool)
+            or not isinstance(delay, int)
+            or not 1 <= delay <= self.MAX_TEXT_DELAY_MS
+        ):
+            raise ValidationError(f"delayMs must be between 1 and {self.MAX_TEXT_DELAY_MS}")
+        wire_delay = str(delay * self.XDOTOOL_DELAY_FACTOR)
         commands: list[list[str]] = []
         for ascii_run, chunk in _split_by_ascii(value):
             if ascii_run:
@@ -468,7 +479,7 @@ class InputController:
                         "type",
                         "--clearmodifiers",
                         "--delay",
-                        str(self.XDOTOOL_TEXT_DELAY_MS),
+                        wire_delay,
                         "--",
                         chunk,
                     ]
@@ -482,7 +493,7 @@ class InputController:
                         "key",
                         "--clearmodifiers",
                         "--delay",
-                        str(self.XDOTOOL_TEXT_DELAY_MS),
+                        wire_delay,
                         *keysyms,
                     ]
                 )

@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -151,10 +152,29 @@ func TestNormalizeComputerArgumentsLeavesStringsUntouched(t *testing.T) {
 }
 
 func TestUnknownComputerArgument(t *testing.T) {
-	if got := unknownComputerArgument(json.RawMessage(`{"action":"screenshot","bogus":1}`)); got != "bogus" {
-		t.Fatalf("unknown argument = %q", got)
+	for raw, want := range map[string]string{
+		`{"action":"screenshot","bogus":1}`:                                `"bogus"`,
+		`{"actions":[{"action":"wait"},{"action":"key","keys":["Tab"]}]}`:  `"keys" in action 2`,
+		`{"action":"screenshot","coordinate":[1,2]}`:                       "",
+		`{"actions":[{"action":"wait"}],"settle_ms":0,"screenshot":false}`: "",
+	} {
+		err := unknownComputerArgument(json.RawMessage(raw))
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: error = %v, want %q", raw, err, want)
+		}
 	}
-	if got := unknownComputerArgument(json.RawMessage(`{"action":"screenshot","coordinate":[1,2]}`)); got != "" {
-		t.Fatalf("unexpected unknown argument %q", got)
+}
+
+func TestNormalizeComputerArgumentsRewritesActionLists(t *testing.T) {
+	want := `{"actions":[{"action":"left_click","coordinate":[4,5]}],"screenshot":false,"settle_ms":250}`
+	for _, raw := range []string{
+		`{"actions":[{"action":"left_click","coordinate":["4","5"]}],"screenshot":"false","settle_ms":"250"}`,
+		`{"actions":{"item":{"action":"left_click","coordinate":{"x":4,"y":5}}},"screenshot":"False","settle_ms":{"item":"250"}}`,
+		`{"actions":{"action":"left_click","coordinate":[[4,5]]},"screenshot":false,"settle_ms":250}`,
+		`{"actions":"[{\"action\":\"left_click\",\"coordinate\":[4,5]}]","screenshot":false,"settle_ms":250}`,
+	} {
+		if got := string(normalizeComputerArguments(json.RawMessage(raw))); got != want {
+			t.Errorf("%s\n got %s\nwant %s", raw, got, want)
+		}
 	}
 }

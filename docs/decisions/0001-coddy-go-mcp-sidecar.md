@@ -1,6 +1,6 @@
 # ADR 0001: Pin Coddy and isolate computer use behind a Go MCP sidecar
 
-- Status: superseded by [ADR 0002](0002-single-container-community-runtime.md)
+- Status: superseded by [ADR 0002](0002-single-container-community-runtime.md) for deployment and [ADR 0003](0003-external-agents-only.md) for the agent
 - Date: 2026-08-11
 
 ## Context

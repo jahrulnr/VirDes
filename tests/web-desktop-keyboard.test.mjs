@@ -39,13 +39,14 @@ class FakeKeyboard {
   }
 }
 
-function setup() {
+function setup(options = {}) {
   const field = Object.assign(new EventTarget(), { value: "" });
   const sent = [];
   connectDesktopKeyboard(field, {
     createKeyboard: (target) => new FakeKeyboard(target),
     lookup,
     sendKey: (keysym, _code, down) => sent.push(`${down ? "+" : "-"}${keysym}`),
+    ...options,
   });
   const fire = (type, detail = {}) => {
     const event = Object.assign(new Event(type, { cancelable: true }), {
@@ -138,4 +139,72 @@ test("losing the focus lets go of every key, and typing works afterwards", () =>
 test("a browser paste is ignored because the desktop has its own clipboard", () => {
   const { fire } = setup();
   assert.equal(fire("paste").defaultPrevented, true);
+});
+
+const PASTE = [`+${CTRL}`, "+118", "-118", `-${CTRL}`];
+const pasteEvent = (text) => ({ clipboardData: { getData: () => text } });
+const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+test("Ctrl+V waits until the desktop has the text, and later keys wait with it", async () => {
+  const texts = [];
+  let arrived;
+  const { sent, fire } = setup({
+    beforePaste: (text) => {
+      texts.push(text);
+      return new Promise((resolve) => { arrived = resolve; });
+    },
+  });
+  fire("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true });
+  const press = fire("keydown", { key: "v", code: "KeyV", ctrlKey: true });
+  assert.equal(press.defaultPrevented, false);
+  fire("paste", pasteEvent("hello"));
+  fire("keyup", { key: "v", code: "KeyV", ctrlKey: true });
+  fire("keyup", { key: "Control", code: "ControlLeft" });
+  fire("keydown", { key: "b", code: "KeyB" });
+  await settle();
+  assert.deepEqual(texts, ["hello"]);
+  assert.deepEqual(sent, [`+${CTRL}`, `-${CTRL}`]);
+  arrived();
+  await settle();
+  assert.deepEqual(sent.slice(2), [...PASTE, "+b"]);
+});
+
+test("two quick pastes arrive in order with their own text", async () => {
+  const texts = [];
+  const { sent, fire } = setup({ beforePaste: async (text) => { texts.push(text); await settle(); } });
+  for (const text of ["one", "two"]) {
+    fire("keydown", { key: "v", code: "KeyV", ctrlKey: true, repeat: text === "two" });
+    fire("paste", pasteEvent(text));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(texts, ["one", "two"]);
+  assert.deepEqual(sent, [...PASTE, ...PASTE]);
+});
+
+test("a refused paste sends no key, and a missing paste event does not block", async () => {
+  const refused = setup({ beforePaste: async () => { throw new Error("no"); } });
+  refused.fire("keydown", { key: "v", code: "KeyV", ctrlKey: true });
+  refused.fire("paste", pasteEvent("x"));
+  await settle();
+  assert.deepEqual(refused.sent, []);
+
+  const silent = setup();
+  silent.fire("keydown", { key: "V", code: "KeyV", ctrlKey: true, shiftKey: true });
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.deepEqual(silent.sent, [`+${CTRL}`, `+${SHIFT}`, "+86", "-86", `-${SHIFT}`, `-${CTRL}`]);
+});
+
+test("copy shortcuts are reported, and Cmd works like Ctrl on a Mac", async () => {
+  let copies = 0;
+  const { sent, fire } = setup({ afterCopy: () => { copies += 1; }, isMac: true });
+  fire("keydown", { key: "c", code: "KeyC", ctrlKey: true });
+  fire("keyup", { key: "c", code: "KeyC", ctrlKey: true });
+  assert.deepEqual(sent.splice(0), [`+${CTRL}`, "+c", "-c", `-${CTRL}`]);
+  assert.equal(fire("keydown", { key: "c", code: "KeyC", metaKey: true }).defaultPrevented, true);
+  assert.deepEqual(sent.splice(0), [`+${CTRL}`, "+99", "-99", `-${CTRL}`]);
+  assert.equal(copies, 2);
+  fire("keydown", { key: "v", code: "KeyV", metaKey: true });
+  fire("paste", pasteEvent("x"));
+  await settle();
+  assert.deepEqual(sent, PASTE);
 });

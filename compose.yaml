@@ -3,9 +3,9 @@ services:
     build:
       context: .
       args:
-        CODDY_REF: "2ba0ec9cc531e31954c2565b2984d92d4bc890d3"
         PLAYWRIGHT_MCP_VERSION: "0.0.78"
-    image: relay-ai-desktop:local
+    # Built from this folder, unless RELAY_IMAGE names a published version.
+    image: "${RELAY_IMAGE:-relay-ai-desktop:local}"
     init: true
     ports:
       - "127.0.0.1:3000:8080"
@@ -28,28 +28,32 @@ services:
       - MKNOD
       - NET_RAW
     environment:
-      WIDTH: "1440"
-      HEIGHT: "900"
+      WIDTH: "${RELAY_WIDTH:-1440}"
+      HEIGHT: "${RELAY_HEIGHT:-900}"
+      # dev: fast input, no zoom, large browser window. demo: input that a viewer
+      # can follow, and a live view that zooms in on the pointer. A person can
+      # switch in the browser UI. Recordings always use the pace of demo.
+      RELAY_PROFILE: "${RELAY_PROFILE:-dev}"
+      # How a person takes control: button, click (anywhere on the screen), or
+      # locked. A person can switch in the browser UI.
+      RELAY_TAKEOVER: "${RELAY_TAKEOVER:-button}"
       RESTORE_INSTALLS: "true"
       # Deterministic fixtures for the loopback-only community setup.
       VNC_PASSWORD: "${VNC_PASSWORD:-testtest}"
       CONTROL_TOKEN: "${CONTROL_TOKEN:-test-control-token}"
-      CODDY_BASE_URL: "http://127.0.0.1:12345"
-      CODDY_HTTP_TOKEN: "${CODDY_HTTP_TOKEN:-test-coddy-http-token-change-me}"
-      RELAY_BASE_URL: "http://127.0.0.1:8080"
-      RELAY_OPERATOR_TOKEN: "${CONTROL_TOKEN:-test-control-token}"
-      RELAY_AGENT_ID: "coddy-agent"
-      RELAY_STREAMING: "${RELAY_STREAMING:-vnc}"
       # Seconds without input before a viewer gives control back to the agent.
       # 0 keeps control until the viewer releases it.
       RELAY_CONTROL_IDLE_SECONDS: "${RELAY_CONTROL_IDLE_SECONDS:-300}"
-      # External MCP listener (127.0.0.1:8091) for agents outside the
-      # container. Requires a token of at least 16 characters.
-      RELAY_MCP_EXTERNAL_LISTEN: "0.0.0.0:8091"
+      # Origins whose pages may show /embed in a frame, separated by spaces, for
+      # example "http://127.0.0.1:5173". Empty: only Relay's own origin.
+      RELAY_EMBED_ORIGINS: "${RELAY_EMBED_ORIGINS:-}"
+      # Largest file that a person can send into the desktop.
+      RELAY_UPLOAD_MAX_MB: "${RELAY_UPLOAD_MAX_MB:-2048}"
+      # Saved recordings and screenshots together; the oldest go first. 0 keeps all.
+      RELAY_EVIDENCE_MAX_MB: "${RELAY_EVIDENCE_MAX_MB:-4096}"
+      # Turns on the MCP listener for external agents (published on
+      # 127.0.0.1:8091). At least 16 characters.
       RELAY_MCP_TOKEN: "${MCP_AUTH_TOKEN:-test-mcp-auth-token-change-me}"
-      OPENAI_BASE_URL: "${OPENAI_BASE_URL:-https://api.openai.com/v1}"
-      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
-      OPENAI_MODEL: "${OPENAI_MODEL:-gpt-4o}"
       # Storage cleanup policy (desktop/control/storage.py). Ages are
       # seconds; byte values are bytes. RELAY_CLEANUP_ENABLED=false keeps
       # reporting while disabling automatic deletions/evictions.

@@ -2,21 +2,28 @@
 
 ## The loop
 
-1. Observe. `ui_inspect` lists labelled controls with their bounds. When it shows
-   too little, as with canvas and Electron apps, take a `computer` `screenshot`.
-2. Act once: one click, one field, one shortcut.
-3. Observe again and check that it did what you expected.
+1. Observe. `ui_inspect` lists the windows with their buttons, fields, and menus, and
+   returns a screenshot with it. `window: "active"` keeps the list to the window in front.
+2. Act: one step, or a short list of steps whose targets you can already see.
+3. Check that it did what you expected. A list returns a screenshot; after a single
+   action, observe again.
 
-Coordinates are pixels on the 1440×900 screen, exactly as in the screenshot. Find
-them again after a window, menu, dialog, or scroll position changes. If a click
-misses, stop and take a screenshot instead of clicking around.
+Aim with the `ref` of an element, such as `s412e7`, whenever the target has one. Relay
+looks up where it is at that moment and refuses when it is gone, hidden, disabled, or
+covered. The answer then says what to do; do not fall back to a coordinate to get around
+it. Refs work until the next `ui_inspect`.
+
+Use `coordinate` for what has no ref: canvas, images, and most Electron apps. Coordinates
+are pixels on the screen, 1440×900 unless `desktop_info` says otherwise, exactly as in the screenshot. Find them again after a
+window, menu, dialog, or scroll position changes. If a click misses, stop and take a
+screenshot instead of clicking around.
 
 ## `computer` actions
 
 - Pointer: `mouse_move`, click variants, `left_click_drag`, button down and up,
-  `scroll`, `cursor_position`. `coordinate` is a plain array, `[x, y]`; leave it out
-  to act where the pointer already is.
-- Keyboard: `type` takes any text. `key` and `hold_key` take names joined with plus
+  `scroll`, `cursor_position`. Give a `ref` or a `coordinate`, a plain array
+  `[x, y]`; leave both out to act where the pointer already is.
+- Keyboard: `type` takes any text; with a `ref` it clicks that field first. `key` and `hold_key` take names joined with plus
   signs, such as `ctrl+l` or `ctrl+shift+t`. For a shifted letter write
   `ctrl+shift+l`; `ctrl+L` means `ctrl+l`.
 - `open_url` opens a page in the desktop browser and puts the window in its usual
@@ -26,6 +33,29 @@ misses, stop and take a screenshot instead of clicking around.
   cannot show images.
 - `wait` pauses while keeping control. `wait_for_idle` waits until nobody has
   control. `release_control` hands it back.
+
+## Several steps in one call
+
+Pass `actions` instead of `action` to fill a form or use a field you can see:
+
+```json
+{"actions": [
+  {"action": "type", "ref": "s412e7", "text": "Ada Lovelace"},
+  {"action": "key", "key": "Tab"},
+  {"action": "type", "text": "ada@example.com"}
+]}
+```
+
+- The steps run in order and stop at the first failure. The result says which steps ran
+  and shows the screen, so do not ask for another screenshot.
+- End the list at a step that opens a page, menu, or dialog. You cannot know yet where
+  the next target is.
+- Go to the next field with `Tab`. In the browser, a list of suggestions can cover the
+  field below, and a click there lands on the list.
+- If the result comes before a page has settled, pass `settle_ms`, up to 5000.
+- `screenshot`, `open_url`, and `release_control` need their own call.
+- Text takes about 0.1 second per character and a list may take 90 seconds in total.
+  Write long text to a file through `terminal` instead.
 
 The pointer moves and text appears at human speed on purpose, so that the user can
 follow. The zoom they see follows your pointer by itself; do not try to steer it.

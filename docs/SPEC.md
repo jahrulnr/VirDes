@@ -16,17 +16,27 @@ runtime-installed Electron apps.
 - Show the real X11 cursor in the streamed desktop.
 - Make AI pointer travel blocking and visibly paced, with an acknowledged X11
   move at each interpolated point so long moves do not teleport between frames.
-- Send AI text through bounded, interruptible deltas that prefer word boundaries
-  and a 110 ms per-character xdotool delay so text entry looks like typing rather
-  than a paste. Leave a short settle pause after discrete MCP clicks and key
+- Offer a screen-only page, `/embed`, for a panel in another application. Only origins
+  from explicit configuration may frame it; there is no wildcard. The host signs the
+  person in with a short-lived, single-use ticket, never with a password in a URL.
+- Offer two profiles in one image. `dev`, the default, is for daily work: fast typing,
+  short pauses, no zoom, and a browser window that fills the screen. `demo` is for people
+  who watch: input at a pace they can follow, the zooming live view, and a smaller
+  browser window. Only a person can switch, at startup or in the browser UI. Input during
+  a recording always uses the `demo` pace.
+- Send AI text through bounded, interruptible deltas that prefer word boundaries. In
+  `demo`, a 110 ms per-character delay makes text entry look like typing rather than a
+  paste. One text never takes longer than a minute. Leave a short settle pause after discrete MCP clicks and key
   chords so visible state changes remain legible.
 - Keep the browser pointer visible above a transparent observer shield; send input
   into noVNC only after **Take control** succeeds. The take-control action lives
   in the chrome so the framebuffer stays fully visible while monitoring.
+- Let a person choose how they take control: with the button, with a click on the screen
+  that never reaches the desktop, or not at all while it is locked. Only a person switches.
 - Keep the stage visually quiet: only the centered **Take control** action may
-  sit over it. Put the lease card, handoff details, tools, activity, and Coddy
-  task state in the static sidebar. Keep connection and showcase zoom state out
-  of the user-facing chrome. An activity-driven 200% showcase camera must automatically
+  sit over it. Put the lease card, handoff details, tools, and activity
+  in the static sidebar. Keep connection and showcase zoom state out
+  of the user-facing chrome. In `demo`, an activity-driven 200% showcase camera must automatically
   follow successful AI pointer moves, clicks, drags, and button actions, but not
   scrolls, without adding an agent or human zoom control, and it must not change
   framebuffer coordinates. Retargeting must be interruptible and ease from the
@@ -39,13 +49,16 @@ runtime-installed Electron apps.
 - Launch the visible browser through a headed Playwright MCP server with a
   desktop profile and debug-capable browser tools, rather than starting a
   separate Chromium process directly.
+- Let a person open a web app that runs in the desktop in their own browser, on its own
+  origin. The services of Relay itself can never be opened this way.
 - Share clipboard text between the browser and the desktop while a human lease is
   active.
 - Install languages, APT packages, local `.deb` files, and extra signed
   repositories at runtime with one command and no approval step.
 - Offer opt-in persistence for desktop files, `~/workspace`, successful install
-  plans, and Coddy conversations across container recreation.
-- Provide a browser-visible agent timeline and OpenAI-compatible provider config.
+  plans across container recreation.
+- Work with any agent that speaks MCP. Relay ships no agent, model configuration, or
+  chat UI.
 - Reset all persisted state with one documented command.
 - Operate as one Docker Compose service and one runtime container.
 
@@ -66,15 +79,15 @@ runtime-installed Electron apps.
 
 - **Persistence:** disposable by default; named volumes are opt-in via
   `compose.persist.yaml`. Container recreation discards unmounted state.
-- **Packaging:** Coddy, computer MCP, streaming, desktop, and gateway processes run
+- **Packaging:** computer MCP, streaming, desktop, and gateway processes run
   in one image under Supervisor. Their internal HTTP interfaces remain separate.
-- **MCP lifecycle:** Streamable HTTP is stateless. Persisted Coddy conversations
-  can call tools after the container is recreated without reviving an old server
-  session ID.
+- **MCP lifecycle:** Streamable HTTP is stateless. An agent can continue an old
+  conversation after the container is recreated without reviving a server session ID.
+- **MCP access:** one listener, always behind a bearer token.
 - **Package sources:** Debian, repositories from the extrepo index, local `.deb`
   files under `/home/desktop`, and mise for languages and developer tools.
 - **Audio/GPU:** omitted from this slice. The streaming adapter can later move to
-  Selkies for media-heavy workloads.
+  a WebRTC backend for media-heavy workloads.
 - **Concurrent viewers:** multiple browsers may observe the framebuffer, with one
   logical human control lease.
 - **Browser automation:** Playwright owns the headed Chromium process and exposes
@@ -91,21 +104,19 @@ runtime-installed Electron apps.
 - nginx single-origin gateway
 - Python standard-library control API and install broker
 - xdotool/XTEST input, scrot screenshots, and AT-SPI inspection
-- Coddy Agent pinned as the temporary Go harness
 - Go MCP server exposing `computer` and `ui_inspect`
 - Control runtime with an automatic pointer-following observer camera and a camera
   planner for saved recordings
-- Docker Compose with optional `desktop-home`, `desktop-state`, and `coddy-state` volumes
+- Docker Compose with optional `desktop-home` and `desktop-state` volumes
 
 ## Project structure
 
-- `Dockerfile` — Coddy and MCP build stages plus the final desktop image
+- `Dockerfile` — MCP build stages plus the final desktop image
 - `desktop/` — XFCE profile, Supervisor config, control service,
   install broker, health check, and entrypoint
 - `computer-mcp/` — typed computer-use adapter and Relay API client
-- `agent/` — pinned Coddy configuration and patch
 - `plugin/` — installable plugin with the MCP connection and the agent skills
-- `web/` — custom noVNC control deck and Coddy timeline
+- `web/` — browser page: noVNC screen, handoff, and session tools
 - `tests/` — unit, static, browser, container-smoke, and handoff checks
 - `docs/` — architecture, API, tutorials, decisions, and validation notes
 
@@ -127,25 +138,26 @@ README.
 
 ## Success criteria
 
-- Compose exposes only `http://127.0.0.1:3000` and reports one healthy service.
+- Compose exposes only `http://127.0.0.1:3000` and the token-protected MCP port 8091, and
+  reports one healthy service. Starting needs no model key.
 - The browser displays the desktop in observer mode with a visible pointer.
 - Long AI pointer moves visibly traverse the framebuffer and finish only after
   the blocking input batch is complete; human takeover cancels the batch.
 - AI text appears in short typing deltas and is interruptible by human takeover.
 - The stage contains no floating session overlays beyond centered **Take control**.
-  Successful AI pointer moves, clicks, drags, and button actions automatically
+  In `demo`, successful AI pointer moves, clicks, drags, and button actions automatically
   move the 200% observer camera, but scroll does not, without
-  changing the 1440×900 input coordinate contract or requiring a separate tool,
+  changing the input coordinate contract or requiring a separate tool,
   badge, or control.
 - Playwright MCP is healthy on container loopback, controls the same visible
-  browser profile, and exposes browser inspection/debug tools to Coddy.
+  browser profile, and exposes browser inspection/debug tools to the agent.
 - Human takeover causes later AI input to return HTTP 409 without changing the
   display session.
 - AI input moves the real X pointer observed by every viewer.
 - Screenshot and accessibility endpoints return bounded responses.
 - `relay-install go postgresql-client` works in a fresh container without a
   prompt, and shell syntax in a package name is rejected.
-- Home files and Coddy sessions survive down/up; `down -v` resets them.
-- An old Coddy conversation can call MCP tools after container recreation without
+- With persistence on, home files survive down/up; `down -v` resets them.
+- An old agent conversation can call MCP tools after container recreation without
   a `session not found` failure.
 - Automated tests pass and the manual handoff checklist is reproducible.

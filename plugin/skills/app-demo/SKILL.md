@@ -29,6 +29,9 @@ Aim for 30 to 90 seconds. Cut a beat rather than rush it.
 - Add realistic data: believable names and numbers, no `test123` or lorem ipsum. Use
   made-up people, never the user's own data.
 - Leave one window open, with one tab. Close dialogs, side panels, and terminals.
+- `desktop_info` tells the `profile`. In `dev` the browser fills the screen. For a smaller
+  window with the desktop around it, the user can choose **Demo** under **Agent speed** in
+  the sidebar of the desktop page. Do this before the rehearsal, because it moves the window.
 - Make sure no password, token, private address, or notification can appear.
 
 ## 3. Rehearse
@@ -45,9 +48,10 @@ A request for a video is permission to record. Otherwise ask first.
 2. Do the beats with `computer`, typing included. Never use the `browser` tools or
    `xdotool` in a terminal for them: the camera cannot follow those, and they ignore the
    user taking control. Click a field before you type in it.
-3. Do one thing at a time. Send one action, `wait` 1 second so the viewer sees its
-   result, then send the next. Never queue several actions at once: drawing a box and
-   naming it within a second looks rushed, and the recorder never slows a take down.
+3. Do one thing at a time, and give the viewer 1 second to see each result: send one
+   action and `wait` 1 second, or put a `wait` of 1 second after every step in an
+   `actions` list. Drawing a box and naming it within a second looks rushed, and the
+   recorder never slows a take down.
 4. When the last result is on screen, wait 3 seconds, then `SAVE_RECORDING`.
 
 Taking time to think is fine while the screen is still. While something moves, such as a
@@ -75,8 +79,13 @@ framing is wrong, a calmer take fixes it: fewer clicks, closer together.
 
 ## 6. Deliver
 
-Copy the video to `~/artifacts/<project>/<name>.mp4`. Give the user the path and the
-length, one line for each beat, and anything that was staged or does not work yet.
+Copy the video to `~/artifacts/<project>/<name>.mp4`. If you work from outside the
+desktop, also download it from its `downloadPath` on the address of the MCP server, with
+the same bearer token. Give the user the file, its length, one line for each beat, and
+anything that was staged or does not work yet.
+
+When the user wants a title, captions, an intro, or a series of videos from data, read
+[references/polish.md](references/polish.md) first. It is done outside the desktop.
 
 Show only what really works. Never present a mockup, a hard-coded result, or a faked
 response as a working feature. If something breaks during the demo, tell the user instead

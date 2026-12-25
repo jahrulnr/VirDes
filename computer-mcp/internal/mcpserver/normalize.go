@@ -3,7 +3,10 @@ package mcpserver
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -18,6 +21,7 @@ var pointFields = map[string]bool{
 var numberFields = map[string]bool{
 	"duration":      true,
 	"scroll_amount": true,
+	"settle_ms":     true,
 }
 
 // computerFields is the set of argument names the computer tool accepts. It
@@ -26,6 +30,8 @@ var computerFields = map[string]bool{
 	"action":           true,
 	"coordinate":       true,
 	"start_coordinate": true,
+	"ref":              true,
+	"start_ref":        true,
 	"text":             true,
 	"key":              true,
 	"duration":         true,
@@ -33,6 +39,9 @@ var computerFields = map[string]bool{
 	"scroll_amount":    true,
 	"save_path":        true,
 	"url":              true,
+	"actions":          true,
+	"settle_ms":        true,
+	"screenshot":       true,
 }
 
 // normalizeComputerArguments rewrites the argument encodings some MCP clients
@@ -60,6 +69,10 @@ func normalizeComputerArguments(raw json.RawMessage) json.RawMessage {
 			normalized = normalizePoint(inner)
 		case numberFields[key]:
 			normalized = normalizeNumber(inner)
+		case key == "screenshot":
+			normalized = normalizeBool(inner)
+		case key == "actions":
+			normalized = normalizeActions(inner)
 		}
 		switch {
 		case normalized != nil:
@@ -80,16 +93,82 @@ func normalizeComputerArguments(raw json.RawMessage) json.RawMessage {
 	return encoded
 }
 
+// normalizeActions rewrites the list of steps: each one goes through the same
+// rewrite as a single action. The list may arrive as JSON text, and a list of
+// one step has already lost its brackets in unwrapWire.
+func normalizeActions(raw json.RawMessage) json.RawMessage {
+	raw = unwrapWire(jsonText(raw))
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '{' {
+		raw = json.RawMessage("[" + string(trimmed) + "]")
+	}
+	var steps []json.RawMessage
+	if err := json.Unmarshal(raw, &steps); err != nil || steps == nil {
+		return nil
+	}
+	for index, step := range steps {
+		steps[index] = normalizeComputerArguments(jsonText(step))
+	}
+	encoded, err := json.Marshal(steps)
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
+
+// jsonText returns the list or object inside a JSON string, or raw unchanged.
+func jsonText(raw json.RawMessage) json.RawMessage {
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return raw
+	}
+	text = strings.TrimSpace(text)
+	if text == "" || (text[0] != '[' && text[0] != '{') || !json.Valid([]byte(text)) {
+		return raw
+	}
+	return json.RawMessage(text)
+}
+
+// normalizeBool rewrites "true" and "false" strings into JSON booleans.
+func normalizeBool(raw json.RawMessage) json.RawMessage {
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "true":
+		return json.RawMessage("true")
+	case "false":
+		return json.RawMessage("false")
+	}
+	return nil
+}
+
 // unknownComputerArgument reports the first argument name outside the
 // advertised schema so callers get an additionalProperties-style error.
-func unknownComputerArgument(raw json.RawMessage) string {
+func unknownComputerArgument(raw json.RawMessage) error {
 	var args map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &args); err != nil {
-		return ""
+		return nil
 	}
-	for key := range args {
-		if !computerFields[key] {
-			return key
+	if name := unknownName(args); name != "" {
+		return fmt.Errorf("unknown argument %q", name)
+	}
+	var steps []map[string]json.RawMessage
+	if err := json.Unmarshal(args["actions"], &steps); err != nil {
+		return nil
+	}
+	for index, step := range steps {
+		if name := unknownName(step); name != "" {
+			return fmt.Errorf("nothing ran: unknown argument %q in action %d; each item takes action, coordinate, start_coordinate, ref, start_ref, text, key, duration, scroll_direction, and scroll_amount", name, index+1)
+		}
+	}
+	return nil
+}
+
+func unknownName(args map[string]json.RawMessage) string {
+	for _, name := range slices.Sorted(maps.Keys(args)) {
+		if !computerFields[name] {
+			return name
 		}
 	}
 	return ""

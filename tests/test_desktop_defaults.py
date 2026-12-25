@@ -52,8 +52,7 @@ class DesktopShowcaseDefaultsTests(unittest.TestCase):
         self.assertNotIn("contextOptions", browser)
 
         relay_flags = CHROMIUM_RELAY.read_text()
-        self.assertIn("--window-size=1100,680", relay_flags)
-        self.assertIn("--window-position=170,60", relay_flags)
+        self.assertIn("/opt/relay/control/profiles.py chromium-flags", relay_flags)
         self.assertIn("--user-data-dir=/home/desktop/.config/chromium", relay_flags)
         self.assertIn("--remote-debugging-address=127.0.0.1", relay_flags)
         self.assertIn("--remote-debugging-port=9222", relay_flags)

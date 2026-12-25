@@ -84,19 +84,64 @@ class FakeScreenshot:
 
 
 class FakeAccessibility:
+    def __init__(self):
+        self.observed_windows = []
+        self.resolved_refs = []
+        self.observe_error = None
+        self.resolve_error = None
+
     def snapshot(self):
         return {"role": "desktop frame", "name": "Relay desktop", "children": []}
+
+    def observe(self, window):
+        self.observed_windows.append(window)
+        if self.observe_error is not None:
+            raise self.observe_error
+        return {"snapshot": 412, "windows": [], "truncated": False}
+
+    def resolve(self, ref):
+        self.resolved_refs.append(ref)
+        if self.resolve_error is not None:
+            raise self.resolve_error
+        return {
+            "ref": ref,
+            "role": "push button",
+            "name": "Save",
+            "x": 420,
+            "y": 310,
+            "bounds": {"x": 400, "y": 290, "width": 40, "height": 40},
+            "moved": False,
+        }
 
 
 class FakeLauncher:
     def __init__(self):
         self.urls = []
+        self.windows = []
+        self.placed = []
         self.browser = {"status": "unknown"}
         self.browser_error = None
+        self.clipboard = ""
 
-    def open_url(self, url):
+    def read_clipboard(self):
+        return {"text": self.clipboard, "tooLong": False, "version": "v1"}
+
+    def write_clipboard(self, text):
+        self.clipboard = text
+        return {"version": "v2"}
+
+    def forget_clipboard(self):
+        self.clipboard = ""
+        return {"cleared": True}
+
+    def open_url(self, url, window):
         self.urls.append(url)
+        self.windows.append(tuple(window))
         return {"url": url, "windowId": 77, "title": "Stub", "focused": True}
+
+    def place_browser(self, window):
+        self.placed.append(tuple(window))
+        return {"moved": True}
 
     def browser_status(self):
         if self.browser_error is not None:
@@ -115,14 +160,27 @@ class FakeRecorder:
         self.actions = []
         self.keep_pauses_seen = []
         self.render_again_calls = []
+        self.paused = False
+        self.through_takeover = False
+
+    def pause(self) -> bool:
+        if not self.active or self.paused or self.through_takeover:
+            return False
+        self.paused = True
+        return True
+
+    def resume(self) -> bool:
+        was, self.paused = self.paused, False
+        return was
 
     def state(self) -> RecordingState:
-        return RecordingState(active=self.active)
+        return RecordingState(active=self.active, paused=self.paused)
 
-    def start(self) -> RecordingState:
+    def start(self, *, through_takeover: bool = False) -> RecordingState:
         if self.active:
             raise RecordingConflictError("a recording is already active")
         self.active = True
+        self.through_takeover = through_takeover
         return self.state()
 
     def stop(self, *, save: bool, keep_pauses: bool = False) -> dict[str, object]:
@@ -238,6 +296,7 @@ class ControlAPITests(unittest.TestCase):
             recorder=cls.recorder,
             terminals=cls.terminals,
             launcher=cls.launcher,
+            profile="demo",
         )
         cls.server = ControlHTTPServer(("127.0.0.1", 0), app)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -289,16 +348,17 @@ class ControlAPITests(unittest.TestCase):
             "display": {"width": 1440, "height": 900},
         })
         self.assertIn("uptimeMs", body)
+        self.assertEqual((body["version"], body["revision"]), ("dev", None))
         self.assertIn("recording", body)
         self.assertEqual(body["recording"]["active"], False)
         self.assertIn("streaming", body)
-        self.assertIn(body["streaming"]["backend"], {"vnc", "selkies"})
+        self.assertEqual(body["streaming"], {"backend": "vnc"})
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
 
     def test_health_tells_the_viewer_how_long_idle_control_lasts(self):
         _, _, body = self.request("GET", "/api/v1/health")
 
-        self.assertEqual(body["handoff"], {"idleLimitSeconds": 300})
+        self.assertEqual(body["handoff"]["idleLimitSeconds"], 300)
 
     def test_idle_limit_setting(self):
         for raw, expected in {
@@ -756,6 +816,93 @@ class ControlAPITests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(body["role"], "desktop frame")
+
+    def test_ui_observe_returns_outline_and_records_window(self):
+        accessibility = self.server.application.accessibility
+        accessibility.observed_windows.clear()
+
+        status, _, body = self.request(
+            "POST", "/api/v1/ui/observe", {"window": "mousepad"}, token="test-operator-token"
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["snapshot"], 412)
+        self.assertEqual(accessibility.observed_windows, ["mousepad"])
+
+        status, _, body = self.request(
+            "POST", "/api/v1/ui/observe", {}, token="test-operator-token"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(accessibility.observed_windows[-1], "")
+
+    def test_ui_observe_requires_operator_token(self):
+        rejected, _, body = self.request("POST", "/api/v1/ui/observe", {})
+        self.assertEqual(rejected, 401)
+        self.assertEqual(body["error"]["code"], "UNAUTHORIZED")
+
+    def test_ui_observe_rejects_oversized_window(self):
+        status, _, body = self.request(
+            "POST", "/api/v1/ui/observe", {"window": "x" * 201}, token="test-operator-token"
+        )
+        self.assertEqual(status, 422)
+        self.assertEqual(body["error"]["code"], "VALIDATION_ERROR")
+
+    def test_ui_observe_maps_adapter_value_error_to_422(self):
+        # SocketAccessibility turns the adapter's VALIDATION error into
+        # ValidationError; the fake raises the same thing directly.
+        accessibility = self.server.application.accessibility
+        accessibility.observe_error = control_api.ValidationError(
+            'no window matches "zzz"; open windows: "Alpha"'
+        )
+        try:
+            status, _, body = self.request(
+                "POST", "/api/v1/ui/observe", {"window": "zzz"}, token="test-operator-token"
+            )
+        finally:
+            accessibility.observe_error = None
+        self.assertEqual(status, 422)
+        self.assertIn('no window matches "zzz"', body["error"]["message"])
+
+    def test_ui_resolve_returns_element_point(self):
+        accessibility = self.server.application.accessibility
+        accessibility.resolved_refs.clear()
+
+        status, _, body = self.request(
+            "POST", "/api/v1/ui/resolve", {"ref": "s412e7"}, token="test-operator-token"
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["x"], 420)
+        self.assertEqual(body["y"], 310)
+        self.assertEqual(accessibility.resolved_refs, ["s412e7"])
+
+    def test_ui_resolve_rejects_malformed_ref(self):
+        for ref in ("bogus", "s412", "s412e", "", 42, None):
+            status, _, body = self.request(
+                "POST", "/api/v1/ui/resolve", {"ref": ref}, token="test-operator-token"
+            )
+            self.assertEqual(status, 422, ref)
+            self.assertEqual(body["error"]["code"], "VALIDATION_ERROR")
+
+    def test_ui_resolve_requires_operator_token(self):
+        rejected, _, body = self.request("POST", "/api/v1/ui/resolve", {"ref": "s412e1"})
+        self.assertEqual(rejected, 401)
+        self.assertEqual(body["error"]["code"], "UNAUTHORIZED")
+
+    def test_ui_resolve_maps_ref_error_to_410(self):
+        accessibility = self.server.application.accessibility
+        accessibility.resolve_error = control_api.UIRefError(
+            'push button "Save" is no longer there. Call ui_inspect again.'
+        )
+        try:
+            status, _, body = self.request(
+                "POST", "/api/v1/ui/resolve", {"ref": "s412e1"}, token="test-operator-token"
+            )
+        finally:
+            accessibility.resolve_error = None
+        self.assertEqual(status, 410)
+        self.assertEqual(body["error"]["code"], "OBSERVE_AGAIN")
+        self.assertIn("no longer there", body["error"]["message"])
 
     def test_cursor_position_requires_operator_token(self):
         rejected, _, body = self.request("GET", "/api/v1/cursor")
@@ -1613,6 +1760,29 @@ class SelectTerminalsTests(unittest.TestCase):
             result = control_api.select_terminals("/run/relay-access/a11y.sock")
         self.assertIsInstance(result, control_api.SocketTerminals)
         self.assertEqual(result.path, "/run/relay-access/a11y.sock")
+
+
+class SocketAccessibilityTests(unittest.TestCase):
+    def test_ui_call_maps_adapter_error_codes(self):
+        accessibility = control_api.SocketAccessibility("/nonexistent")
+        replies = iter(
+            [
+                {"ok": True, "data": {"snapshot": 1}},
+                {"ok": False, "error": {"code": "UI_REF", "message": "ref is gone"}},
+                {"ok": False, "error": {"code": "VALIDATION", "message": "bad window"}},
+                {"ok": False, "error": {"code": "LAUNCH_FAILED", "message": "boom"}},
+            ]
+        )
+        with patch.object(
+            control_api.SocketAccessibility, "_call", side_effect=lambda document: next(replies)
+        ):
+            self.assertEqual(accessibility.observe(""), {"snapshot": 1})
+            with self.assertRaises(control_api.UIRefError):
+                accessibility.resolve("s1e1")
+            with self.assertRaises(control_api.ValidationError):
+                accessibility.observe("x")
+            with self.assertRaises(control_api.SessionAdapterError):
+                accessibility.resolve("s1e1")
 
 
 if __name__ == "__main__":

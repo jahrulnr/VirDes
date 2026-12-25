@@ -1,0 +1,125 @@
+# Builds the desktop image on real amd64 and arm64 machines and tests it there.
+# A tag such as v0.2.0 also publishes it; a manual run only tests. See docs/RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/relay-ai-desktop
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: computer-mcp/go.mod
+          cache-dependency-path: computer-mcp/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep xclip
+      - run: make test
+      - run: make static
+      - name: Refuse a version that is already published
+        if: github.ref_type == 'tag'
+        run: |
+          echo '${{ github.token }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+          if docker buildx imagetools inspect "$IMAGE:${GITHUB_REF_NAME#v}" >/dev/null 2>&1; then
+            echo "$IMAGE:${GITHUB_REF_NAME#v} exists; a published version never changes" >&2
+            exit 1
+          fi
+
+  image:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
+      - name: Build
+        run: |
+          version=dev
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version=${GITHUB_REF_NAME#v}; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "RELAY_IMAGE=$IMAGE:$version-${{ matrix.arch }}" >> "$GITHUB_ENV"
+          docker build --build-arg "RELAY_VERSION=$version" \
+            --build-arg "RELAY_REVISION=$GITHUB_SHA" \
+            -t "$IMAGE:$version-${{ matrix.arch }}" .
+      - name: Smoke test
+        run: make smoke
+      # The version itself appears only after both architectures have passed.
+      - name: Push the tested image
+        if: github.ref_type == 'tag'
+        run: |
+          echo '${{ github.token }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+          docker push "$RELAY_IMAGE"
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Join both architectures under one version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          echo '${{ github.token }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+          docker buildx imagetools create -t "$IMAGE:$version" \
+            "$IMAGE:$version-amd64" "$IMAGE:$version-arm64"
+          {
+            echo "### $IMAGE:$version"
+            docker buildx imagetools inspect "$IMAGE:$version" --format '`{{.Manifest.Digest}}`'
+            echo
+            echo "| Architecture | Compressed |"
+            echo "| --- | --- |"
+            for arch in amd64 arm64; do
+              bytes=$(docker manifest inspect "$IMAGE:$version-$arch" | jq '[.layers[].size] | add')
+              echo "| $arch | $((bytes / 1000000)) MB |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  pull:
+    if: github.ref_type == 'tag'
+    needs: publish
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            compose.yaml
+            tests/pull-check.sh
+            tests/integration-check.py
+            docs/INTEGRATION.md
+          sparse-checkout-cone-mode: false
+      - run: echo '${{ github.token }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+      - run: sh tests/pull-check.sh "$IMAGE:${GITHUB_REF_NAME#v}"
+      - run: python3 tests/integration-check.py "$IMAGE:${GITHUB_REF_NAME#v}"

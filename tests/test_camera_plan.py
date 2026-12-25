@@ -177,6 +177,25 @@ class CameraPlanCaseTests(unittest.TestCase):
             self.assertFalse(start < 12.0 and end > 2.0,
                              f"still stretch was skipped: {(start, end)}")
 
+    def test_a_takeover_is_left_out_also_when_the_screen_changed_in_it(self):
+        page = cells_in(APP_WINDOW.x, APP_WINDOW.y, APP_WINDOW.right, APP_WINDOW.bottom)
+        planned = plan(
+            [
+                Action("click", 1.0, 1.1, 700, 400),
+                Action("takeover", 10.0, 30.0),
+                Action("click", 34.0, 34.1, 700, 400),
+            ],
+            [app_window()],
+            changes_for(40.0, [(30.0, 30.1, page)]),
+            duration=40.0,
+            width=WIDTH,
+            height=HEIGHT,
+        )
+        self.assertIn((10.0, 30.0), planned.skips)
+        # The wait before it goes too, and the new screen stays long enough to read.
+        self.assertLess(film_time(planned, 10.0), 3.5)
+        self.assertGreater(film_time(planned, 34.0) - film_time(planned, 30.0), 2.0)
+
     def test_blinking_caret_does_not_defeat_the_skip(self):
         first = Action("click", 1.0, 1.1, 400, 300)
         second = Action("click", 12.0, 12.1, 700, 500)

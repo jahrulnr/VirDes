@@ -5,6 +5,9 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from typing import TypeVar
+
+T = TypeVar("T")
 
 
 class ControlError(Exception):
@@ -13,6 +16,21 @@ class ControlError(Exception):
 
 class ConflictError(ControlError):
     """The requested action conflicts with the current controller."""
+
+
+class ControlLockedError(ConflictError):
+    def __init__(self) -> None:
+        super().__init__("taking control is locked; a person has to unlock it first")
+
+
+class ObservationPausedError(ConflictError):
+    """The screen is private while a person has control."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "a person has control, so the screen is private for now; wait until they "
+            "finish (wait_for_idle in the computer tool), then look again"
+        )
 
 
 class ValidationError(ControlError):
@@ -34,6 +52,7 @@ class ControlLease:
         self._owner = "none"
         self._owner_id: str | None = None
         self._expires_at = 0.0
+        self._takeovers = 0
         self._lock = threading.RLock()
 
     def _expire(self) -> None:
@@ -58,13 +77,38 @@ class ControlLease:
                 "owner": self._owner,
                 "ownerId": self._owner_id,
                 "expiresInMs": round(remaining * 1000),
+                "takeovers": self._takeovers,
             }
 
     def claim_human(self, owner_id: str) -> dict[str, object]:
         """A human claim always preempts an agent claim."""
         with self._lock:
             self._expire()
-            return self._set_owner("human", owner_id)
+            previous = self._owner
+            state = self._set_owner("human", owner_id)
+            if previous != "human":
+                self._takeovers += 1
+                state["takeovers"] = self._takeovers
+            return state
+
+    def observe(self, look: Callable[[], T]) -> T:
+        """Run one look at the desktop, only while no person has control.
+
+        A takeover during the look discards the result: it may show what the
+        person did.
+        """
+        before = self.state()
+        if before["owner"] == "human":
+            raise ObservationPausedError()
+        seen = look()
+        after = self.state()
+        if after["owner"] == "human" or after["takeovers"] != before["takeovers"]:
+            raise ObservationPausedError()
+        return seen
+
+    def assert_no_human(self) -> None:
+        if self.state()["owner"] == "human":
+            raise ConflictError("a human currently controls the desktop")
 
     def claim_agent(self, owner_id: str) -> dict[str, object]:
         with self._lock:

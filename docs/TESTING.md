@@ -2,7 +2,9 @@
 
 ## Automated checks
 
-Run from the repository root:
+Run from the repository root. `tests/integration-check.py IMAGE` runs the commands of
+[the host integration contract](INTEGRATION.md), and `tests/pull-check.sh IMAGE` starts a
+published image from `compose.yaml` alone:
 
 ```bash
 make test
@@ -13,7 +15,7 @@ make smoke
 
 When Docker is unavailable, a temporary host stack can exercise lease, input,
 screenshot, recording, and tmux on an isolated Xvfb `:99` display. It does not
-start Coddy, Chromium, AT-SPI, the install broker, or Selkies, and it must not
+start Chromium, AT-SPI, or the install broker, and it must not
 attach to an existing desktop such as Cloud Agent TigerVNC on `:1`:
 
 ```bash
@@ -37,7 +39,7 @@ binding and expected response headers, reject dangerous host integration, and fo
 `--no-sandbox`. The live smoke test checks health, metrics, the VNC greeting
 through the browser's websocket path, recording/streaming fields, actual X pointer movement, human preemption and 409 rejection, no key left pressed after a takeover during typing, a 1440x900
 screenshot, a 1440x900 camera-rendered MP4 with no published raw capture, AT-SPI
-output, and expected response headers.
+output, that no port of Relay can be previewed, clipboard text both ways and its removal on release, and expected response headers.
 
 Go tests additionally cover Relay response validation, smooth-move generation,
 the full computer action inventory, MCP image blocks, stateless reconnects, and
@@ -149,11 +151,12 @@ requirement is only that `npm cache add` stores more than
 1. Start Relay and open `http://127.0.0.1:3000` in a browser. Enter the configured
    VNC password (`testtest` in the loopback-only Compose default). Leave the UI in
    observer mode. Confirm the stage has no floating session overlays, the lease
-   card and Coddy task state are in the sidebar, and centered **Take control**
+   card and desktop controls are in the sidebar, and centered **Take control**
    remains visible for takeover.
 2. In a terminal, read the local operator token and run the claim/input example in
-   the README. Confirm the real cursor moves in the browser and the lease card
-   identifies **AI operator** while the Coddy status line shows the active turn.
+   the README, or drive the desktop through the MCP endpoint on `127.0.0.1:8091`
+   with `MCP_AUTH_TOKEN`. Confirm the real cursor moves in the browser and the
+   lease card identifies **AI operator**.
 3. Start an agent heartbeat every five seconds:
 
    ```bash
@@ -166,15 +169,15 @@ requirement is only that `npm cache add` stores more than
    done
    ```
 
-4. Click **Take control** or press `Alt+Shift+C`. Confirm **Release** appears, then
+4. Click **Take control** or press `T`. Confirm **Release** appears, then
    type and move the mouse inside the desktop. Copy text on the host and paste it
    in a desktop terminal, then copy inside the desktop and paste in the host. The
-   AI heartbeat/input must receive 409, an in-flight Coddy turn must stop, and the
+   AI heartbeat/input must receive 409, in-flight agent input must stop, and the
    browser remains on the same windows/session.
    Repeat once while the agent is executing a 10-second `wait` or `hold_key`: the
    claim must return promptly, the pending input request must become 409, and no key
    or mouse button may remain held.
-5. Click **Release** or press `Alt+Shift+C`. Have the agent claim again and move the
+5. Click **Release** or press `R`. Have the agent claim again and move the
    pointer.
    Confirm the browser becomes view-only, returns to 100% zoom, and smoothly follows
    the agent's real pointer. Start a recording, let the agent type into a field, pause
@@ -194,8 +197,8 @@ the cursor is visually continuous across both directions of handoff.
 
 ## Persistence test
 
-Create a harmless desktop file and a Coddy conversation, record the session ID,
-then stop and restart Compose without deleting volumes:
+Create a harmless desktop file, record its path, then stop and restart Compose
+without deleting volumes:
 
 ```bash
 docker compose down
@@ -205,9 +208,8 @@ curl -fsS http://127.0.0.1:3000/api/v1/control
 ```
 
 Confirm the single `desktop` service becomes healthy, neither endpoint returns
-502, the file remains, and the Coddy session still appears in the operator panel.
-Open the old conversation and call a computer tool once more. It must complete
-without `session not found`; the MCP transport is stateless across recreation.
+502, and the file remains. Call a computer tool once more over the MCP
+endpoint; it must complete — the MCP transport is stateless across recreation.
 
 For install replay, install a harmless package from a desktop terminal with
 `relay-install tree`, then recreate the desktop:
@@ -226,15 +228,15 @@ docker compose up -d --build
 
 The home profile, files, and install manifest should be absent after reset.
 
-## Coddy panel browser check
+## Sidebar browser check
 
-At 1366×768, 1024×768, and 768×700:
+At 1440×900, 1024×768, 768×1024, and 390×844:
 
-1. Authenticate to VNC and open the **C** operator panel.
-2. Confirm the stage remains quiet and the lease card, task state, and composer
-   stay readable in the sidebar.
-3. Submit a task and confirm the transcript streams without raw HTML execution.
-4. With an invalid model key, confirm the panel reports an error rather than a
-   successful completion.
-5. With a valid multimodal key, ask Coddy to screenshot and move the pointer; verify
-   tool activity is visible and **Take control** immediately preempts it.
+1. Authenticate to VNC and confirm the sidebar shows the lease card and
+   **Desktop controls** without a separate agent panel.
+2. Collapse the sidebar with the header button or `Ctrl+.` and reopen it with
+   the strip button; focus must land on the matching control each time.
+3. Open **Disk usage**, confirm it loads, close it, and reopen it; polling
+   must stop while closed.
+4. Toggle **Record** on and off; **Discard** appears only while recording.
+5. Open the shortcuts dialog with `?` or the header button.

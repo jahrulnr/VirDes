@@ -421,7 +421,10 @@ class StorageService:
             Path(screenshot_dir)
             if screenshot_dir is not None
             else Path(
-                os.environ.get("RELAY_SCREENSHOT_DIR", "/tmp/relay-screenshots")
+                os.environ.get(
+                    "RELAY_SCREENSHOT_DIR",
+                    str(self.home / "Downloads" / "screenshots"),
+                )
             )
         )
         self.recording_dir = (
@@ -949,7 +952,7 @@ class StorageService:
             else:
                 warnings.append(f"{key} scan incomplete")
 
-        # Screenshots and recordings live outside/inside home respectively.
+        # Reported on their own; their size limit lives in evidence.py.
         for key, top in (
             ("screenshots", self.screenshot_dir),
             ("recordings", self.recording_dir),

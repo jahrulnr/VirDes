@@ -7,7 +7,6 @@ from collections.abc import Callable
 
 
 SHOWCASE_IDLE_ZOOM = 1.0
-SHOWCASE_ACTIVE_ZOOM = 2.0
 SHOWCASE_IDLE_TIMEOUT_SECONDS = 1.0
 SHOWCASE_TRANSITION_SECONDS = 0.24
 
@@ -20,11 +19,13 @@ class ShowcaseCamera:
         *,
         width: int,
         height: int,
+        active_zoom: float,
         idle_timeout_seconds: float = SHOWCASE_IDLE_TIMEOUT_SECONDS,
     ) -> None:
         self.width = width
         self.height = height
         self.idle_timeout_seconds = max(0.0, idle_timeout_seconds)
+        self._active_zoom = active_zoom
         self._lock = threading.Lock()
         self._pivot = {"x": width // 2, "y": height // 2}
         self._active = False
@@ -39,8 +40,17 @@ class ShowcaseCamera:
         with self._lock:
             return self._state_locked()
 
+    def set_active_zoom(self, zoom: float) -> None:
+        """Change the zoom of the next move and return to the whole screen now."""
+        with self._lock:
+            self._active_zoom = zoom
+            generation = self._activity_generation
+        self._return_to_idle(generation)
+
     def follow(self, x: int, y: int) -> dict[str, object]:
         with self._lock:
+            if self._active_zoom <= SHOWCASE_IDLE_ZOOM:
+                return self._state_locked()
             pivot = {
                 "x": min(self.width - 1, max(0, x)),
                 "y": min(self.height - 1, max(0, y)),
@@ -78,7 +88,7 @@ class ShowcaseCamera:
 
     def _state_locked(self) -> dict[str, object]:
         return {
-            "zoom": SHOWCASE_ACTIVE_ZOOM if self._active else SHOWCASE_IDLE_ZOOM,
+            "zoom": self._active_zoom if self._active else SHOWCASE_IDLE_ZOOM,
             "pivot": dict(self._pivot),
             "display": {"width": self.width, "height": self.height},
         }

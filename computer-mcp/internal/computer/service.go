@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -17,26 +19,23 @@ import (
 
 const (
 	moveStepPixels = 40
-	maxMoveSteps   = 24
-	moveDelayMS    = 24
-	// Word-sized text deltas keep each character landing at a readable cadence
-	// and bound every blocking input request so a human takeover can interrupt.
-	textDeltaRunes = 12
-	// Leave a short, visible settling window after a discrete AI interaction so
-	// page and window state changes are readable during a showcase.
-	actionSettleDelayMS = 180
 	// A drag has two button transitions in addition to its move/wait path;
 	// keeping 24 moves leaves the generated action batch below the 50-item API cap.
 	maxDragSteps = 24
 )
 
 type Relay interface {
+	Pace(context.Context) (relay.Pace, error)
 	Apply(context.Context, string, []relay.Action) error
+	Continue(context.Context, string, []relay.Action) error
 	Heartbeat(context.Context, string) error
 	Screenshot(context.Context) ([]byte, error)
 	SaveScreenshot(context.Context, string) ([]byte, []byte, error)
-	ScreenshotFile(context.Context, string) ([]byte, error)
-	Accessibility(context.Context) ([]byte, error)
+	Evidence(context.Context) ([]byte, error)
+	AskHuman(context.Context, string, string) (relay.Handoff, error)
+	Handoff(context.Context) (relay.Handoff, error)
+	ObserveUI(context.Context, string) ([]byte, error)
+	ResolveUI(context.Context, string) (relay.UIElement, error)
 	Cursor(context.Context) (relay.CursorPosition, error)
 	Release(context.Context, string) error
 	ControlState(context.Context) ([]byte, error)
@@ -56,7 +55,7 @@ type Relay interface {
 }
 
 type RecordInput struct {
-	Mode       string `json:"mode" jsonschema:"required,START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, RENDER_STATUS, REVIEW, RENDER_AGAIN, or RECOVERY"`
+	Mode       string `json:"mode" jsonschema:"required,START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, RENDER_STATUS, LIST, REVIEW, RENDER_AGAIN, or RECOVERY"`
 	Name       string `json:"name,omitempty" jsonschema:"for REVIEW and RENDER_AGAIN: file name of the recording, such as relay-20261224-120000.mp4; defaults to the newest"`
 	KeepPauses bool   `json:"keep_pauses,omitempty" jsonschema:"for SAVE_RECORDING and RENDER_AGAIN: keep pauses in which nothing happens"`
 }
@@ -74,27 +73,38 @@ type StorageInput struct {
 }
 
 type Input struct {
-	Action          string  `json:"action" jsonschema:"required,GUI action to perform"`
+	Action          string  `json:"action,omitempty" jsonschema:"one GUI action to perform"`
 	Coordinate      []int   `json:"coordinate,omitempty" jsonschema:"optional target [x,y] in desktop pixels; omit to act at the current pointer"`
 	StartCoordinate []int   `json:"start_coordinate,omitempty" jsonschema:"drag start [x,y] in desktop pixels"`
+	Ref             string  `json:"ref,omitempty" jsonschema:"ui_inspect element ref such as s412e7; replaces coordinate for pointer actions"`
+	StartRef        string  `json:"start_ref,omitempty" jsonschema:"ui_inspect ref for the drag start; replaces start_coordinate"`
 	Text            string  `json:"text,omitempty" jsonschema:"text to type at the focused control"`
 	Key             string  `json:"key,omitempty" jsonschema:"key or plus-separated key combination such as ctrl+l"`
-	Duration        float64 `json:"duration,omitempty" jsonschema:"in seconds; wait uses 0-10, wait_for_idle uses 0-120 (default 30)"`
+	Duration        float64 `json:"duration,omitempty" jsonschema:"in seconds; wait uses 0-10, wait_for_idle uses 0-110 (default 30)"`
 	ScrollDirection string  `json:"scroll_direction,omitempty" jsonschema:"up, down, left, or right"`
 	ScrollAmount    int     `json:"scroll_amount,omitempty" jsonschema:"scroll detents from 1 to 10"`
-	SavePath        string  `json:"save_path,omitempty" jsonschema:"optional,absolute file path to save screenshot to disk; when set, screenshot is saved and path is returned"`
+	SavePath        string  `json:"save_path,omitempty" jsonschema:"for screenshot: file name such as result.png, kept as evidence with a downloadPath; or an absolute .png path in the desktop"`
 	URL             string  `json:"url,omitempty" jsonschema:"http or https URL for open_url; opens a new Chromium window on it inside the desktop session"`
+
+	Actions    []Input `json:"actions,omitempty" jsonschema:"several actions to run in order, instead of action"`
+	SettleMS   *int    `json:"settle_ms,omitempty" jsonschema:"with actions: milliseconds to wait before the screenshot"`
+	Screenshot *bool   `json:"screenshot,omitempty" jsonschema:"with actions: return a screenshot at the end, default true"`
 }
 
 type Result struct {
 	Text     string
 	Image    []byte
 	MIMEType string
+	// Failed marks a result that reports a failure and still has content to
+	// show, such as the screen on which a batch stopped.
+	Failed bool
 }
 
 type Service struct {
 	relay   Relay
 	agentID string
+	// pace is set on the copy of the service that runs one input call.
+	pace relay.Pace
 }
 
 func NewService(backend Relay, agentID string) *Service {
@@ -102,7 +112,22 @@ func NewService(backend Relay, agentID string) *Service {
 }
 
 func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
+	if len(input.Actions) > 0 {
+		return s.executeBatch(ctx, input)
+	}
+	if err := checkRefs(input); err != nil {
+		return Result{}, err
+	}
+	if s.pace == (relay.Pace{}) && slices.Contains(batchActions, input.Action) {
+		pace, err := s.relay.Pace(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		s = &Service{relay: s.relay, agentID: s.agentID, pace: pace}
+	}
 	switch input.Action {
+	case "":
+		return Result{}, fmt.Errorf("pass action for one step, or actions with 1 to %d steps", maxBatchActions)
 	case "screenshot":
 		if input.SavePath != "" {
 			// One capture serves the MCP image and the file: relaying the saved
@@ -125,11 +150,7 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		}
 		return Result{Text: fmt.Sprintf("Cursor position: (%d, %d).", position.X, position.Y)}, nil
 	case "mouse_move":
-		target, err := coordinate(input.Coordinate, "coordinate")
-		if err != nil {
-			return Result{}, err
-		}
-		actions, err := s.smoothMove(ctx, target[0], target[1])
+		actions, target, element, err := s.pointerPath(ctx, input, "coordinate", true)
 		if err != nil {
 			return Result{}, err
 		}
@@ -138,15 +159,18 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 				return Result{}, err
 			}
 		}
+		if element != nil {
+			return Result{Text: fmt.Sprintf("Mouse moved to %s at (%d, %d).%s", describeElement(element), target[0], target[1], movedNote(element))}, nil
+		}
 		return Result{Text: fmt.Sprintf("Mouse moved to (%d, %d).", target[0], target[1])}, nil
 	case "left_click", "right_click", "middle_click", "double_click", "triple_click":
 		return s.click(ctx, input)
 	case "left_click_drag":
-		start, err := coordinate(input.StartCoordinate, "start_coordinate")
+		start, startElement, err := s.dragPoint(ctx, input.StartCoordinate, input.StartRef, "start_coordinate")
 		if err != nil {
 			return Result{}, err
 		}
-		end, err := coordinate(input.Coordinate, "coordinate")
+		end, endElement, err := s.dragPoint(ctx, input.Coordinate, input.Ref, "coordinate")
 		if err != nil {
 			return Result{}, err
 		}
@@ -157,16 +181,22 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
 			return Result{}, err
 		}
+		if startElement != nil || endElement != nil {
+			return Result{Text: fmt.Sprintf("Dragged from %s to %s.%s", dragEnd(start, startElement), dragEnd(end, endElement), movedNoteAny(startElement, endElement))}, nil
+		}
 		return Result{Text: fmt.Sprintf("Dragged from (%d, %d) to (%d, %d).", start[0], start[1], end[0], end[1])}, nil
 	case "left_mouse_down", "left_mouse_up":
 		state := strings.TrimPrefix(input.Action, "left_mouse_")
-		actions, target, err := s.moveToOptional(ctx, input.Coordinate, "coordinate")
+		actions, target, element, err := s.pointerPath(ctx, input, "coordinate", false)
 		if err != nil {
 			return Result{}, err
 		}
 		actions = append(actions, relay.Action{Type: "button", Button: "left", State: state})
 		if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
 			return Result{}, err
+		}
+		if element != nil {
+			return Result{Text: fmt.Sprintf("Left mouse button %s on %s at (%d, %d).%s", state, describeElement(element), target[0], target[1], movedNote(element))}, nil
 		}
 		if target != nil {
 			return Result{Text: fmt.Sprintf("Left mouse button %s at (%d, %d).", state, target[0], target[1])}, nil
@@ -176,8 +206,31 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if input.Text == "" || utf8.RuneCountInString(input.Text) > 4096 {
 			return Result{}, fmt.Errorf("text must contain between 1 and 4096 characters")
 		}
+		var element *relay.UIElement
+		if input.Ref != "" {
+			resolved, err := s.relay.ResolveUI(ctx, input.Ref)
+			if err != nil {
+				return Result{}, err
+			}
+			element = &resolved
+			// Same click plus settle a left_click produces, then the text.
+			actions, err := s.smoothMove(ctx, element.X, element.Y)
+			if err != nil {
+				return Result{}, err
+			}
+			actions = append(actions,
+				relay.Action{Type: "click", Button: "left", Count: 1},
+				relay.Action{Type: "wait", DurationMS: s.pace.SettleMS},
+			)
+			if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
+				return Result{}, err
+			}
+		}
 		if err := s.streamText(ctx, input.Text); err != nil {
 			return Result{}, err
+		}
+		if element != nil {
+			return Result{Text: fmt.Sprintf("Typed %d characters into %s.%s", utf8.RuneCountInString(input.Text), describeElement(element), movedNote(element))}, nil
 		}
 		return Result{Text: fmt.Sprintf("Typed %d characters.", utf8.RuneCountInString(input.Text))}, nil
 	case "key":
@@ -187,7 +240,7 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		}
 		if err := s.relay.Apply(ctx, s.agentID, []relay.Action{
 			{Type: "key", Keys: keys},
-			{Type: "wait", DurationMS: actionSettleDelayMS},
+			{Type: "wait", DurationMS: s.pace.SettleMS},
 		}); err != nil {
 			return Result{}, err
 		}
@@ -240,23 +293,6 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 	}
 }
 
-// ScreenshotFile returns a PNG previously saved under the relay screenshots
-// directory so MCP-only clients can fetch the raw framebuffer over HTTP.
-func (s *Service) ScreenshotFile(ctx context.Context, name string) ([]byte, error) {
-	return s.relay.ScreenshotFile(ctx, name)
-}
-
-func (s *Service) Inspect(ctx context.Context) (json.RawMessage, error) {
-	data, err := s.relay.Accessibility(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !json.Valid(data) {
-		return nil, fmt.Errorf("desktop returned invalid accessibility JSON")
-	}
-	return data, nil
-}
-
 func (s *Service) RuntimeStatus(ctx context.Context) (json.RawMessage, error) {
 	data, err := s.relay.ControlState(ctx)
 	if err != nil {
@@ -275,9 +311,17 @@ var workingRules = []string{
 	"Each project lives in one folder, ~/workspace/<project>. Edit an existing app in place; never make -copy, -v2, or .bak versions.",
 	"In ~/workspace/host-project, uncommitted changes belong to the user: keep them, and commit only when asked.",
 	"Throwaway files, including server logs, go in ~/scratch, not /tmp; results for the user go in ~/artifacts/<project>. Install tools with relay-install in terminal.",
+	"At a login, CAPTCHA, payment, or a choice only the user can make, call ask_human with a short reason. Never ask for a password in chat.",
 	"Before your final answer, stop the dev servers you started, destroy the terminal sessions you created, delete your files in ~/scratch, and call computer release_control. Leave an app running only when the user asked for that.",
 	"Asked for a demo, showcase, or walkthrough video of an app? Record the real app in this desktop with record_screen, and first read the app-demo skill, also at ~/.agents/skills/app-demo/SKILL.md in this desktop (read it through terminal).",
 	"Full rules: the virtual-desktop skill, also at ~/.agents/skills/virtual-desktop/SKILL.md in this desktop (read it through terminal).",
+}
+
+// screenIsPrivate reports whether the desktop refused a look because a person
+// has control.
+func screenIsPrivate(err error) bool {
+	var apiErr *relay.APIError
+	return errors.As(err, &apiErr) && apiErr.Code == "OBSERVATION_PAUSED"
 }
 
 func (s *Service) DesktopInfo(ctx context.Context) (json.RawMessage, error) {
@@ -290,14 +334,18 @@ func (s *Service) DesktopInfo(ctx context.Context) (json.RawMessage, error) {
 		return nil, fmt.Errorf("desktop returned invalid runtime JSON")
 	}
 	cursor, err := s.relay.Cursor(ctx)
-	if err != nil {
+	switch {
+	case screenIsPrivate(err):
+		document["screenPrivate"] = "A person has control. You cannot see the screen or act until they finish; call computer wait_for_idle."
+	case err != nil:
 		return nil, err
-	}
-	document["cursor"] = map[string]any{
-		"x":      cursor.X,
-		"y":      cursor.Y,
-		"screen": cursor.Screen,
-		"window": cursor.Window,
+	default:
+		document["cursor"] = map[string]any{
+			"x":      cursor.X,
+			"y":      cursor.Y,
+			"screen": cursor.Screen,
+			"window": cursor.Window,
+		}
 	}
 	document["workingRules"] = workingRules
 	combined, err := json.Marshal(document)
@@ -318,6 +366,7 @@ var saveRenderPoll = 2 * time.Second
 type renderJob struct {
 	Status          string `json:"status"`
 	Path            string `json:"path,omitempty"`
+	DownloadPath    string `json:"downloadPath,omitempty"`
 	RawPath         string `json:"rawPath,omitempty"`
 	SizeBytes       int64  `json:"sizeBytes,omitempty"`
 	DurationMs      int64  `json:"durationMs,omitempty"`
@@ -390,6 +439,12 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 			return Result{}, err
 		}
 		return Result{Text: "Recording render status. " + data}, nil
+	case "LIST":
+		data, err := s.relay.Evidence(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{Text: "Saved recordings and screenshots, newest first. " + string(data)}, nil
 	case "RECOVERY":
 		data, err := s.relay.RecordingRecovery(ctx)
 		if err != nil {
@@ -397,7 +452,7 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 		}
 		return Result{Text: "Recording recovery info. " + string(data)}, nil
 	default:
-		return Result{}, fmt.Errorf("mode must be START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, RENDER_STATUS, REVIEW, RENDER_AGAIN, or RECOVERY")
+		return Result{}, fmt.Errorf("mode must be START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, RENDER_STATUS, LIST, REVIEW, RENDER_AGAIN, or RECOVERY")
 	}
 }
 
@@ -457,7 +512,7 @@ func (s *Service) awaitRender(ctx context.Context, stopped []byte) (Result, erro
 			return result, nil
 		}
 		if time.Now().After(deadline) {
-			return Result{Text: "Screen capture stopped; the render is still running in the background. Poll it with record_screen mode=RENDER_STATUS until status is saved, then download the MP4 from /api/v1/recordings/<name>. " + string(stopped)}, nil
+			return Result{Text: "Screen capture stopped; the render is still running in the background. Poll it with record_screen mode=RENDER_STATUS until status is saved, then download the MP4 from its downloadPath. " + string(stopped)}, nil
 		}
 		select {
 		case <-ctx.Done():
@@ -581,7 +636,7 @@ func (s *Service) Terminal(ctx context.Context, input TerminalInput) (Result, er
 }
 
 func (s *Service) click(ctx context.Context, input Input) (Result, error) {
-	actions, target, err := s.moveToOptional(ctx, input.Coordinate, "coordinate")
+	actions, target, element, err := s.pointerPath(ctx, input, "coordinate", false)
 	if err != nil {
 		return Result{}, err
 	}
@@ -598,10 +653,13 @@ func (s *Service) click(ctx context.Context, input Input) (Result, error) {
 	}
 	actions = append(actions,
 		relay.Action{Type: "click", Button: button, Count: count},
-		relay.Action{Type: "wait", DurationMS: actionSettleDelayMS},
+		relay.Action{Type: "wait", DurationMS: s.pace.SettleMS},
 	)
 	if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
 		return Result{}, err
+	}
+	if element != nil {
+		return Result{Text: fmt.Sprintf("%s on %s at (%d, %d).%s", strings.ReplaceAll(input.Action, "_", " "), describeElement(element), target[0], target[1], movedNote(element))}, nil
 	}
 	if target != nil {
 		return Result{Text: fmt.Sprintf("%s at (%d, %d).", strings.ReplaceAll(input.Action, "_", " "), target[0], target[1])}, nil
@@ -616,13 +674,16 @@ func (s *Service) scroll(ctx context.Context, input Input) (Result, error) {
 	if input.ScrollDirection != "up" && input.ScrollDirection != "down" && input.ScrollDirection != "left" && input.ScrollDirection != "right" {
 		return Result{}, fmt.Errorf("scroll_direction must be up, down, left, or right")
 	}
-	actions, target, err := s.moveToOptional(ctx, input.Coordinate, "coordinate")
+	actions, target, element, err := s.pointerPath(ctx, input, "coordinate", false)
 	if err != nil {
 		return Result{}, err
 	}
 	actions = append(actions, relay.Action{Type: "scroll", Direction: input.ScrollDirection, Delta: input.ScrollAmount})
 	if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
 		return Result{}, err
+	}
+	if element != nil {
+		return Result{Text: fmt.Sprintf("Scrolled %s by %d on %s at (%d, %d).%s", input.ScrollDirection, input.ScrollAmount, describeElement(element), target[0], target[1], movedNote(element))}, nil
 	}
 	if target != nil {
 		return Result{Text: fmt.Sprintf("Scrolled %s by %d at (%d, %d).", input.ScrollDirection, input.ScrollAmount, target[0], target[1])}, nil
@@ -633,7 +694,8 @@ func (s *Service) scroll(ctx context.Context, input Input) (Result, error) {
 const (
 	idlePollInterval = 1 * time.Second
 	idleDefaultWait  = 30 * time.Second
-	idleMaxWait      = 120 * time.Second
+	// Below the two-minute write timeout of the MCP listener.
+	idleMaxWait = 110 * time.Second
 )
 
 func (s *Service) waitForIdle(ctx context.Context, durationSeconds float64) (Result, error) {
@@ -680,19 +742,113 @@ func controlOwner(data []byte) (string, error) {
 	return document.Control.Owner, nil
 }
 
-func (s *Service) moveToOptional(ctx context.Context, value []int, name string) ([]relay.Action, *[2]int, error) {
-	if len(value) == 0 {
-		return nil, nil, nil
+// refActions are the actions that can aim at an element instead of a pixel.
+var refActions = []string{
+	"mouse_move", "left_click", "right_click", "middle_click", "double_click", "triple_click",
+	"left_click_drag", "left_mouse_down", "left_mouse_up", "scroll", "type",
+}
+
+func checkRefs(input Input) error {
+	if input.Ref != "" && !slices.Contains(refActions, input.Action) {
+		return fmt.Errorf("%s does not take a ref", input.Action)
 	}
-	target, err := coordinate(value, name)
+	if input.StartRef != "" && input.Action != "left_click_drag" {
+		return fmt.Errorf("%s does not take a start_ref", input.Action)
+	}
+	if input.Ref != "" && len(input.Coordinate) > 0 || input.StartRef != "" && len(input.StartCoordinate) > 0 {
+		return errors.New("pass coordinate or ref, not both")
+	}
+	return nil
+}
+
+// pointerPath resolves the action's pointer target — a ref is looked up live
+// against the last ui_inspect observation, a coordinate pair is used
+// directly — and returns the paced move that reaches it. A nil target means
+// the action runs at the current pointer; a nil element means no ref was
+// used.
+func (s *Service) pointerPath(ctx context.Context, input Input, coordinateName string, required bool) ([]relay.Action, *[2]int, *relay.UIElement, error) {
+	if input.Ref != "" {
+		element, err := s.relay.ResolveUI(ctx, input.Ref)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		point := [2]int{element.X, element.Y}
+		actions, err := s.smoothMove(ctx, point[0], point[1])
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return actions, &point, &element, nil
+	}
+	if len(input.Coordinate) == 0 {
+		if required {
+			return nil, nil, nil, fmt.Errorf("%s must be a non-negative [x, y] pair", coordinateName)
+		}
+		return nil, nil, nil, nil
+	}
+	point, err := coordinate(input.Coordinate, coordinateName)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	actions, err := s.smoothMove(ctx, target[0], target[1])
+	actions, err := s.smoothMove(ctx, point[0], point[1])
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return actions, &target, nil
+	return actions, &point, nil, nil
+}
+
+// dragPoint resolves one end of a drag: start_ref/ref against the live tree
+// or the matching coordinate pair.
+func (s *Service) dragPoint(ctx context.Context, pair []int, ref, coordinateName string) ([2]int, *relay.UIElement, error) {
+	if ref != "" {
+		element, err := s.relay.ResolveUI(ctx, ref)
+		if err != nil {
+			return [2]int{}, nil, err
+		}
+		return [2]int{element.X, element.Y}, &element, nil
+	}
+	point, err := coordinate(pair, coordinateName)
+	if err != nil {
+		return [2]int{}, nil, err
+	}
+	return point, nil, nil
+}
+
+// describeElement renders an element the way the outline does:
+// push button "Save".
+func describeElement(element *relay.UIElement) string {
+	role := element.Role
+	if role == "" {
+		role = "element"
+	}
+	if element.Name != "" {
+		return role + " " + strconv.Quote(element.Name)
+	}
+	return role
+}
+
+func movedNote(element *relay.UIElement) string {
+	if element != nil && element.Moved {
+		return " It had moved since the observation."
+	}
+	return ""
+}
+
+func movedNoteAny(elements ...*relay.UIElement) string {
+	for _, element := range elements {
+		if element != nil && element.Moved {
+			return " It had moved since the observation."
+		}
+	}
+	return ""
+}
+
+// dragEnd renders one drag end for the result text: bare coordinates, or the
+// resolved element with its point when a ref was used.
+func dragEnd(point [2]int, element *relay.UIElement) string {
+	if element == nil {
+		return fmt.Sprintf("(%d, %d)", point[0], point[1])
+	}
+	return fmt.Sprintf("%s at (%d, %d)", describeElement(element), point[0], point[1])
 }
 
 func (s *Service) smoothMove(ctx context.Context, targetX, targetY int) ([]relay.Action, error) {
@@ -700,7 +856,7 @@ func (s *Service) smoothMove(ctx context.Context, targetX, targetY int) ([]relay
 	if err != nil {
 		return nil, err
 	}
-	return pacedMove(position.X, position.Y, targetX, targetY, maxMoveSteps), nil
+	return s.pacedMove(position.X, position.Y, targetX, targetY, s.pace.MoveSteps), nil
 }
 
 func (s *Service) smoothDrag(ctx context.Context, startX, startY, endX, endY int) ([]relay.Action, error) {
@@ -723,14 +879,14 @@ func (s *Service) smoothDrag(ctx context.Context, startX, startY, endX, endY int
 	}
 	startSteps, endSteps := splitDragSteps(totalSteps, toStart, whileHeld)
 	actions := make([]relay.Action, 0, 2*totalSteps)
-	actions = append(actions, pacedMove(position.X, position.Y, startX, startY, startSteps)...)
+	actions = append(actions, s.pacedMove(position.X, position.Y, startX, startY, startSteps)...)
 	actions = append(actions, relay.Action{Type: "button", Button: "left", State: "down"})
-	actions = append(actions, pacedMove(startX, startY, endX, endY, endSteps)...)
+	actions = append(actions, s.pacedMove(startX, startY, endX, endY, endSteps)...)
 	actions = append(actions, relay.Action{Type: "button", Button: "left", State: "up"})
 	return actions, nil
 }
 
-func pacedMove(fromX, fromY, targetX, targetY, maxSteps int) []relay.Action {
+func (s *Service) pacedMove(fromX, fromY, targetX, targetY, maxSteps int) []relay.Action {
 	distance := math.Hypot(float64(targetX-fromX), float64(targetY-fromY))
 	if distance < 1 {
 		return nil
@@ -752,7 +908,7 @@ func pacedMove(fromX, fromY, targetX, targetY, maxSteps int) []relay.Action {
 		y := fromY + int(math.Round(float64(targetY-fromY)*progress))
 		actions = append(actions, relay.Action{Type: "move", X: x, Y: y})
 		if step < steps {
-			actions = append(actions, relay.Action{Type: "wait", DurationMS: moveDelayMS})
+			actions = append(actions, relay.Action{Type: "wait", DurationMS: s.pace.MoveDelayMS})
 		}
 	}
 	return actions
@@ -783,13 +939,19 @@ func splitDragSteps(total int, firstDistance, secondDistance float64) (int, int)
 }
 
 func (s *Service) streamText(ctx context.Context, text string) error {
-	for _, delta := range splitTextDeltas(text) {
+	delay := s.pace.CharacterMS
+	// A long text goes faster, so that it ends before the MCP call does.
+	if limit := s.pace.TextMaxMS / utf8.RuneCountInString(text); delay > limit {
+		delay = max(1, limit)
+	}
+	for _, delta := range splitTextDeltas(text, s.pace.TextChunk) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if err := s.relay.Apply(ctx, s.agentID, []relay.Action{{
-			Type: "text",
-			Text: delta,
+			Type:    "text",
+			Text:    delta,
+			DelayMS: delay,
 		}}); err != nil {
 			return err
 		}
@@ -799,16 +961,16 @@ func (s *Service) streamText(ctx context.Context, text string) error {
 
 // splitTextDeltas keeps each blocking text request small enough to interrupt,
 // while preferring whitespace boundaries so the viewer sees complete words.
-// A single word longer than textDeltaRunes is split at the hard limit.
-func splitTextDeltas(text string) []string {
+// A single word longer than size is split at the hard limit.
+func splitTextDeltas(text string, size int) []string {
 	runes := []rune(text)
 	if len(runes) == 0 {
 		return nil
 	}
 
-	chunks := make([]string, 0, (len(runes)+textDeltaRunes-1)/textDeltaRunes)
+	chunks := make([]string, 0, (len(runes)+size-1)/size)
 	for start := 0; start < len(runes); {
-		end := start + textDeltaRunes
+		end := start + size
 		if end >= len(runes) {
 			end = len(runes)
 		} else {
@@ -935,6 +1097,9 @@ func keyName(value string) (string, error) {
 }
 
 func keys(value string) ([]string, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, errors.New("key is required, for example ctrl+l or Return; text belongs to type")
+	}
 	parts := strings.Split(value, "+")
 	if len(parts) < 1 || len(parts) > 5 {
 		return nil, fmt.Errorf("key must contain between 1 and 5 plus-separated names")

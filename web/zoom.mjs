@@ -1,5 +1,6 @@
 export const SHOWCASE_IDLE_ZOOM = 1;
-export const SHOWCASE_ACTIVE_ZOOM = 2;
+// The active profile of the desktop decides the zoom; this only bounds it.
+const MAX_ZOOM = 4;
 export const CAMERA_IDLE_TIMEOUT_MS = 1000;
 export const CAMERA_TRANSITION_MS = 240;
 export const CAMERA_EASING = "cubic-bezier(.3333, 1, .6667, 1)";
@@ -8,13 +9,13 @@ const clamp = (value, minimum, maximum) => Math.min(maximum, Math.max(minimum, v
 
 export function normalizeZoom(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return 1;
-  return clamp(value, SHOWCASE_IDLE_ZOOM, SHOWCASE_ACTIVE_ZOOM);
+  return clamp(value, SHOWCASE_IDLE_ZOOM, MAX_ZOOM);
 }
 
 export function pointerOrigin(pointer, display, zoom = SHOWCASE_IDLE_ZOOM) {
   const width = Number.isFinite(display?.width) && display.width > 0 ? display.width : 1440;
   const height = Number.isFinite(display?.height) && display.height > 0 ? display.height : 900;
-  const scale = clamp(Number.isFinite(zoom) ? zoom : SHOWCASE_IDLE_ZOOM, 1, SHOWCASE_ACTIVE_ZOOM);
+  const scale = clamp(Number.isFinite(zoom) ? zoom : SHOWCASE_IDLE_ZOOM, 1, MAX_ZOOM);
   const rawX = Number.isFinite(pointer?.x) ? clamp(pointer.x, 0, width) : width / 2;
   const rawY = Number.isFinite(pointer?.y) ? clamp(pointer.y, 0, height) : height / 2;
   // Keep the transformed framebuffer fully inside its viewport. At 200%, an

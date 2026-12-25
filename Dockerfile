@@ -2,26 +2,15 @@
 
 ARG MISE_VERSION=2026.12.16
 
-FROM golang:1.25-bookworm AS computer-mcp-build
+FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS computer-mcp-build
 
+ARG TARGETOS TARGETARCH
 WORKDIR /src/computer-mcp
 COPY computer-mcp/go.mod computer-mcp/go.sum ./
 RUN go mod download
 COPY computer-mcp/ ./
 RUN CGO_ENABLED=0 go test ./... \
-    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/relay-computer-mcp ./cmd/server
-
-FROM golang:1.25-bookworm AS coddy-build
-
-ARG CODDY_REF=2ba0ec9cc531e31954c2565b2984d92d4bc890d3
-RUN git clone --filter=blob:none https://github.com/coddy-project/coddy-agent.git /src/coddy \
-    && git -C /src/coddy checkout --detach "$CODDY_REF"
-COPY agent/patches/0001-preserve-mcp-image-results.patch /tmp/coddy.patch
-RUN git -C /src/coddy apply --check /tmp/coddy.patch \
-    && git -C /src/coddy apply /tmp/coddy.patch
-WORKDIR /src/coddy
-RUN CGO_ENABLED=0 go test ./internal/mcp ./internal/agent ./internal/llm \
-    && CGO_ENABLED=0 go build -trimpath -tags=http -ldflags="-s -w" -o /out/coddy ./cmd/coddy
+    && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/relay-computer-mcp ./cmd/server
 
 FROM node:22-bookworm-slim AS playwright-mcp-build
 
@@ -30,6 +19,14 @@ ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 WORKDIR /opt/playwright-mcp
 RUN npm init --yes >/dev/null \
     && npm install --omit=dev --ignore-scripts "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}"
+
+# The Debian package depends on a second Node.js, which the web page does not need.
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS novnc
+
+WORKDIR /download
+RUN apt-get update \
+    && apt-get download novnc \
+    && dpkg-deb --extract novnc_*.deb /out
 
 FROM jdxcode/mise:${MISE_VERSION} AS mise
 
@@ -63,7 +60,6 @@ RUN apt-get update \
         jq \
         mousepad \
         nginx \
-        novnc \
         openssh-client \
         papirus-icon-theme \
         python3 \
@@ -80,9 +76,9 @@ RUN apt-get update \
         websockify \
         x11-utils \
         x11vnc \
+        xclip \
         xdg-utils \
         xdotool \
-        zenity \
         xfce4-appfinder \
         xfce4-panel \
         xfce4-session \
@@ -92,18 +88,6 @@ RUN apt-get update \
         xfwm4 \
         xvfb \
     && rm -rf /var/lib/apt/lists/*
-
-ARG INSTALL_SELKIES=false
-RUN if [ "$INSTALL_SELKIES" = "true" ]; then \
-      apt-get update \
-      && apt-get install -y --no-install-recommends \
-        gstreamer1.0-plugins-base \
-        gstreamer1.0-plugins-good \
-        gstreamer1.0-tools \
-        python3-pip \
-      && PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install --no-cache-dir selkies \
-      && rm -rf /var/lib/apt/lists/*; \
-    fi
 
 # extrepo gets its own layer: it is only needed for `relay-install repo:NAME`
 # and must not invalidate the big cached apt layer above.
@@ -116,21 +100,17 @@ RUN apt-get update \
 RUN groupadd --gid 1000 desktop \
     && groupadd --gid 1001 relayapi \
     && groupadd --gid 1002 relayaccess \
-    && groupadd --gid 1003 coddy \
     && useradd --uid 1000 --gid desktop --groups relayaccess --create-home --shell /bin/bash desktop \
     && useradd --uid 1001 --gid relayapi --groups relayaccess --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin relayapi \
-    && useradd --uid 1002 --gid coddy --groups desktop --no-create-home --home-dir /var/lib/coddy --shell /usr/sbin/nologin coddy \
     && install -d -o desktop -g desktop /home/desktop/Downloads /home/desktop/Desktop /home/desktop/workspace \
-    && install -d -o coddy -g coddy -m 0700 /var/lib/coddy \
-    && install -d -o coddy -g coddy -m 0750 /opt/relay-agent/skills \
-    && install -d /etc/relay /etc/mise /opt/relay/control /opt/relay/broker /opt/relay/web /usr/share/licenses/coddy
+    && install -d /etc/relay /etc/mise /opt/relay/control /opt/relay/broker /opt/relay/web
 
 COPY --from=computer-mcp-build /out/relay-computer-mcp /usr/local/bin/relay-computer-mcp
-COPY --from=coddy-build /out/coddy /usr/local/bin/coddy
-COPY --from=coddy-build /src/coddy/LICENSE /usr/share/licenses/coddy/LICENSE
 COPY --from=playwright-mcp-build /usr/local/bin/node /usr/local/bin/node
 COPY --from=playwright-mcp-build /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=playwright-mcp-build /opt/playwright-mcp /opt/playwright-mcp
+COPY --from=novnc /out/usr/share/novnc /usr/share/novnc
+COPY --from=novnc /out/usr/share/doc/novnc /usr/share/doc/novnc
 COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 COPY desktop/control/ /opt/relay/control/
 COPY desktop/broker/ /opt/relay/broker/
@@ -140,13 +120,14 @@ COPY desktop/config/playwright.json /etc/relay/playwright.json
 COPY desktop/config/playwright-init.ts /etc/relay/playwright-init.ts
 COPY desktop/config/cleanup-npmrc /etc/relay/cleanup-npmrc
 COPY desktop/config/chromium-relay /etc/chromium.d/relay
+# A default that the user can change: the agent uses the same browser, so it
+# should not offer to save the passwords a person types.
+COPY desktop/config/chromium-policy.json /etc/chromium/policies/recommended/relay.json
 COPY desktop/config/desktop-profile.sh /etc/profile.d/relay-desktop.sh
 COPY desktop/config/mise.toml /etc/mise/config.toml
 COPY desktop/scripts/ /opt/relay/scripts/
 COPY desktop/home/ /opt/relay/home-template/
 COPY web/ /opt/relay/web/
-COPY --chown=coddy:coddy agent/config.yaml /etc/coddy/config.yaml
-COPY --chown=coddy:coddy plugin/skills/ /opt/relay-agent/skills/
 COPY plugin/skills/ /opt/relay/home-template/.agents/skills/
 
 RUN chmod 0755 /opt/relay/scripts/*.sh /opt/relay/scripts/relayctl.py \
@@ -158,6 +139,18 @@ RUN chmod 0755 /opt/relay/scripts/*.sh /opt/relay/scripts/relayctl.py \
     && ln -sfn /opt/relay/scripts/relayctl.py /usr/local/bin/relayctl \
     && rm -rf /etc/supervisor/conf.d \
     && rm -f /etc/nginx/sites-enabled/default
+
+# Last, so that a new version reuses every layer above. A build from source is "dev".
+ARG RELAY_VERSION=dev
+ARG RELAY_REVISION=
+ENV RELAY_VERSION=$RELAY_VERSION \
+    RELAY_REVISION=$RELAY_REVISION
+LABEL org.opencontainers.image.title="Relay AI Desktop" \
+      org.opencontainers.image.description="A Linux desktop that a person and an AI agent share" \
+      org.opencontainers.image.source="https://github.com/jahrulnr/virtual-desktop" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="$RELAY_VERSION" \
+      org.opencontainers.image.revision="$RELAY_REVISION"
 
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=6 \

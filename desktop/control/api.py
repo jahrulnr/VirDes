@@ -8,6 +8,7 @@ import base64
 import datetime
 import json
 import os
+import pwd
 import re
 import socket
 import subprocess
@@ -15,15 +16,33 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Protocol
-from urllib.parse import urlsplit
+from typing import BinaryIO, Protocol
+from urllib.parse import unquote, urlsplit
 
 from .auth import secrets_match
-from .domain import ConflictError, ControlLease, ValidationError
+from .domain import (
+    ConflictError,
+    ControlLease,
+    ControlLockedError,
+    ObservationPausedError,
+    ValidationError,
+)
+from .embed import PROTOCOL_VERSION, TICKET_SECONDS as EMBED_TICKET_SECONDS
+from .embed import EmbedTickets, allowed_origins
+from .evidence import (
+    RECORDING_NAME,
+    SCREENSHOT_NAME,
+    TICKET_SECONDS,
+    EvidenceStore,
+    byte_range,
+    limit_bytes,
+)
+from .files import LINK_SECONDS, FileError, FileTransfer, upload_limit
+from .handoff import NOTE_LIMIT, TAKEOVER_MODES, HandoffRequest
 from .events import EventLog
 from . import install_feed
 from .input_controller import InputController, SubprocessRunner
@@ -34,6 +53,8 @@ from .recording import (
     RecordingNotFoundError,
     ScreenRecorder,
 )
+from .preview import PreviewError, Previews, listening
+from .profiles import DEFAULT_PROFILE, PROFILES, Pace, startup_profile
 from .showcase import ShowcaseCamera
 from .tmux_bridge import (
     TerminalError,
@@ -57,10 +78,16 @@ class ScreenshotSource(Protocol):
 
 class AccessibilitySource(Protocol):
     def snapshot(self) -> dict[str, object]: ...
+    def observe(self, window: str) -> dict[str, object]: ...
+    def resolve(self, ref: str) -> dict[str, object]: ...
 
 
 class LauncherSource(Protocol):
-    def open_url(self, url: str) -> dict[str, object]: ...
+    def open_url(self, url: str, window: Sequence[int]) -> dict[str, object]: ...
+    def place_browser(self, window: Sequence[int]) -> dict[str, object]: ...
+    def read_clipboard(self) -> dict[str, object]: ...
+    def write_clipboard(self, text: object) -> dict[str, object]: ...
+    def forget_clipboard(self) -> dict[str, object]: ...
     def browser_status(self) -> dict[str, object]: ...
 
 
@@ -78,6 +105,10 @@ class TerminalBackend(Protocol):
 
 class SessionAdapterError(Exception):
     """The desktop session adapter could not complete the operation."""
+
+
+class UIRefError(Exception):
+    """A ui_inspect ref failed live validation; the caller must observe again."""
 
 
 class BrokerClient:
@@ -140,8 +171,8 @@ class SocketAccessibility:
     def __init__(self, path: str) -> None:
         self.path = path
 
-    def snapshot(self) -> dict[str, object]:
-        request = json.dumps({"maxNodes": 1000}).encode("utf-8") + b"\n"
+    def _call(self, document: dict[str, object]) -> dict[str, object]:
+        request = json.dumps(document).encode("utf-8") + b"\n"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(15)
             client.connect(self.path)
@@ -154,26 +185,89 @@ class SocketAccessibility:
                 response.extend(chunk)
         if len(response) > 2 * 1024 * 1024:
             raise RuntimeError("accessibility response is too large")
-        document = json.loads(response)
-        if not document.get("ok"):
+        reply = json.loads(response)
+        if not isinstance(reply, dict):
+            raise RuntimeError("accessibility adapter returned an invalid response")
+        return reply
+
+    def snapshot(self) -> dict[str, object]:
+        reply = self._call({"maxNodes": 1000})
+        if not reply.get("ok"):
             raise RuntimeError("accessibility adapter failed")
-        return document["data"]
+        return reply["data"]
+
+    def observe(self, window: str) -> dict[str, object]:
+        return self._ui_call({"op": "ui_observe", "window": window})
+
+    def resolve(self, ref: str) -> dict[str, object]:
+        return self._ui_call({"op": "ui_resolve", "ref": ref})
+
+    def _ui_call(self, document: dict[str, object]) -> dict[str, object]:
+        reply = self._call(document)
+        if reply.get("ok") is True:
+            data = reply.get("data")
+            if not isinstance(data, dict):
+                raise SessionAdapterError("session adapter returned an invalid response")
+            return data
+        error = reply.get("error")
+        code = error.get("code") if isinstance(error, dict) else None
+        message = (
+            error.get("message", "session adapter rejected the request")
+            if isinstance(error, dict)
+            else "session adapter rejected the request"
+        )
+        if code == "UI_REF":
+            raise UIRefError(str(message))
+        if code == "VALIDATION":
+            raise ValidationError(str(message))
+        raise SessionAdapterError(str(message))
+
+
+# Holds a full clipboard, whose bytes can take six each as JSON.
+ADAPTER_RESPONSE_LIMIT = 512 * 1024
 
 
 class SocketLauncher:
-    """Client for the UID-1000 session adapter's bounded open_url op."""
+    """Client for the browser window and clipboard ops of the UID-1000 session adapter."""
 
     def __init__(self, path: str) -> None:
         self.path = path
 
-    def open_url(self, url: str) -> dict[str, object]:
-        request = json.dumps({"op": "open_url", "url": url}).encode("utf-8") + b"\n"
+    def open_url(self, url: str, window: Sequence[int]) -> dict[str, object]:
+        return self._call({"op": "open_url", "url": url, "window": list(window)}, 20)
+
+    def place_browser(self, window: Sequence[int]) -> dict[str, object]:
+        """Move the open browser window, if there is one."""
+        return self._call({"op": "place_browser", "window": list(window)}, 5)
+
+    def read_clipboard(self) -> dict[str, object]:
+        return self._call({"op": "clipboard_read"}, 6)
+
+    def write_clipboard(self, text: object) -> dict[str, object]:
+        return self._call({"op": "clipboard_write", "text": text}, 10)
+
+    def forget_clipboard(self) -> dict[str, object]:
+        """Empty the clipboard if it still holds the last write."""
+        return self._call({"op": "clipboard_forget"}, 10)
+
+    def browser_status(self) -> dict[str, object]:
+        """Last observed browser launch state from the session adapter.
+
+        Bounded tightly: health calls this on every request, so a stuck
+        adapter must degrade to unavailable rather than stall the endpoint.
+        """
+        return self._call({"op": "browser_status"}, 0.5)
+
+    def web_ports(self) -> dict[str, object]:
+        return self._call({"op": "web_ports"}, 5)
+
+    def _call(self, request: dict[str, object], timeout: float) -> dict[str, object]:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(20)
+            client.settimeout(timeout)
             client.connect(self.path)
-            client.sendall(request)
+            client.sendall(json.dumps(request).encode("utf-8") + b"\n")
             response = bytearray()
-            while not response.endswith(b"\n") and len(response) <= 65536:
+            while not response.endswith(b"\n") and len(response) <= ADAPTER_RESPONSE_LIMIT:
                 chunk = client.recv(65536)
                 if not chunk:
                     break
@@ -185,31 +279,6 @@ class SocketLauncher:
             if error.get("code") == "VALIDATION":
                 raise ValidationError(message)
             raise SessionAdapterError(message)
-        data = document.get("data")
-        if not isinstance(data, dict):
-            raise SessionAdapterError("session adapter returned an invalid response")
-        return data
-
-    def browser_status(self) -> dict[str, object]:
-        """Last observed browser launch state from the session adapter.
-
-        Bounded tightly: health calls this on every request, so a stuck
-        adapter must degrade to unavailable rather than stall the endpoint.
-        """
-        request = json.dumps({"op": "browser_status"}).encode("utf-8") + b"\n"
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(0.5)
-            client.connect(self.path)
-            client.sendall(request)
-            response = bytearray()
-            while not response.endswith(b"\n") and len(response) <= 65536:
-                chunk = client.recv(65536)
-                if not chunk:
-                    break
-                response.extend(chunk)
-        document = json.loads(response)
-        if not document.get("ok"):
-            raise SessionAdapterError("session adapter rejected the request")
         data = document.get("data")
         if not isinstance(data, dict):
             raise SessionAdapterError("session adapter returned an invalid response")
@@ -403,17 +472,17 @@ class Response:
     content_type: str = "application/json; charset=utf-8"
     file_path: str | None = None
     file_name: str | None = None
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 def json_response(status: int, value: object) -> Response:
     return Response(status, json.dumps(value, separators=(",", ":")).encode("utf-8"))
 
 
-RECORDING_NAME = re.compile(r"^relay-\d{8}-\d{6}\.mp4$")
 RAW_RECORDING_NAME = re.compile(r"^\.relay-\d{8}-\d{6}\.source\.mp4$")
-SCREENSHOT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.png$")
+UI_REF_PATTERN = re.compile(r"^s\d{1,9}e\d{1,5}$")
 SCREENSHOT_DIR = Path(
-    os.environ.get("RELAY_SCREENSHOT_DIR", "/tmp/relay-screenshots")
+    os.environ.get("RELAY_SCREENSHOT_DIR", "/home/desktop/Downloads/screenshots")
 )
 # Mirrors maxResponseBytes in computer-mcp/internal/relay/client.go: the whole
 # JSON envelope — including base64's 4/3 inflation of the saved PNG — must fit
@@ -455,6 +524,13 @@ class ControlApplication:
         terminals: TerminalBackend | None = None,
         launcher: LauncherSource | None = None,
         storage: SocketStorage | None = None,
+        evidence: EvidenceStore | None = None,
+        files: FileTransfer | None = None,
+        previews: Previews | None = None,
+        profile: str = DEFAULT_PROFILE,
+        takeover: str = TAKEOVER_MODES[0],
+        embed_origins: Sequence[str] = (),
+        embed_tickets: EmbedTickets | None = None,
     ) -> None:
         if len(token) < 12:
             raise ValueError("operator token must have at least 12 characters")
@@ -481,7 +557,27 @@ class ControlApplication:
         self.terminals = terminals or SocketTerminals("/run/relay-access/a11y.sock")
         self.launcher = launcher or SocketLauncher("/run/relay-access/a11y.sock")
         self.storage = storage or SocketStorage("/run/relay-access/a11y.sock")
-        self.showcase = ShowcaseCamera(width=width, height=height)
+        self.evidence = evidence or EvidenceStore(
+            Path(getattr(self.recorder, "output_dir", None) or ScreenRecorder.OUTPUT_DIR),
+            SCREENSHOT_DIR,
+            max_bytes=limit_bytes(os.environ),
+        )
+        self.files = files or FileTransfer("/run/relay-access/a11y.sock")
+        self.upload_limit = upload_limit(os.environ)
+        self.previews = previews or Previews(None)
+        self._takeover_lock = threading.Lock()
+        self._mode_lock = threading.Lock()
+        self._clipboard_lock = threading.Lock()
+        self._clipboard_watched = False
+        self.handoff = HandoffRequest(lease)
+        self.embed_origins = list(embed_origins)
+        self.embed_tickets = embed_tickets or EmbedTickets()
+        self.profile = PROFILES[profile]
+        self.takeover = takeover
+        self.input.pace = self.pace
+        self.showcase = ShowcaseCamera(
+            width=width, height=height, active_zoom=self.profile.observer_zoom
+        )
         self.showcase.subscribe(self._showcase_changed)
         set_pointer_observer = getattr(self.input, "set_pointer_observer", None)
         if callable(set_pointer_observer):
@@ -489,6 +585,51 @@ class ControlApplication:
         set_action_observer = getattr(self.input, "set_action_observer", None)
         if callable(set_action_observer):
             set_action_observer(self.recorder.log_action)
+
+    def pace(self) -> Pace:
+        """How fast agent input runs now.
+
+        A recording always shows the demo pace: a viewer cannot follow input
+        that is meant to save time, and nobody has to switch before a take.
+        """
+        if self.recorder.state().active:
+            return PROFILES["demo"].pace
+        return self.profile.pace
+
+    def _profile_state(self) -> dict[str, object]:
+        return {
+            "profile": self.profile.name,
+            "profiles": list(PROFILES),
+            "pace": self.pace().as_dict(),
+        }
+
+    def _switch_profile(self, name: object) -> dict[str, object]:
+        if not isinstance(name, str) or name not in PROFILES:
+            raise ValidationError(f"profile must be one of {', '.join(PROFILES)}")
+        if name != self.profile.name:
+            self.profile = PROFILES[name]
+            self.showcase.set_active_zoom(self.profile.observer_zoom)
+            try:
+                self.launcher.place_browser(self.profile.browser_rect(self.width, self.height))
+            except Exception as error:
+                # The next open_url places the window.
+                print(f"control-api: browser window not moved: {error}", flush=True)
+            self._emit("profile.changed", f"Switched to the {name} profile", {"profile": name})
+        return self._profile_state()
+
+    def _switch_takeover(self, mode: object) -> dict[str, object]:
+        if mode not in TAKEOVER_MODES:
+            raise ValidationError(f"takeover must be one of {', '.join(TAKEOVER_MODES)}")
+        with self._mode_lock:
+            changed = mode != self.takeover
+            self.takeover = str(mode)
+            if mode == "locked":
+                lease = self.lease.state()
+                if lease["owner"] == "human":
+                    self._human_control("release", {"sessionId": lease["ownerId"]})
+        if changed:
+            self._emit("takeover.changed", f"Taking control: {mode}", {"takeover": mode})
+        return {"takeover": self.takeover}
 
     def _refresh_storage_metrics(self) -> None:
         """Publish storage free/total gauges; never scans the filesystem."""
@@ -565,6 +706,14 @@ class ControlApplication:
             return self._dispatch(method, urlsplit(path).path, headers, body)
         except ValidationError as error:
             return self._error(422, "VALIDATION_ERROR", str(error))
+        except FileError as error:
+            return self._file_error(error)
+        except UIRefError as error:
+            return self._error(410, "OBSERVE_AGAIN", str(error))
+        except ObservationPausedError as error:
+            return self._error(409, "OBSERVATION_PAUSED", str(error))
+        except ControlLockedError as error:
+            return self._error(409, "CONTROL_LOCKED", str(error))
         except ConflictError as error:
             self.metrics.inc("relay_control_conflicts_total")
             return self._error(409, "CONTROL_CONFLICT", str(error))
@@ -592,25 +741,34 @@ class ControlApplication:
         self, method: str, path: str, headers: object, body: object | None
     ) -> Response:
         if method == "GET" and path == "/api/v1/health":
-            streaming_backend = os.environ.get("RELAY_STREAMING", "vnc")
             return json_response(
                 200,
                 {
                     "status": "ok",
+                    "version": os.environ.get("RELAY_VERSION") or "dev",
+                    "revision": os.environ.get("RELAY_REVISION") or None,
                     "uptimeMs": self.events.uptime_ms(),
                     "display": {"width": self.width, "height": self.height},
                     "control": self.lease.state(),
-                    "handoff": {"idleLimitSeconds": self.idle_limit_seconds},
-                    "recording": self.recorder.state().as_dict(),
-                    "streaming": {
-                        "backend": streaming_backend,
-                        "selkiesPath": "/selkies/" if streaming_backend == "selkies" else None,
+                    "handoff": {
+                        "idleLimitSeconds": self.idle_limit_seconds,
+                        "request": self.handoff.state()["status"],
                     },
+                    "recording": self.recorder.state().as_dict(),
+                    "streaming": {"backend": "vnc"},
                     "browser": self._browser_status(),
                     "storage": self._storage_health(),
                     "showcase": self.showcase.state(),
+                    "profile": self.profile.name,
+                    "takeover": self.takeover,
                 },
             )
+        if method == "GET" and path == "/api/v1/embed":
+            return json_response(
+                200, {"version": PROTOCOL_VERSION, "origins": self.embed_origins}
+            )
+        if method == "GET" and path == "/api/v1/profile":
+            return json_response(200, self._profile_state())
         if method == "GET" and path == "/metrics":
             self._refresh_storage_metrics()
             return Response(200, self.metrics.prometheus().encode("utf-8"), "text/plain; version=0.0.4; charset=utf-8")
@@ -621,15 +779,15 @@ class ControlApplication:
         if method == "GET" and path == "/api/v1/screenshot":
             if not self._authorized(headers):
                 return self._unauthorized()
-            return Response(200, self.screenshotter.capture(), "image/png")
+            return Response(200, self.lease.observe(self.screenshotter.capture), "image/png")
         if method == "GET" and path == "/api/v1/accessibility":
             if not self._authorized(headers):
                 return self._unauthorized()
-            return json_response(200, self.accessibility.snapshot())
+            return json_response(200, self.lease.observe(self.accessibility.snapshot))
         if method == "GET" and path == "/api/v1/cursor":
             if not self._authorized(headers):
                 return self._unauthorized()
-            return json_response(200, self.cursor.position())
+            return json_response(200, self.lease.observe(self.cursor.position))
 
         if method == "GET" and path == "/api/v1/recording":
             if not self._authorized(headers):
@@ -672,6 +830,39 @@ class ControlApplication:
                 return self._error(404, "NOT_FOUND", "screenshot not found")
             return file_response(target, content_type="image/png")
 
+        if method == "GET" and path == "/api/v1/handoff":
+            if not self._operator_request(headers):
+                return self._unauthorized()
+            return json_response(200, self.handoff.state())
+
+        if method == "GET" and path == "/api/v1/evidence":
+            if not self._operator_request(headers):
+                return self._unauthorized()
+            listing = self.evidence.list(busy=self._rendering_name())
+            render = self.recorder.state().as_dict().get("render")
+            if isinstance(render, dict):
+                listing["render"] = {
+                    key: render[key] for key in ("status", "error") if key in render
+                }
+            return json_response(200, listing)
+
+        if method == "GET" and path.startswith("/api/v1/evidence/files/"):
+            # The ticket in the path is the permission; see EvidenceStore.ticket.
+            found = self.evidence.redeem(path.rsplit("/", 1)[1])
+            if found is None:
+                return self._error(404, "NOT_FOUND", "this link has expired")
+            return file_response(*found)
+
+        if method == "GET" and path == "/api/v1/previews":
+            if not self._human_request(headers):
+                return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
+            try:
+                self.previews.apps()
+            except PreviewError as error:
+                return self._error(error.status, error.code, str(error))
+            return json_response(200, self.launcher.web_ports())
+        if method == "GET" and path.startswith("/internal/preview/"):
+            return self._preview(path, headers)
         if method == "GET" and path == "/api/v1/terminals":
             if not self._authorized(headers):
                 return self._unauthorized()
@@ -681,7 +872,7 @@ class ControlApplication:
             if not self._authorized(headers):
                 return self._unauthorized()
             name = path.split("/")[4]
-            return json_response(200, self.terminals.capture(name))
+            return json_response(200, self.lease.observe(lambda: self.terminals.capture(name)))
 
         if method == "GET" and path == "/api/v1/storage":
             if not self._operator_request(headers):
@@ -698,10 +889,77 @@ class ControlApplication:
                 return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
             return json_response(200, self._human_control(path.rsplit("/", 1)[-1], body))
 
+        if path in ("/api/v1/clipboard/read", "/api/v1/clipboard/write"):
+            if not self._human_request(headers):
+                return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
+            self.lease.assert_owner(
+                "human", self._identifier(body.get("sessionId"), "sessionId")
+            )
+            if path.endswith("/read"):
+                return json_response(200, self.launcher.read_clipboard())
+            try:
+                return json_response(200, self.launcher.write_clipboard(body.get("text")))
+            finally:
+                self._watch_clipboard()
+
+        if path in ("/api/v1/files/list", "/api/v1/files/link"):
+            if not self._human_request(headers):
+                return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
+            if path.endswith("/list"):
+                listing = self.files.list(body.get("folder"))
+                return json_response(200, {**listing, "maxUploadBytes": self.upload_limit})
+            url = f"/api/v1/files/download/{self.files.link(body.get('path'))}"
+            return json_response(200, {"url": url, "expiresInSeconds": LINK_SECONDS})
+
+        if path == "/api/v1/previews/open":
+            if not self._human_request(headers):
+                return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
+            try:
+                return json_response(200, self.previews.open(body.get("port")))
+            except PreviewError as error:
+                return self._error(error.status, error.code, str(error))
+
+        if path == "/api/v1/handoff/decline":
+            if not self._human_request(headers):
+                return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
+            state = self.handoff.decline(body.get("id"))
+            self._emit("handoff.declined", "Request to take over declined")
+            return json_response(200, state)
+
+        if path == "/api/v1/embed/tickets":
+            # Not for the operator token: a ticket is worth the human capability.
+            if not self._human_request(headers):
+                return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
+            return json_response(
+                200,
+                {"ticket": self.embed_tickets.issue(), "expiresInSeconds": EMBED_TICKET_SECONDS},
+            )
+        if path == "/api/v1/embed/session":
+            if not self.embed_tickets.redeem(body.get("ticket")):
+                return self._error(
+                    403, "TICKET_REFUSED", "the ticket was used before or has expired"
+                )
+            return json_response(200, {"humanToken": self.human_token})
+
+        if path == "/api/v1/profile":
+            if not self._human_request(headers):
+                return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
+            return json_response(200, self._switch_profile(body.get("profile")))
+
+        if path == "/api/v1/takeover":
+            # Not for the operator token: an agent must not lock the person out.
+            if not self._human_request(headers):
+                return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
+            return json_response(200, self._switch_takeover(body.get("takeover")))
+
         if path == "/api/v1/recording/start":
             if not self._operator_request(headers):
                 return self._unauthorized()
-            state = self.recorder.start()
+            if not self._human_request(headers):
+                self.lease.observe(lambda: None)
+            state = self.recorder.start(
+                through_takeover=self.lease.state()["owner"] == "human"
+            )
             self.metrics.inc("relay_recording_actions_total")
             self._emit("recording.started", "Screen recording started", state.as_dict())
             return json_response(200, state.as_dict())
@@ -758,7 +1016,34 @@ class ControlApplication:
         if path == "/api/v1/screenshot/save":
             if not self._operator_request(headers):
                 return self._unauthorized()
-            return self._save_screenshot(body)
+            return self._save_screenshot(body, by_human=self._human_request(headers))
+
+        if path == "/api/v1/evidence/link":
+            if not self._operator_request(headers):
+                return self._unauthorized()
+            name = body.get("name")
+            ticket = self.evidence.ticket(name) if isinstance(name, str) else None
+            if ticket is None:
+                return self._error(404, "NOT_FOUND", "no saved file with this name")
+            return json_response(
+                200,
+                {"url": f"/api/v1/evidence/files/{ticket}", "expiresInSeconds": TICKET_SECONDS},
+            )
+
+        if path == "/api/v1/ui/observe":
+            if not self._authorized(headers):
+                return self._unauthorized()
+            window = body.get("window", "")
+            if not isinstance(window, str) or len(window) > 200:
+                raise ValidationError("window must be a string of at most 200 characters")
+            return json_response(200, self.lease.observe(lambda: self.accessibility.observe(window)))
+        if path == "/api/v1/ui/resolve":
+            if not self._authorized(headers):
+                return self._unauthorized()
+            ref = body.get("ref")
+            if not isinstance(ref, str) or not UI_REF_PATTERN.fullmatch(ref):
+                raise ValidationError("ref must match s<snapshot>e<index>")
+            return json_response(200, self.lease.observe(lambda: self.accessibility.resolve(ref)))
 
         if path == "/api/v1/storage":
             if not self._operator_request(headers):
@@ -773,15 +1058,29 @@ class ControlApplication:
             return self._unauthorized()
 
         if path == "/api/v1/apps/open":
+            self.lease.assert_no_human()
             url = body.get("url")
             if not isinstance(url, str) or not url:
                 raise ValidationError("url is required")
             started = time.monotonic()
-            result = self.launcher.open_url(url)
+            result = self.launcher.open_url(
+                url, self.profile.browser_rect(self.width, self.height)
+            )
             self.recorder.log_action("other", started, time.monotonic())
             self.metrics.inc("relay_app_launches_total")
             self._emit("app.opened", "Desktop application window opened", result)
             return json_response(200, result)
+        if path == "/api/v1/handoff":
+            agent_id = self._identifier(body.get("agentId"), "agentId")
+            before = self.handoff.state().get("id")
+            state = self.handoff.ask(body.get("reason"))
+            if state["id"] != before:
+                lease = self.lease.state()
+                if lease["owner"] == "agent" and lease["ownerId"] == agent_id:
+                    self._agent_control("release", body)
+                # The event log is public, so the reason stays out of it.
+                self._emit("handoff.requested", "The agent asks a person to take over")
+            return json_response(200, state)
         if path.startswith("/api/v1/control/agent/"):
             return json_response(200, self._agent_control(path.rsplit("/", 1)[-1], body))
         if path == "/api/v1/input":
@@ -790,6 +1089,7 @@ class ControlApplication:
             self.metrics.inc("relay_input_batches_total")
             return Response(204)
         if path == "/api/v1/terminals":
+            self.lease.assert_no_human()
             name = self._identifier(body.get("name"), "name")
             cwd = body.get("cwd")
             if cwd is not None and not isinstance(cwd, str):
@@ -802,6 +1102,7 @@ class ControlApplication:
             self._emit("terminal.created", f"Terminal session {name} created", result)
             return json_response(201, result)
         if path.startswith("/api/v1/terminals/") and path.endswith("/input"):
+            self.lease.assert_no_human()
             name = path.split("/")[4]
             text = body.get("text")
             if not isinstance(text, str):
@@ -832,7 +1133,7 @@ class ControlApplication:
             return json_response(200, result)
         return self._error(404, "NOT_FOUND", "route not found")
 
-    def _save_screenshot(self, body: dict[object, object]) -> Response:
+    def _save_screenshot(self, body: dict[object, object], *, by_human: bool) -> Response:
         include_image = body.get("includeImage", False)
         if not isinstance(include_image, bool):
             raise ValidationError("includeImage must be a boolean")
@@ -868,14 +1169,20 @@ class ControlApplication:
             path = (SCREENSHOT_DIR / name).resolve()
             if path.parent != SCREENSHOT_DIR.resolve():
                 raise ValidationError("path must not escape the screenshots directory")
-        data = self.screenshotter.capture()
+            if not SCREENSHOT_NAME.fullmatch(path.name):
+                raise ValidationError(
+                    "a screenshot file name may hold letters, digits, dots, dashes, and "
+                    "underscores, and ends with .png"
+                )
+        capture = self.screenshotter.capture
+        data = capture() if by_human else self.lease.observe(capture)
         result = {
             "path": str(path),
             "sizeBytes": len(data),
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "location": "container",
         }
-        if path.parent == SCREENSHOT_DIR.resolve():
+        if path.parent == SCREENSHOT_DIR.resolve() and SCREENSHOT_NAME.fullmatch(path.name):
             result["downloadPath"] = f"/api/v1/screenshots/{path.name}"
         if include_image:
             # Echo the exact bytes written so the caller's observation can never
@@ -895,7 +1202,26 @@ class ControlApplication:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         self.metrics.inc("relay_screenshot_saves_total")
+        if "downloadPath" in result:
+            self._emit("screenshot.saved", f"Screenshot {path.name} saved")
+            self._prune_evidence()
         return json_response(200, result)
+
+    def _rendering_name(self) -> str | None:
+        """File name of a recording whose video is still being written."""
+        render = self.recorder.state().as_dict().get("render")
+        if isinstance(render, dict) and render.get("status") == "rendering":
+            return Path(str(render.get("path", ""))).name
+        return None
+
+    def _prune_evidence(self) -> None:
+        removed = self.evidence.prune(busy=self._rendering_name())
+        if removed:
+            self._emit(
+                "evidence.pruned",
+                f"Removed {len(removed)} old recordings or screenshots to stay under the size limit",
+                {"files": removed[:20]},
+            )
 
     def _showcase_pointer_activity(self, x: int | None, y: int | None) -> None:
         if x is None or y is None:
@@ -924,6 +1250,7 @@ class ControlApplication:
         """Emit the terminal event for a background showcase render."""
         self.metrics.inc("relay_recording_renders_total")
         if result.get("status") == "saved":
+            self._prune_evidence()
             self._emit("recording.saved", "Screen recording saved", result)
         else:
             self._emit("recording.failed", "Screen recording render failed", result)
@@ -943,12 +1270,58 @@ class ControlApplication:
             raise RuntimeError("cursor returned an invalid coordinate")
         return value
 
+    def _pause_recording(self) -> None:
+        """Record nothing while a person has control."""
+        with self._takeover_lock:
+            if not self.recorder.pause():
+                return
+        self._emit("recording.paused", "Recording paused while a person has control")
+        threading.Thread(
+            target=self._resume_recording, name="relay-recording-pause", daemon=True
+        ).start()
+
+    def _resume_recording(self) -> None:
+        # A lease can also end by itself, so this watches it instead of the release.
+        while True:
+            with self._takeover_lock:
+                if self.lease.state()["owner"] != "human":
+                    resumed = self.recorder.resume()
+                    break
+            time.sleep(0.1)
+        if resumed:
+            self._emit("recording.resumed", "Recording resumed")
+
+    def _watch_clipboard(self) -> None:
+        """Take pasted text away again once the person has no control."""
+        with self._clipboard_lock:
+            if self._clipboard_watched:
+                return
+            self._clipboard_watched = True
+        threading.Thread(
+            target=self._forget_clipboard, name="relay-clipboard", daemon=True
+        ).start()
+
+    def _forget_clipboard(self) -> None:
+        while self.lease.state()["owner"] == "human":
+            time.sleep(0.1)
+        with self._clipboard_lock:
+            self._clipboard_watched = False
+            try:
+                self.launcher.forget_clipboard()
+            except Exception as error:
+                print(f"control-api: clipboard not emptied: {error}", flush=True)
+
     def _human_control(self, action: str, body: dict[object, object]) -> dict[str, object]:
         owner_id = self._identifier(body.get("sessionId"), "sessionId")
         if action == "claim":
-            previous = self.lease.state()
-            state = self.lease.claim_human(owner_id)
+            with self._mode_lock:
+                if self.takeover == "locked":
+                    raise ControlLockedError()
+                previous = self.lease.state()
+                state = self.lease.claim_human(owner_id)
             self.input.preempt(release_all=previous.get("owner") != "human")
+            self._pause_recording()
+            self.handoff.taken()
             if previous.get("owner") == "agent":
                 self._emit(
                     "control.preempted",
@@ -961,7 +1334,11 @@ class ControlApplication:
         if action == "heartbeat":
             return self.lease.heartbeat("human", owner_id)
         if action == "release":
+            note = body.get("note")
+            if note is not None and (not isinstance(note, str) or len(note) > NOTE_LIMIT):
+                raise ValidationError(f"note must be a string of at most {NOTE_LIMIT} characters")
             state = self.lease.release("human", owner_id)
+            self.handoff.released(note)
             self._emit("control.released", "Human released control", {"ownerId": owner_id})
             self.metrics.inc("relay_lease_transitions_total")
             return state
@@ -1001,6 +1378,58 @@ class ControlApplication:
     def _operator_request(self, headers: object) -> bool:
         return self._authorized(headers) or self._human_request(headers)
 
+    def _preview(self, path: str, headers: object) -> Response:
+        """Questions of nginx about an address like 5173.localhost; not reachable from outside."""
+        port = headers.get("X-Relay-Preview-Port")  # type: ignore[attr-defined]
+        if path == "/internal/preview/check":
+            cookies = headers.get("Cookie")  # type: ignore[attr-defined]
+            status, app = self.previews.allowed_app(port, cookies)
+            return Response(status, headers=(("X-Relay-App", app),) if app else ())
+        cookie = self.previews.redeem(path.rsplit("/", 1)[1], port)
+        if cookie is None:
+            return Response(401)
+        return Response(302, headers=(("Location", "/"), ("Set-Cookie", cookie)))
+
+    def receive_upload(self, headers: object, stream: BinaryIO) -> Response:
+        """Save the request body as a file in Downloads.
+
+        Runs before the body is read, unlike every other route. The name comes
+        in a header, so that it is in no log and no page of another origin can
+        send it.
+        """
+        if not self._human_request(headers):
+            return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
+        length = headers.get("Content-Length", "")  # type: ignore[attr-defined]
+        if not (length.isascii() and length.isdigit()):
+            return self._error(400, "BAD_REQUEST", "the upload needs a Content-Length")
+        if int(length) > self.upload_limit:
+            return self._error(
+                413, "PAYLOAD_TOO_LARGE", f"the limit is {self.upload_limit // 1024**2} MiB"
+            )
+        try:
+            name = unquote(headers.get("X-File-Name", ""), errors="strict")  # type: ignore[attr-defined]
+            saved = self.files.upload(name, int(length), stream)
+        except UnicodeDecodeError:
+            return self._error(422, "VALIDATION_ERROR", "X-File-Name must be percent-encoded UTF-8")
+        except FileError as error:
+            return self._file_error(error)
+        except OSError as error:
+            print(f"control-api: upload failed: {error}", flush=True)
+            return self._error(503, "DEPENDENCY_UNAVAILABLE", "desktop dependency failed")
+        # Events are public, so they do not name the file.
+        self._emit("file.uploaded", "A file was added to Downloads", {"sizeBytes": saved["sizeBytes"]})
+        return json_response(201, saved)
+
+    @classmethod
+    def _file_error(cls, error: FileError) -> Response:
+        status, code = {
+            "VALIDATION": (422, "VALIDATION_ERROR"),
+            "NOT_FOUND": (404, "NOT_FOUND"),
+            "DISK_FULL": (507, "DISK_FULL"),
+            "UPLOAD_INCOMPLETE": (400, "UPLOAD_INCOMPLETE"),
+        }.get(error.code, (503, "DEPENDENCY_UNAVAILABLE"))
+        return cls._error(status, code, str(error))
+
     @staticmethod
     def _error(status: int, code: str, message: str) -> Response:
         return json_response(status, {"error": {"code": code, "message": message}})
@@ -1017,7 +1446,35 @@ class ControlRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/v1/events/stream":
             self._stream_events()
             return
+        if path.startswith("/api/v1/files/download/"):
+            self._download(path.rsplit("/", 1)[1])
+            return
         self._serve("GET")
+
+    def _download(self, ticket: str) -> None:
+        """The ticket in the path is the permission; see FileTransfer.link."""
+        try:
+            download = self.server.application.files.redeem(ticket)  # type: ignore[attr-defined]
+        except FileError as error:
+            self._write(ControlApplication._file_error(error))
+            return
+        except OSError:
+            self._write(ControlApplication._error(503, "DEPENDENCY_UNAVAILABLE", "desktop dependency failed"))
+            return
+        with download:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(download.size))
+            self.send_header("Content-Disposition", download.disposition)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            try:
+                complete = download.copy_to(self.wfile)
+            except OSError:
+                complete = False  # the browser or the adapter went away
+            if not complete:
+                self.close_connection = True
 
     def _stream_events(self) -> None:
         application = self.server.application  # type: ignore[attr-defined]
@@ -1036,7 +1493,27 @@ class ControlRequestHandler(BaseHTTPRequestHandler):
             pass
 
     def do_POST(self) -> None:
+        if urlsplit(self.path).path == "/api/v1/files/upload":
+            self._upload()
+            return
         self._serve("POST")
+
+    def _upload(self) -> None:
+        self.close_connection = True
+        response = self.server.application.receive_upload(self.headers, self.rfile)  # type: ignore[attr-defined]
+        try:
+            self._write(response)
+            if response.status == 201:
+                return
+            # A sender only reads the answer after it could send. Closing right
+            # away would reset the connection, and the reason would be lost.
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(1)
+            end = time.monotonic() + 5
+            while time.monotonic() < end and self.rfile.read1(65536):
+                pass
+        except OSError:
+            pass  # the sender is gone
 
     def _serve(self, method: str) -> None:
         body: object | None = None
@@ -1061,30 +1538,64 @@ class ControlRequestHandler(BaseHTTPRequestHandler):
         self._write(response)
 
     def _write(self, response: Response) -> None:
+        if response.file_path is not None and response.file_name:
+            self._write_file(response)
+            return
         self.send_response(response.status)
         self.send_header("Content-Type", response.content_type)
-        if response.file_path is not None and response.file_name:
-            size = os.path.getsize(response.file_path)
-            self.send_header("Content-Length", str(size))
-            self.send_header("Content-Disposition", f'attachment; filename="{response.file_name}"')
-            self.send_header("Accept-Ranges", "none")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            with open(response.file_path, "rb") as media:
-                while chunk := media.read(64 * 1024):
-                    self.wfile.write(chunk)
-            return
         self.send_header("Content-Length", str(len(response.body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Referrer-Policy", "no-referrer")
+        for name, value in response.headers:
+            self.send_header(name, value)
         self.end_headers()
         if response.body:
             self.wfile.write(response.body)
 
+    def _write_file(self, response: Response) -> None:
+        """Stream a file, or the one byte range that a player asked for."""
+        assert response.file_path is not None
+        try:
+            media = open(response.file_path, "rb")
+        except OSError:
+            self._write(ControlApplication._error(404, "NOT_FOUND", "file not found"))
+            return
+        with media:
+            size = os.fstat(media.fileno()).st_size
+            try:
+                wanted = byte_range(self.headers.get("Range"), size)
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            start, end = wanted or (0, size - 1)
+            self.send_response(206 if wanted else 200)
+            self.send_header("Content-Type", response.content_type)
+            self.send_header("Content-Length", str(end - start + 1))
+            if wanted:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Disposition", f'attachment; filename="{response.file_name}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            media.seek(start)
+            left = end - start + 1
+            try:
+                while left > 0 and (chunk := media.read(min(left, 256 * 1024))):
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                # Players drop a connection to seek; that is not a failure.
+                self.close_connection = True
+
     def log_message(self, message: str, *args: object) -> None:
+        if self.path == "/internal/preview/check":
+            return  # one for every file of a previewed app
         print(f"control-api: {message % args}", flush=True)
 
 
@@ -1134,6 +1645,11 @@ def main() -> None:
         runner=SubprocessRunner(),
         lease=lease,
     )
+    # Without a container Relay and the apps share one user, so nothing tells them apart.
+    previews = None
+    if os.environ.get("RELAY_NATIVE") != "1":
+        desktop_uid = pwd.getpwnam("desktop").pw_uid
+        previews = Previews(lambda: listening(desktop_uid))
     app = ControlApplication(
         token=token,
         human_token=human_token,
@@ -1149,7 +1665,11 @@ def main() -> None:
         metrics=metrics,
         terminals=terminals,
         launcher=SocketLauncher(args.accessibility_socket),
+        previews=previews,
         storage=SocketStorage(args.accessibility_socket),
+        profile=startup_profile(os.environ).name,
+        takeover=os.environ.get("RELAY_TAKEOVER") or TAKEOVER_MODES[0],
+        embed_origins=allowed_origins(os.environ),
     )
     if os.environ.get("RELAY_NATIVE") != "1":
         install_feed.start(args.broker_socket, events)

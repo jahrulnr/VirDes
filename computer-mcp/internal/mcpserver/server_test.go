@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,22 +17,31 @@ import (
 type fakeBackend struct{}
 
 func (fakeBackend) Apply(context.Context, string, []relay.Action) error { return nil }
-func (fakeBackend) Heartbeat(context.Context, string) error             { return nil }
+func (fakeBackend) Continue(context.Context, string, []relay.Action) error {
+	return nil
+}
+func (fakeBackend) Heartbeat(context.Context, string) error { return nil }
 func (fakeBackend) Screenshot(context.Context) ([]byte, error) {
 	return []byte("\x89PNG\r\n\x1a\nimage"), nil
 }
 func (fakeBackend) SaveScreenshot(_ context.Context, path string) ([]byte, []byte, error) {
 	return []byte(`{"path":"` + path + `","sizeBytes":42}`), []byte("\x89PNG\r\n\x1a\nsaved"), nil
 }
-func (fakeBackend) Accessibility(context.Context) ([]byte, error) {
-	return []byte(`{"role":"desktop frame","children":[]}`), nil
+func (fakeBackend) ObserveUI(context.Context, string) ([]byte, error) {
+	return []byte(`{"snapshot":412,"windows":[{"title":"Untitled 1 - Mousepad","app":"mousepad","active":true,"bounds":{"x":0,"y":395,"width":642,"height":505},"elements":[{"ref":"s412e1","depth":1,"role":"menu","name":"File","bounds":{"x":1,"y":419,"width":40,"height":25}},{"ref":"s412e7","depth":1,"role":"text","name":"","value":"hello","states":["focused","editable"],"bounds":{"x":1,"y":444,"width":640,"height":450}}]}],"truncated":false}`), nil
+}
+func (fakeBackend) ResolveUI(context.Context, string) (relay.UIElement, error) {
+	return relay.UIElement{Ref: "s412e1", Role: "push button", Name: "Save", X: 420, Y: 310}, nil
+}
+func (fakeBackend) Pace(context.Context) (relay.Pace, error) {
+	return relay.Pace{CharacterMS: 6, TextMaxMS: 60_000, TextChunk: 200, SettleMS: 50, MoveSteps: 4, MoveDelayMS: 8}, nil
 }
 func (fakeBackend) Cursor(context.Context) (relay.CursorPosition, error) {
 	return relay.CursorPosition{X: 10, Y: 20}, nil
 }
 func (fakeBackend) Release(context.Context, string) error { return nil }
 func (fakeBackend) ControlState(context.Context) ([]byte, error) {
-	return []byte(`{"status":"ok","control":{"owner":"none"}}`), nil
+	return []byte(`{"status":"ok","control":{"owner":"none"},"display":{"width":1440,"height":900}}`), nil
 }
 func (fakeBackend) StartRecording(context.Context) ([]byte, error) {
 	return []byte(`{"active":true}`), nil
@@ -48,8 +58,16 @@ func (fakeBackend) RecordingState(context.Context) ([]byte, error) {
 func (fakeBackend) ReviewRecording(context.Context, string) ([]byte, error) {
 	return []byte("jpeg"), nil
 }
-func (fakeBackend) ScreenshotFile(_ context.Context, name string) ([]byte, error) {
-	return []byte("\x89PNG\r\n\x1a\nsaved:" + name), nil
+func (fakeBackend) AskHuman(context.Context, string, string) (relay.Handoff, error) {
+	return relay.Handoff{Status: "pending"}, nil
+}
+
+func (fakeBackend) Handoff(context.Context) (relay.Handoff, error) {
+	return relay.Handoff{Status: "none"}, nil
+}
+
+func (fakeBackend) Evidence(context.Context) ([]byte, error) {
+	return []byte(`{"files":[]}`), nil
 }
 func (fakeBackend) RecordingRecovery(context.Context) ([]byte, error) {
 	return []byte(`{"rawPath":null,"exists":false,"sizeBytes":0,"recordingActive":false}`), nil
@@ -87,9 +105,13 @@ func (r *recordingBackend) Apply(_ context.Context, _ string, actions []relay.Ac
 	return nil
 }
 
+func (r *recordingBackend) Continue(ctx context.Context, agentID string, actions []relay.Action) error {
+	return r.Apply(ctx, agentID, actions)
+}
+
 func TestComputerToolReturnsMCPImageContent(t *testing.T) {
 	ctx := context.Background()
-	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	server := New(computer.NewService(fakeBackend{}, "test-agent"))
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -119,28 +141,9 @@ func TestComputerToolReturnsMCPImageContent(t *testing.T) {
 	}
 }
 
-func TestScreenshotProxyServesSavedPNG(t *testing.T) {
-	service := computer.NewService(fakeBackend{}, "coddy-test")
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/screenshots/shot.png", nil)
-	req.SetPathValue("name", "shot.png")
-	recorder := httptest.NewRecorder()
-
-	ScreenshotProxyHandler(service).ServeHTTP(recorder, req)
-
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d body = %s", recorder.Code, recorder.Body.String())
-	}
-	if got := recorder.Header().Get("Content-Type"); got != "image/png" {
-		t.Fatalf("content-type = %q", got)
-	}
-	if !strings.Contains(recorder.Body.String(), "saved:shot.png") {
-		t.Fatalf("body = %q", recorder.Body.String())
-	}
-}
-
-func TestUIInspectReturnsAccessibilityJSON(t *testing.T) {
+func TestUIInspectReturnsOutlineTextAndScreenshot(t *testing.T) {
 	ctx := context.Background()
-	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	server := New(computer.NewService(fakeBackend{}, "test-agent"))
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -158,15 +161,82 @@ func TestUIInspectReturnsAccessibilityJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(result.Content) != 2 {
+		t.Fatalf("content = %#v, want outline text plus screenshot", result.Content)
+	}
 	text, ok := result.Content[0].(*mcp.TextContent)
-	if !ok || text.Text != `{"role":"desktop frame","children":[]}` {
+	if !ok {
+		t.Fatalf("content[0] = %#v", result.Content[0])
+	}
+	for _, want := range []string{
+		"Snapshot s412, 1440x900 pixels. Refs work until the next ui_inspect.",
+		`window "Untitled 1 - Mousepad" (mousepad, active) 0,395 642x505`,
+		`  s412e1 menu "File" 1,419 40x25`,
+		`  s412e7 text value "hello" focused, editable 1,444 640x450`,
+	} {
+		if !strings.Contains(text.Text, want) {
+			t.Errorf("outline lacks %q:\n%s", want, text.Text)
+		}
+	}
+	image, ok := result.Content[1].(*mcp.ImageContent)
+	if !ok || image.MIMEType != "image/png" {
+		t.Fatalf("image content = %#v", result.Content[1])
+	}
+}
+
+func TestUIInspectScreenshotFalseReturnsTextOnly(t *testing.T) {
+	ctx := context.Background()
+	server := New(computer.NewService(fakeBackend{}, "test-agent"))
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+
+	result, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "ui_inspect",
+		Arguments: map[string]any{"screenshot": false, "window": "mousepad"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Content) != 1 {
+		t.Fatalf("content = %#v, want text only", result.Content)
+	}
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if !ok || !strings.HasPrefix(text.Text, "Snapshot s412") {
 		t.Fatalf("content = %#v", result.Content)
+	}
+}
+
+func TestUIInspectRejectsUnknownArgument(t *testing.T) {
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "test-agent")))
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "ui_inspect",
+		Arguments: map[string]any{"bogus": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatal("expected an isError result for an unknown argument")
+	}
+	text, _ := result.Content[0].(*mcp.TextContent)
+	if !strings.Contains(text.Text, `unknown argument "bogus"`) {
+		t.Fatalf("text = %q", text.Text)
 	}
 }
 
 func TestToolSurfaceKeepsShowcaseCameraAutomatic(t *testing.T) {
 	ctx := context.Background()
-	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	server := New(computer.NewService(fakeBackend{}, "test-agent"))
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -193,7 +263,7 @@ func TestToolSurfaceKeepsShowcaseCameraAutomatic(t *testing.T) {
 
 func TestHTTPTransportIsStateless(t *testing.T) {
 	ctx := context.Background()
-	httpServer := httptest.NewServer(NewHTTPHandler(computer.NewService(fakeBackend{}, "coddy-test")))
+	httpServer := httptest.NewServer(NewHTTPHandler(computer.NewService(fakeBackend{}, "test-agent")))
 	defer httpServer.Close()
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
@@ -285,7 +355,7 @@ func (b bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestDesktopInfoToolReturnsCombinedState(t *testing.T) {
 	ctx := context.Background()
-	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	server := New(computer.NewService(fakeBackend{}, "test-agent"))
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -323,7 +393,7 @@ func TestDesktopInfoToolReturnsCombinedState(t *testing.T) {
 
 func TestComputerToolScreenshotWithSavePath(t *testing.T) {
 	ctx := context.Background()
-	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	server := New(computer.NewService(fakeBackend{}, "test-agent"))
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -362,7 +432,7 @@ func TestComputerToolScreenshotWithSavePath(t *testing.T) {
 
 func TestRecordScreenRecoveryMode(t *testing.T) {
 	ctx := context.Background()
-	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	server := New(computer.NewService(fakeBackend{}, "test-agent"))
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -397,7 +467,7 @@ func TestRecordScreenRecoveryMode(t *testing.T) {
 
 func TestRecordScreenReviewReturnsAnImage(t *testing.T) {
 	ctx := context.Background()
-	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	server := New(computer.NewService(fakeBackend{}, "test-agent"))
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -446,7 +516,7 @@ func dialInMemory(t *testing.T, server *mcp.Server) *mcp.ClientSession {
 }
 
 func TestComputerSchemaDeclaresPlainArrayCoordinates(t *testing.T) {
-	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "coddy-test")))
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "test-agent")))
 	result, err := session.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -481,7 +551,7 @@ func TestComputerSchemaDeclaresPlainArrayCoordinates(t *testing.T) {
 
 func TestComputerToolAcceptsItemWrappedCoordinate(t *testing.T) {
 	backend := &recordingBackend{}
-	session := dialInMemory(t, New(computer.NewService(backend, "coddy-test")))
+	session := dialInMemory(t, New(computer.NewService(backend, "test-agent")))
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "computer",
 		// The XML-style tool-call serialization some MCP clients emit wraps
@@ -511,7 +581,7 @@ func TestComputerToolAcceptsItemWrappedCoordinate(t *testing.T) {
 
 func TestComputerToolAcceptsNestedArrayCoordinateDeterministically(t *testing.T) {
 	backend := &recordingBackend{}
-	session := dialInMemory(t, New(computer.NewService(backend, "coddy-test")))
+	session := dialInMemory(t, New(computer.NewService(backend, "test-agent")))
 	// The serializer wraps the pair in an extra list level on some calls;
 	// every repetition of the same wire form must decode the same way.
 	for attempt := 0; attempt < 20; attempt++ {
@@ -544,7 +614,7 @@ func TestComputerToolAcceptsNestedArrayCoordinateDeterministically(t *testing.T)
 
 func TestComputerToolAcceptsXYObjectCoordinate(t *testing.T) {
 	backend := &recordingBackend{}
-	session := dialInMemory(t, New(computer.NewService(backend, "coddy-test")))
+	session := dialInMemory(t, New(computer.NewService(backend, "test-agent")))
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "computer",
 		Arguments: map[string]any{
@@ -571,7 +641,7 @@ func TestComputerToolAcceptsXYObjectCoordinate(t *testing.T) {
 }
 
 func TestComputerToolRejectsUnknownArguments(t *testing.T) {
-	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "coddy-test")))
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "test-agent")))
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "computer",
 		Arguments: map[string]any{"action": "screenshot", "bogus": true},
@@ -589,7 +659,7 @@ func TestComputerToolRejectsUnknownArguments(t *testing.T) {
 }
 
 func TestComputerToolOpenURLAction(t *testing.T) {
-	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "coddy-test")))
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "test-agent")))
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "computer",
 		Arguments: map[string]any{"action": "open_url", "url": "http://127.0.0.1:8077"},
@@ -608,7 +678,7 @@ func TestComputerToolOpenURLAction(t *testing.T) {
 
 func TestWaitForIdleAction(t *testing.T) {
 	ctx := context.Background()
-	server := New(computer.NewService(fakeBackend{}, "coddy-test"))
+	server := New(computer.NewService(fakeBackend{}, "test-agent"))
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -642,7 +712,7 @@ func TestWaitForIdleAction(t *testing.T) {
 }
 
 func TestStorageToolStatusAndPreview(t *testing.T) {
-	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "coddy-test")))
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "test-agent")))
 	for _, args := range []map[string]any{
 		{"action": "status"},
 		{"action": "preview"},
@@ -666,7 +736,7 @@ func TestStorageToolStatusAndPreview(t *testing.T) {
 }
 
 func TestStorageToolRejectsUnknownAction(t *testing.T) {
-	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "coddy-test")))
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "test-agent")))
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "storage",
 		Arguments: map[string]any{"action": "DELETE"},
@@ -676,5 +746,111 @@ func TestStorageToolRejectsUnknownAction(t *testing.T) {
 	}
 	if !result.IsError {
 		t.Fatal("expected error for invalid action")
+	}
+}
+
+func TestComputerSchemaDescribesActionLists(t *testing.T) {
+	var schema struct {
+		Required   []string
+		Properties map[string]struct {
+			Type     string
+			MinItems int
+			MaxItems int
+			Items    struct {
+				Properties map[string]struct{ Enum []string }
+				Required   []string
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(computerInputSchema), &schema); err != nil {
+		t.Fatal(err)
+	}
+	if len(schema.Required) != 0 {
+		t.Fatalf("required = %v, want none: a call passes action or actions", schema.Required)
+	}
+	list := schema.Properties["actions"]
+	if list.Type != "array" || list.MinItems != 1 || list.MaxItems != 60 {
+		t.Fatalf("actions = %+v", list)
+	}
+	service := computer.NewService(fakeBackend{}, "test-agent")
+	for name := range list.Items.Properties {
+		if _, ok := schema.Properties[name]; !ok {
+			t.Errorf("item field %q is not a field of the single action", name)
+		}
+	}
+	off, settle := false, 0
+	examples := map[string]computer.Input{
+		"left_click_drag": {StartCoordinate: []int{1, 1}, Coordinate: []int{2, 2}},
+		"mouse_move":      {Coordinate: []int{2, 2}},
+		"type":            {Text: "a"},
+		"key":             {Key: "Tab"},
+		"hold_key":        {Key: "Tab", Duration: 1},
+		"scroll":          {ScrollDirection: "down", ScrollAmount: 1},
+	}
+	for _, name := range list.Items.Properties["action"].Enum {
+		step := examples[name]
+		step.Action = name
+		if _, err := service.Execute(context.Background(), computer.Input{
+			Actions: []computer.Input{step}, Screenshot: &off, SettleMS: &settle,
+		}); err != nil {
+			t.Errorf("advertised action %q is refused: %v", name, err)
+		}
+	}
+}
+
+func TestComputerToolRunsActionLists(t *testing.T) {
+	for name, arguments := range map[string]string{
+		"plain":      `{"actions":[{"action":"left_click","coordinate":[0,300]},{"action":"type","text":"Ada"}],"settle_ms":0}`,
+		"wrapped":    `{"actions":{"item":[{"action":"left_click","coordinate":{"item":[0,300]}},{"action":"type","text":"Ada"}]},"settle_ms":"0"}`,
+		"json text":  `{"actions":"[{\"action\":\"left_click\",\"coordinate\":[0,300]},{\"action\":\"type\",\"text\":\"Ada\"}]","settle_ms":0}`,
+		"text items": `{"actions":["{\"action\":\"left_click\",\"coordinate\":[0,300]}",{"action":"type","text":"Ada"}],"settle_ms":0}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			backend := &recordingBackend{}
+			session := dialInMemory(t, New(computer.NewService(backend, "test-agent")))
+			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "computer", Arguments: json.RawMessage(arguments)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.IsError || len(result.Content) != 2 {
+				t.Fatalf("result = %+v", result)
+			}
+			if last := backend.applied[len(backend.applied)-1]; last.Type != "text" || last.Text != "Ada" {
+				t.Fatalf("last input = %+v", last)
+			}
+		})
+	}
+}
+
+func TestComputerToolReportsFailedActionListWithScreen(t *testing.T) {
+	session := dialInMemory(t, New(computer.NewService(failingBackend{}, "test-agent")))
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "computer", Arguments: json.RawMessage(`{"actions":[{"action":"key","key":"Tab"}]}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError || len(result.Content) != 2 {
+		t.Fatalf("result = %+v, want an error with text and image", result)
+	}
+}
+
+type failingBackend struct{ fakeBackend }
+
+func (failingBackend) Apply(context.Context, string, []relay.Action) error {
+	return errors.New("no display")
+}
+
+func TestComputerToolNamesUnknownArgumentOfAStep(t *testing.T) {
+	session := dialInMemory(t, New(computer.NewService(fakeBackend{}, "test-agent")))
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "computer", Arguments: json.RawMessage(`{"actions":[{"action":"wait","duration":1},{"action":"left_click","x":4,"y":5}]}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	if !result.IsError || !strings.Contains(text, `"x" in action 2`) {
+		t.Fatalf("result = %q", text)
 	}
 }

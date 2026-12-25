@@ -1,13 +1,17 @@
 import Keyboard from "/novnc/core/input/keyboard.js";
 import keysyms from "/novnc/core/input/keysymdef.js";
 import RFB from "/novnc/core/rfb.js";
-import {
-  applyAgentEvent,
-  normalizeHistory,
-  renderMarkdown,
-} from "/agent-view.mjs";
+import { connectClipboard, copyToThisComputer } from "/clipboard.mjs";
 import { connectDesktopKeyboard } from "/desktop-keyboard.mjs";
+import { setupHandoff } from "/handoff.mjs";
+import { setupEvidence } from "/evidence.mjs";
+import { setupFiles } from "/files.mjs";
+import { setupPreviews } from "/previews.mjs";
+import { controlName, setupEmbed } from "/embed.mjs";
+import { setupProfile } from "/profile.mjs";
+import { setupTakeover } from "/takeover.mjs";
 import {
+  agentView,
   DEFAULT_IDLE_LIMIT_SECONDS,
   createPointerFilter,
   formatLimit,
@@ -17,7 +21,6 @@ import {
   CAMERA_EASING,
   CAMERA_IDLE_TIMEOUT_MS,
   CAMERA_TRANSITION_MS,
-  SHOWCASE_ACTIVE_ZOOM,
   SHOWCASE_IDLE_ZOOM,
   normalizeZoom,
   pointerOrigin,
@@ -29,11 +32,9 @@ const desktopKeyboard = document.querySelector("#desktop-keyboard");
 const placeholder = document.querySelector("#feed-placeholder");
 const leaseOwner = document.querySelector("#lease-owner");
 const leaseDetail = document.querySelector("#lease-detail");
+const agentViewLine = document.querySelector("#agent-view");
 const takeControl = document.querySelector("#take-control");
 const releaseControl = document.querySelector("#release-control");
-const drawer = document.querySelector("#control-drawer");
-const openTools = document.querySelector("#open-tools");
-const closeTools = document.querySelector("#close-tools");
 const credentialsDialog = document.querySelector("#credentials-dialog");
 const credentialsForm = document.querySelector("#credentials-form");
 const passwordInput = document.querySelector("#vnc-password");
@@ -41,33 +42,14 @@ const announcer = document.querySelector("#announcer");
 const idleNotice = document.querySelector("#idle-notice");
 const idleNoticeText = document.querySelector("#idle-notice-text");
 const idleNoticeDismiss = document.querySelector("#idle-notice-dismiss");
-const openAgent = document.querySelector("#open-agent");
-const agentStatus = document.querySelector("#agent-status");
-const agentStatusLabel = document.querySelector("#agent-status-label");
-const agentTranscript = document.querySelector("#agent-transcript");
-const agentEmpty = document.querySelector("#agent-empty");
-const agentForm = document.querySelector("#agent-form");
-const agentPrompt = document.querySelector("#agent-prompt");
-const agentSend = document.querySelector("#agent-send");
-const agentStop = document.querySelector("#agent-stop");
-const permissionCard = document.querySelector("#permission-card");
-const permissionTitle = document.querySelector("#permission-title");
-const permissionDetail = document.querySelector("#permission-detail");
-const permissionAllow = document.querySelector("#permission-allow");
-const permissionReject = document.querySelector("#permission-reject");
-const MAX_STREAM_BYTES = 8 * 1024 * 1024;
-const MAX_EVENT_CHARS = 256 * 1024;
-const MAX_ASSISTANT_CHARS = 256 * 1024;
-const MAX_TRANSCRIPT_ITEMS = 200;
-const displayMeta = document.querySelector("#display-meta");
+const openSidebar = document.querySelector("#open-sidebar");
+const collapseSidebar = document.querySelector("#collapse-sidebar");
 const sidebarReopen = document.querySelector("#sidebar-reopen");
 const feedPlaceholderLabel = document.querySelector("#feed-placeholder-label");
 const feedPlaceholderSub = document.querySelector("#feed-placeholder-sub");
 const openShortcuts = document.querySelector("#open-shortcuts");
 const shortcutsDialog = document.querySelector("#shortcuts-dialog");
 const fullscreenLabel = document.querySelector("#fullscreen-label");
-const newAgentSession = document.querySelector("#new-agent-session");
-const collapseAgent = document.querySelector("#collapse-agent");
 const recordingToggle = document.querySelector("#recording-toggle");
 const recordingLabel = document.querySelector("#recording-label");
 const discardRecording = document.querySelector("#discard-recording");
@@ -78,22 +60,23 @@ const storageUsage = document.querySelector("#storage-usage");
 const storagePreview = document.querySelector("#storage-preview");
 const storageRun = document.querySelector("#storage-run");
 const storageResult = document.querySelector("#storage-result");
-const sessionId = crypto.randomUUID();
-const storedAgentSession = localStorage.getItem("relay.coddy.session");
-let agentSessionId = /^sess_[0-9a-f]{16,64}$/.test(storedAgentSession || "")
-  ? storedAgentSession
-  : `sess_${crypto.randomUUID().replaceAll("-", "")}`;
-localStorage.setItem("relay.coddy.session", agentSessionId);
+// crypto.randomUUID is missing on plain HTTP pages, and in frames inside one.
+const sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  (byte) => byte.toString(16).padStart(2, "0")).join("");
+const isEmbedView = document.documentElement.dataset.view === "embed";
+// The application around /embed signs in. Opened on its own, /embed asks as usual.
+const isEmbedded = isEmbedView && window.parent !== window;
+let connection = "connecting";
+let failedConnections = 0;
 let rfb;
-let selkiesFrame;
-let streamingBackend = "vnc";
 let reconnectTimer;
+let passwordWanted = false;
 let humanToken = "";
-let agentAbort;
-let pendingPermission;
-let agentHistoryLoaded = false;
-let transcriptItems = [];
-const permissionQueue = [];
+let recordingState = {};
+let agentAsks = false;
+let agentReason = "";
+let ticketReason = "start";
+let lastOwner = "";
 let desktopZoom = SHOWCASE_IDLE_ZOOM;
 let desktopDisplay = { width: 1440, height: 900 };
 const cameraAnimations = new WeakMap();
@@ -125,39 +108,39 @@ function isTypingContext(target) {
 }
 
 function updatePageTitle(owner) {
+  if (agentAsks) {
+    document.title = "Relay Desktop · The agent asks for your help";
+    return;
+  }
   const suffix = ({
     "human-self": "You have control",
     agent: "Agent operating",
     human: "Another viewer",
     none: "Observer",
   })[owner] || "Observer";
-  document.title = `Cloud Agent · ${suffix}`;
+  document.title = `Relay Desktop · ${suffix}`;
 }
 
-function closeControlDrawer() {
-  drawer.hidden = true;
-  openTools.setAttribute("aria-expanded", "false");
-  closeStoragePanel();
+function isSidebarOpen() {
+  return document.body.dataset.sidebarOpen !== "false";
 }
 
-function isAgentOpen() {
-  return document.body.dataset.agentOpen !== "false";
-}
-
-function toggleAgent(open, { focus = true } = {}) {
+function toggleSidebar(open, { focus = true } = {}) {
+  // /embed keeps its bar. Its storage may be off limits inside another page.
+  if (isEmbedView) return;
   const next = Boolean(open);
-  document.body.dataset.agentOpen = String(next);
-  localStorage.setItem("relay.agent.panel", next ? "open" : "closed");
-  openAgent.setAttribute("aria-expanded", String(next));
-  collapseAgent.setAttribute("aria-expanded", String(next));
+  document.body.dataset.sidebarOpen = String(next);
+  localStorage.setItem("relay.sidebar", next ? "open" : "closed");
+  openSidebar.setAttribute("aria-expanded", String(next));
+  collapseSidebar.setAttribute("aria-expanded", String(next));
   if (sidebarReopen) sidebarReopen.hidden = next;
   if (!focus) return;
-  if (next) agentPrompt.focus();
-  else openAgent.focus();
+  if (next) collapseSidebar.focus();
+  else openSidebar.focus();
 }
 
 function desktopSurfaces() {
-  return [...desktopViewport.querySelectorAll("canvas, .selkies-frame")];
+  return [...desktopViewport.querySelectorAll("canvas")];
 }
 
 function prefersReducedCameraMotion() {
@@ -222,99 +205,109 @@ function websocketUrl() {
   return `${protocol}//${location.host}/websockify`;
 }
 
-async function detectStreamingBackend() {
-  try {
-    const health = await fetch("/api/v1/health", { cache: "no-store" }).then((response) => response.json());
-    streamingBackend = health?.streaming?.backend === "selkies" ? "selkies" : "vnc";
-    return health;
-  } catch {
-    streamingBackend = "vnc";
-    return null;
-  }
-}
-
 function disconnectStream() {
   if (rfb) {
     try { rfb.disconnect(); } catch { /* The transport is already gone. */ }
     rfb = undefined;
   }
-  if (selkiesFrame) {
-    selkiesFrame.remove();
-    selkiesFrame = undefined;
-  }
 }
 
-function connectSelkies(path = "/selkies/") {
-  disconnectStream();
-  setFeedStatus("Connecting to desktop", "Opening Selkies stream");
-  selkiesFrame = document.createElement("iframe");
-  selkiesFrame.src = path;
-  selkiesFrame.title = "Remote Linux desktop";
-  selkiesFrame.className = "selkies-frame";
-  selkiesFrame.allow = "autoplay; clipboard-read; clipboard-write; fullscreen";
-  selkiesFrame.addEventListener("load", () => {
-    placeholder?.remove();
-    announcer.textContent = "Remote desktop connected";
-  }, { once: true });
-  desktopViewport.appendChild(selkiesFrame);
-}
-
-function connectVnc() {
+function connect() {
+  clearTimeout(reconnectTimer);
   disconnectStream();
   setFeedStatus("Connecting to desktop", "Opening WebSocket to VNC bridge");
-  rfb = new RFB(desktopViewport, websocketUrl(), { shared: true });
-  rfb.scaleViewport = true;
-  rfb.resizeSession = false;
-  rfb.viewOnly = true;
+  const stream = new RFB(desktopViewport, websocketUrl(), { shared: true });
+  rfb = stream;
+  passwordWanted = false;
+  stream.scaleViewport = true;
+  stream.resizeSession = false;
+  // Control outlives a dropped connection.
+  stream.viewOnly = document.body.dataset.owner !== "human-self";
   // noVNC calls this when the desktop is clicked and would focus its canvas,
   // which cannot receive text.
-  rfb.focus = () => desktopKeyboard.focus({ preventScroll: true });
-  rfb.qualityLevel = 7;
-  rfb.compressionLevel = 3;
+  stream.focus = () => desktopKeyboard.focus({ preventScroll: true });
+  stream.qualityLevel = 7;
+  stream.compressionLevel = 3;
 
-  rfb.addEventListener("connect", () => {
-    placeholder?.remove();
+  stream.addEventListener("connect", () => {
+    placeholder.remove();
+    failedConnections = 0;
+    noteConnection("connected");
     announcer.textContent = "Remote desktop connected";
   });
-  rfb.addEventListener("credentialsrequired", () => {
+  stream.addEventListener("credentialsrequired", () => {
+    if (humanToken) {
+      stream.sendCredentials({ password: humanToken });
+      return;
+    }
+    passwordWanted = true;
+    if (embed) {
+      embed.askForTicket(ticketReason);
+      return;
+    }
     setFeedStatus("Authenticating", "Enter the VNC password to continue");
     if (!credentialsDialog.open) credentialsDialog.showModal();
     passwordInput.focus();
   });
-  rfb.addEventListener("securityfailure", () => {
+  stream.addEventListener("securityfailure", () => {
     humanToken = "";
+    if (embed) {
+      ticketReason = "expired";
+      return;
+    }
     passwordInput.value = "";
     passwordInput.setAttribute("aria-invalid", "true");
     announcer.textContent = "VNC password rejected";
     if (!credentialsDialog.open) credentialsDialog.showModal();
   });
-  rfb.addEventListener("disconnect", (event) => {
-    announcer.textContent = event.detail.clean ? "Remote desktop disconnected" : "Remote desktop connection lost";
-    if (!event.detail.clean) reconnectTimer = setTimeout(connect, 2000);
-  });
-}
-
-async function connect() {
-  clearTimeout(reconnectTimer);
-  await detectStreamingBackend();
-  if (streamingBackend === "selkies") {
-    if (!humanToken) {
-      setFeedStatus("Authenticating", "Enter the VNC password to continue");
-      if (!credentialsDialog.open) credentialsDialog.showModal();
-      passwordInput.focus();
-      return;
+  stream.addEventListener("disconnect", () => {
+    if (stream !== rfb) return; // replaced by a newer connection
+    // noVNC calls a restart of the VNC server a clean disconnect, so retry always.
+    // Without a password this follows a rejected one, which was just announced.
+    if (humanToken) announcer.textContent = "Remote desktop connection lost, reconnecting";
+    desktopViewport.append(placeholder);
+    failedConnections += 1;
+    if (embed && failedConnections > 3) {
+      setFeedStatus("The desktop does not answer", "It may have stopped. Trying again");
+      noteConnection("unreachable");
+    } else {
+      setFeedStatus("Connection lost", "Reconnecting to desktop");
+      noteConnection("disconnected");
     }
-    connectSelkies();
-    return;
-  }
-  connectVnc();
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connect, 2000);
+  });
 }
 
 connectDesktopKeyboard(desktopKeyboard, {
   createKeyboard: (field) => new Keyboard(field),
   lookup: keysyms.lookup,
   sendKey: (keysym, code, down) => rfb?.sendKey(keysym, code, down),
+  beforePaste: (text) => clipboard.beforePaste(text),
+  afterCopy: () => clipboard.mayHaveCopied(),
+  isMac: /mac/i.test(navigator.platform),
 });
+
+const callClipboard = (action, fields) => api(`/api/v1/clipboard/${action}`, {
+  method: "POST",
+  human: true,
+  body: JSON.stringify({ sessionId, ...fields }),
+});
+const clipboard = connectClipboard({
+  read: () => callClipboard("read"),
+  write: (text) => callClipboard("write", { text }),
+  copy: copyToThisComputer,
+  report: showNotice,
+});
+window.addEventListener("focus", () => clipboard.thisComputerIsNewer());
+document.addEventListener("copy", () => clipboard.thisComputerIsNewer());
+// A menu in the desktop can copy too. noVNC stops the event before it bubbles.
+desktopViewport.addEventListener("pointerup", () => clipboard.mayHaveCopied(), { capture: true });
+
+function noteConnection(name) {
+  connection = name;
+  embed?.publish();
+}
 
 function setFeedStatus(label, sub = "") {
   if (feedPlaceholderLabel) feedPlaceholderLabel.textContent = label;
@@ -325,21 +318,21 @@ credentialsForm.addEventListener("submit", (event) => {
   event.preventDefault();
   const password = passwordInput.value;
   if (!password) return;
-  humanToken = password;
   passwordInput.removeAttribute("aria-invalid");
   passwordInput.value = "";
   credentialsDialog.close();
-  if (streamingBackend === "selkies") {
-    connectSelkies();
-  } else if (rfb) {
-    rfb.sendCredentials({ password });
-  } else {
-    connect();
-  }
-  refreshAgentHealth();
-  loadAgentHistory();
-  void openStoragePanel();
+  signIn(password);
 });
+
+function signIn(password) {
+  humanToken = password;
+  void handoff.refresh();
+  // A connection that is still starting asks for it later and uses humanToken.
+  if (passwordWanted) {
+    passwordWanted = false;
+    rfb.sendCredentials({ password });
+  }
+}
 
 async function api(path, options = {}) {
   const { human = false, headers = {}, ...request } = options;
@@ -374,17 +367,31 @@ function renderLease(state) {
 
   if (isOurs) {
     leaseOwner.textContent = "You";
-    leaseDetail.textContent = leaseDetailText("Keyboard and pointer are live");
+    leaseDetail.textContent = "Keyboard and pointer are live";
   } else if (state.owner === "agent") {
     leaseOwner.textContent = "AI operator";
-    leaseDetail.textContent = leaseDetailText("Watching the agent work");
+    leaseDetail.textContent = "Watching the agent work";
   } else if (state.owner === "human") {
     leaseOwner.textContent = "Another viewer";
-    leaseDetail.textContent = leaseDetailText("This feed is view-only");
+    leaseDetail.textContent = "This feed is view-only";
   } else {
     leaseOwner.textContent = "Observer";
-    leaseDetail.textContent = leaseDetailText("No input is being sent");
+    leaseDetail.textContent = "No input is being sent";
   }
+  renderAgentView();
+  if (owner !== lastOwner) {
+    lastOwner = owner;
+    clipboard.setActive(isOurs);
+    handoff.onOwner();
+  }
+  embed?.publish();
+}
+
+// Says whether the agent can see the screen, and what a recording does meanwhile.
+function renderAgentView() {
+  const { private: hidden, text } = agentView(document.body.dataset.owner, recordingState);
+  agentViewLine.dataset.private = String(hidden);
+  agentViewLine.textContent = text;
 }
 
 async function refreshDesktopHealth() {
@@ -399,12 +406,14 @@ async function refreshDesktopHealth() {
     const idleLimit = health?.handoff?.idleLimitSeconds;
     if (Number.isInteger(idleLimit) && idleLimit >= 0) idleLimitSeconds = idleLimit;
     if (health?.recording) syncRecordingControls(health.recording);
+    if (health?.profile) profile.show(health.profile);
+    if (health?.takeover) takeover.show(health.takeover);
     if (health?.showcase && document.body.dataset.owner !== "human-self") {
       setDesktopZoom(health.showcase.zoom, {
         pivot: health.showcase.pivot,
         announce: false,
       });
-      if (health.showcase.zoom >= SHOWCASE_ACTIVE_ZOOM) scheduleCameraIdle();
+      if (health.showcase.zoom > SHOWCASE_IDLE_ZOOM) scheduleCameraIdle();
       else clearTimeout(cameraIdleTimer);
     }
   } catch {
@@ -412,8 +421,12 @@ async function refreshDesktopHealth() {
   }
 }
 
+const displayMeta = document.querySelector("#display-meta");
+
 function syncRecordingControls(recording = {}) {
   if (!recordingToggle) return;
+  recordingState = recording;
+  renderAgentView();
   const active = Boolean(recording.active);
   recordingToggle.dataset.active = String(active);
   recordingToggle.setAttribute("aria-pressed", String(active));
@@ -431,7 +444,11 @@ async function refreshLease() {
   }
 }
 
-takeControl.addEventListener("click", async () => {
+async function claimControl() {
+  if (document.body.dataset.takeover === "locked") {
+    showNotice("Control is locked. Choose Unlock control first.");
+    throw new Error("Control is locked");
+  }
   takeControl.dataset.loading = "true";
   try {
     const state = await api("/api/v1/control/human/claim", {
@@ -449,49 +466,52 @@ takeControl.addEventListener("click", async () => {
     announcer.textContent = "You now control the remote desktop";
   } catch (error) {
     announcer.textContent = error.message;
+    throw error;
   } finally {
     takeControl.dataset.loading = "false";
   }
-});
+}
 
-releaseControl.addEventListener("click", async () => {
+async function returnControl() {
+  const note = handoff.takeNote();
   try {
     const state = await api("/api/v1/control/human/release", {
       method: "POST",
       human: true,
-      body: JSON.stringify({ sessionId }),
+      body: JSON.stringify(note ? { sessionId, note } : { sessionId }),
     });
     renderLease(state);
     refreshDesktopHealth();
     announcer.textContent = "Control returned to observer mode";
+    // The field or button that had the focus is gone; Tab goes on from here.
+    if (document.activeElement === document.body) takeControl.focus();
   } catch (error) {
+    handoff.restoreNote(note);
     announcer.textContent = error.message;
+    throw error;
   }
-});
+}
 
-openTools.addEventListener("click", () => {
-  const open = drawer.hidden;
-  closeControlDrawer();
-  drawer.hidden = !open;
-  openTools.setAttribute("aria-expanded", String(open));
-  if (open) {
-    closeTools.focus();
-    void openStoragePanel();
-  }
-});
+// Both have already said what went wrong.
+const shown = () => {};
+takeControl.addEventListener("click", () => claimControl().catch(shown));
+releaseControl.addEventListener("click", () => returnControl().catch(shown));
 
-closeTools.addEventListener("click", () => {
-  closeControlDrawer();
-  openTools.focus();
-});
-
-openAgent.addEventListener("click", () => toggleAgent(!isAgentOpen()));
-collapseAgent.addEventListener("click", () => toggleAgent(false));
+openSidebar.addEventListener("click", () => toggleSidebar(!isSidebarOpen()));
+collapseSidebar.addEventListener("click", () => toggleSidebar(false));
 openShortcuts?.addEventListener("click", () => shortcutsDialog?.showModal());
 
 function hideIdleNotice() {
   idleWarned = false;
   idleNotice.hidden = true;
+}
+
+function showNotice(text) {
+  idleWarned = false;
+  idleNoticeText.textContent = text;
+  idleNoticeDismiss.hidden = false;
+  idleNotice.hidden = false;
+  announcer.textContent = text;
 }
 
 function noteActivity() {
@@ -500,10 +520,7 @@ function noteActivity() {
 }
 
 function currentIdleControl() {
-  // Input inside the Selkies frame never reaches this page, so an active user
-  // would look idle there.
-  const limit = streamingBackend === "selkies" ? 0 : idleLimitSeconds;
-  return idleControl(performance.now() - lastActivityAt, limit);
+  return idleControl(performance.now() - lastActivityAt, idleLimitSeconds);
 }
 
 async function releaseIdleControl() {
@@ -524,11 +541,7 @@ async function releaseIdleControl() {
     idleReleasing = false;
   }
   if (document.body.dataset.owner === "human-self") return;
-  idleWarned = false;
-  idleNoticeText.textContent = `Control was released after ${formatLimit(idleLimitSeconds)} without input. The agent can use the desktop now.`;
-  idleNoticeDismiss.hidden = false;
-  idleNotice.hidden = false;
-  announcer.textContent = idleNoticeText.textContent;
+  showNotice(`Control was released after ${formatLimit(idleLimitSeconds)} without input. The agent can use the desktop now.`);
 }
 
 function checkIdleControl() {
@@ -570,13 +583,18 @@ async function releaseHumanControl() {
   releaseControl.click();
 }
 
+// While a person has control every key goes to the desktop, so this one has to be
+// caught before noVNC sees it. Without it the keyboard could not leave the desktop.
+window.addEventListener("keydown", (event) => {
+  if (event.target !== desktopKeyboard || !modKey(event) || !event.shiftKey || event.key !== "Enter") return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  desktopKeyboard.blur(); // lets go of Ctrl and Shift inside the desktop
+  releaseHumanControl();
+}, { capture: true });
+
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
-    if (!drawer.hidden) {
-      closeControlDrawer();
-      openTools.focus();
-      return;
-    }
     if (shortcutsDialog?.open) {
       shortcutsDialog.close();
       return;
@@ -590,12 +608,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (modKey(event) && event.key === ".") {
     event.preventDefault();
-    toggleAgent(!isAgentOpen());
-    return;
-  }
-  if (modKey(event) && event.key === ",") {
-    event.preventDefault();
-    openTools.click();
+    toggleSidebar(!isSidebarOpen());
     return;
   }
   if (modKey(event) && event.shiftKey && event.key.toLowerCase() === "f") {
@@ -635,30 +648,8 @@ document.querySelector("#fullscreen").addEventListener("click", async () => {
   else await document.exitFullscreen();
 });
 
-function resetAgentConversation() {
-  agentSessionId = `sess_${crypto.randomUUID().replaceAll("-", "")}`;
-  localStorage.setItem("relay.coddy.session", agentSessionId);
-  agentHistoryLoaded = false;
-  transcriptItems = [];
-  agentTranscript.replaceChildren();
-  const empty = document.createElement("div");
-  empty.className = "agent-empty";
-  empty.id = "agent-empty";
-  empty.innerHTML = '<span class="agent-empty-mark" aria-hidden="true">↳</span><p>Tell Coddy what should be true on the desktop. It will inspect, act, and verify in the same session you can take over.</p>';
-  agentTranscript.append(empty);
-  permissionCard.hidden = true;
-  pendingPermission = null;
-  permissionQueue.length = 0;
-  setAgentStatus("Ready for a new conversation");
-  announcer.textContent = "Started a new Coddy conversation";
-}
-
-newAgentSession?.addEventListener("click", () => {
-  if (!window.confirm("Start a new Coddy conversation? The current transcript will clear in this browser.")) return;
-  resetAgentConversation();
-});
-
 let eventSource;
+let recordingTimer;
 
 function applyShowcaseCameraEvent(event) {
   if (event.kind !== "showcase.camera") return;
@@ -668,7 +659,7 @@ function applyShowcaseCameraEvent(event) {
   const height = detail.display?.height;
   if (width && height) desktopDisplay = { width, height };
   setDesktopZoom(detail.zoom, { pivot: detail.pivot, announce: false });
-  if (detail.zoom >= SHOWCASE_ACTIVE_ZOOM) scheduleCameraIdle();
+  if (detail.zoom > SHOWCASE_IDLE_ZOOM) scheduleCameraIdle();
   else clearTimeout(cameraIdleTimer);
 }
 
@@ -686,10 +677,29 @@ function connectActivityStream() {
       const event = JSON.parse(message.data);
       applyShowcaseCameraEvent(event);
       appendActivityLine(event);
+      evidence.onEvent(event);
+      handoff.onEvent(event);
+      profile.onEvent(event);
+      takeover.onEvent(event);
+      if (event.kind.startsWith("control.")) void refreshLease();
+      if (event.kind.startsWith("recording.")) {
+        // The agent starts and stops recordings too. One look after a burst is enough.
+        clearTimeout(recordingTimer);
+        recordingTimer = setTimeout(refreshRecording, 150);
+      }
     } catch {
       /* ignore malformed stream payloads */
     }
   };
+}
+
+async function refreshRecording() {
+  try {
+    const { recording } = await api("/api/v1/health", { method: "GET", headers: {} });
+    syncRecordingControls(recording);
+  } catch {
+    // The next recording event or sign-in tries again.
+  }
 }
 
 async function recordingAction(path, active) {
@@ -716,6 +726,84 @@ recordingToggle?.addEventListener("click", () => {
   recordingAction(active ? "/api/v1/recording/stop" : "/api/v1/recording/start", !active);
 });
 discardRecording?.addEventListener("click", () => recordingAction("/api/v1/recording/discard", false));
+
+const handoff = setupHandoff({
+  api,
+  isSignedIn: () => Boolean(humanToken),
+  getOwner: () => document.body.dataset.owner,
+  announce: (text) => { announcer.textContent = text; },
+  onChange: ({ pending, working, reason }) => {
+    agentAsks = pending;
+    agentReason = pending || working ? reason : "";
+    embed?.publish();
+    updatePageTitle(document.body.dataset.owner);
+    // The reason and the note are in the sidebar while the person works, and so is
+    // the way out of a lock.
+    const locked = pending && document.body.dataset.takeover === "locked";
+    if ((working || locked) && !isSidebarOpen()) toggleSidebar(true, { focus: false });
+  },
+});
+
+const embed = isEmbedded ? setupEmbed({
+  api,
+  getState: () => ({
+    connection,
+    control: controlName(document.body.dataset.owner),
+    takeover: document.body.dataset.takeover ?? null,
+    request: agentReason ? { reason: agentReason, pending: agentAsks } : null,
+    display: desktopDisplay,
+  }),
+  signIn: (password) => {
+    ticketReason = "expired";
+    signIn(password);
+  },
+  setStatus: setFeedStatus,
+  commands: {
+    take_control: claimControl,
+    release_control: (note) => {
+      if (document.body.dataset.owner !== "human-self") throw new Error("This page does not have control");
+      if (note) handoff.restoreNote(note);
+      return returnControl();
+    },
+    focus: () => (document.body.dataset.owner === "human-self" ? desktopKeyboard : takeControl).focus(),
+  },
+}) : null;
+
+const profile = setupProfile({
+  api,
+  isSignedIn: () => Boolean(humanToken),
+  announce: (message) => { announcer.textContent = message; },
+});
+
+const takeover = setupTakeover({
+  api,
+  isSignedIn: () => Boolean(humanToken),
+  announce: (message) => { announcer.textContent = message; },
+  getOwner: () => document.body.dataset.owner,
+  takeControl: claimControl,
+  onShow: () => embed?.publish(),
+});
+
+const evidence = setupEvidence({
+  panel: document.querySelector("#evidence-panel"),
+  api,
+  isSignedIn: () => Boolean(humanToken),
+  announce: (text) => { announcer.textContent = text; },
+});
+
+setupFiles({
+  panel: document.querySelector("#files-panel"),
+  api,
+  token: () => humanToken,
+  announce: (text) => { announcer.textContent = text; },
+});
+
+setupPreviews({
+  panel: document.querySelector("#previews-panel"),
+  api,
+  isSignedIn: () => Boolean(humanToken),
+  announce: (text) => { announcer.textContent = text; },
+});
 
 const STORAGE_POLL_MS = 1500;
 const STORAGE_GET_TIMEOUT_MS = 5000;
@@ -749,9 +837,7 @@ function formatStorageBytes(value) {
 }
 
 function storagePanelOpen() {
-  return Boolean(
-    drawer && !drawer.hidden && storagePanel?.open && !document.hidden
-  );
+  return Boolean(storagePanel?.open && !document.hidden);
 }
 
 function storageButtonsLocked() {
@@ -912,6 +998,7 @@ function scheduleStoragePoll(state) {
 }
 
 function announceStorageJob(job, previousJob) {
+  if (!job || typeof job !== "object") return;
   if (!job || typeof job.id !== "string") return;
   if (job.state !== "completed" && job.state !== "failed") return;
   const key = `${job.id}:${job.state}`;
@@ -1120,358 +1207,6 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-function setAgentStatus(label, state = "ready") {
-  agentStatus.dataset.state = state;
-  agentStatusLabel.textContent = label;
-}
-
-function conciseError(error) {
-  const raw = error instanceof Error ? error.message : String(error || "Agent request failed");
-  if (/\b401 Unauthorized\b/i.test(raw)) {
-    return "Provider authentication failed (401). Check OPENAI_API_KEY.";
-  }
-  if (/\b429 (Too Many Requests|Unauthorized)\b/i.test(raw)) {
-    return "Provider rate limit or quota reached (429).";
-  }
-  const firstLine = raw.split(/\r?\n/, 1)[0].trim();
-  return firstLine.length > 180 ? `${firstLine.slice(0, 177)}…` : firstLine;
-}
-
-function leaseDetailText(base) {
-  return base;
-}
-
-function messageLabel(role) {
-  return ({
-    user: "Your outcome",
-    assistant: "Coddy",
-    reasoning: "Thinking",
-    error: "Turn stopped",
-    decision: "Human decision",
-  })[role] || "Coddy";
-}
-
-function statusLabel(status) {
-  return ({
-    pending: "Queued",
-    in_progress: "Running",
-    completed: "Completed",
-    failed: "Failed",
-    cancelled: "Cancelled",
-  })[status] || status || "Queued";
-}
-
-function toolDetails(item) {
-  const sections = [];
-  if (item.rawInput) sections.push(`Input\n${typeof item.rawInput === "string" ? item.rawInput : JSON.stringify(item.rawInput, null, 2)}`);
-  if (item.detail) sections.push(`Result\n${item.detail}`);
-  return sections.join("\n\n").slice(0, 4_000);
-}
-
-function renderTranscript() {
-  agentEmpty?.remove();
-  agentTranscript.replaceChildren();
-  for (const entry of transcriptItems) {
-    if (entry.type === "tool") {
-      const item = document.createElement("article");
-      item.className = "agent-message agent-tool";
-      item.dataset.role = "tool";
-      item.dataset.status = entry.status;
-      const label = document.createElement("p");
-      label.className = "agent-message-label";
-      label.textContent = "Agent action";
-      const heading = document.createElement("div");
-      heading.className = "agent-tool-heading";
-      const title = document.createElement("strong");
-      title.textContent = entry.title;
-      const status = document.createElement("span");
-      status.className = "agent-tool-status";
-      status.textContent = statusLabel(entry.status);
-      heading.append(title, status);
-      item.append(label, heading);
-      const detail = toolDetails(entry);
-      if (detail) {
-        const disclosure = document.createElement("details");
-        disclosure.open = entry.status === "failed";
-        const summary = document.createElement("summary");
-        summary.textContent = entry.status === "failed" ? "Failure details" : "Details";
-        const body = document.createElement("pre");
-        body.textContent = detail;
-        disclosure.append(summary, body);
-        item.append(disclosure);
-      }
-      agentTranscript.append(item);
-      continue;
-    }
-    const item = document.createElement("article");
-    item.className = "agent-message";
-    item.dataset.role = entry.role;
-    if (entry.streaming) item.classList.add("agent-message-streaming");
-    const label = document.createElement("p");
-    label.className = "agent-message-label";
-    label.textContent = messageLabel(entry.role);
-    const body = document.createElement("div");
-    body.className = "agent-message-body agent-markdown";
-    renderMarkdown(body, entry.content);
-    item.append(label, body);
-    agentTranscript.append(item);
-  }
-  agentTranscript.scrollTop = agentTranscript.scrollHeight;
-}
-
-function appendAgentMessage(role, text) {
-  if (!String(text || "").trim()) return;
-  transcriptItems.push({ type: "message", role, content: text, streaming: false });
-  transcriptItems = transcriptItems.slice(-MAX_TRANSCRIPT_ITEMS);
-  renderTranscript();
-}
-
-async function agentFetch(path, options = {}) {
-  if (!humanToken) throw new Error("Connect to the desktop before using Coddy");
-  return fetch(`/agent-api${path}`, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      "X-Human-Control-Token": humanToken,
-      "X-Coddy-Session-ID": agentSessionId,
-      ...(options.headers || {}),
-    },
-  });
-}
-
-async function refreshAgentHealth() {
-  if (!humanToken) return;
-  try {
-    const response = await agentFetch("/v1/models", { method: "GET" });
-    if (!response.ok) throw new Error(`Coddy status failed (${response.status})`);
-    const models = await response.json();
-    const available = Array.isArray(models.data) ? models.data.length : 0;
-    const modelName = available && typeof models.data[0]?.id === "string"
-      ? models.data[0].id
-      : "";
-    setAgentStatus(modelName ? `Agent online · ${modelName}` : "Agent online · configure a model");
-  } catch (error) {
-    setAgentStatus(conciseError(error), "error");
-  }
-}
-
-async function loadAgentHistory() {
-  if (agentHistoryLoaded || !humanToken) return;
-  setAgentStatus("Restoring conversation…", "working");
-  agentTranscript.setAttribute("aria-busy", "true");
-  try {
-    const response = await agentFetch(`/coddy/sessions/${agentSessionId}/messages`, { method: "GET" });
-    if (response.status === 404) {
-      agentHistoryLoaded = true;
-      return;
-    }
-    if (!response.ok) throw new Error(`Conversation restore failed (${response.status})`);
-    const history = await response.json();
-    transcriptItems = normalizeHistory(history.messages).slice(-MAX_TRANSCRIPT_ITEMS);
-    if (transcriptItems.length) {
-      renderTranscript();
-    }
-    agentHistoryLoaded = true;
-  } catch (error) {
-    setAgentStatus(conciseError(error), "error");
-  } finally {
-    agentTranscript.removeAttribute("aria-busy");
-  }
-}
-
-function showPermission(payload) {
-  toggleAgent(true);
-  if (pendingPermission) {
-    if (permissionQueue.length >= 20) throw new Error("Too many pending permission requests");
-    permissionQueue.push(payload);
-    return;
-  }
-  const toolCall = payload.toolCall || payload.tool_call || {};
-  pendingPermission = {
-    toolCallId: toolCall.toolCallId || toolCall.tool_call_id || payload.toolCallId,
-  };
-  permissionTitle.textContent = toolCall.title || "Coddy wants to run a protected action";
-  permissionDetail.textContent = JSON.stringify(toolCall.content || toolCall, null, 2).slice(0, 2000);
-  permissionCard.hidden = false;
-  permissionAllow.focus();
-}
-
-async function resolvePermission(optionId) {
-  if (!pendingPermission?.toolCallId) return;
-  let resolved = false;
-  permissionAllow.disabled = true;
-  permissionReject.disabled = true;
-  try {
-    const response = await agentFetch(`/coddy/sessions/${agentSessionId}/permission`, {
-      method: "POST",
-      body: JSON.stringify({ toolCallId: pendingPermission.toolCallId, optionId }),
-    });
-    if (!response.ok) throw new Error(`Permission update failed (${response.status})`);
-    appendAgentMessage("decision", optionId === "allow" ? "Protected action allowed once." : "Protected action rejected.");
-    permissionCard.hidden = true;
-    pendingPermission = null;
-    resolved = true;
-  } catch (error) {
-    setAgentStatus(conciseError(error), "error");
-  } finally {
-    permissionAllow.disabled = false;
-    permissionReject.disabled = false;
-  }
-  if (resolved && permissionQueue.length) showPermission(permissionQueue.shift());
-}
-
-permissionAllow.addEventListener("click", () => resolvePermission("allow"));
-permissionReject.addEventListener("click", () => resolvePermission("reject"));
-
-function handleAgentEvent(name, data) {
-  if (data === "[DONE]") {
-    transcriptItems = applyAgentEvent(transcriptItems, name, data);
-    renderTranscript();
-    return true;
-  }
-  let payload;
-  try { payload = JSON.parse(data); } catch { throw new Error("Agent sent malformed stream data"); }
-  if (payload.error) {
-    const message = typeof payload.error === "string" ? payload.error : payload.error.message;
-    throw new Error(message || "Agent stream failed");
-  }
-  if (name === "permission") {
-    showPermission(payload);
-    setAgentStatus("Waiting for your confirmation", "working");
-    return false;
-  }
-  if (name === "tool_call" || name === "tool_call_update") {
-    const tool = payload.toolCall || payload.tool_call || payload;
-    setAgentStatus(tool.status === "failed" ? "An action failed · Coddy is reviewing" : "Operating the desktop", "working");
-  }
-  if (name === "error") throw new Error(payload.message || "Agent stream failed");
-  const next = applyAgentEvent(transcriptItems, name, payload);
-  if (next.some((item) => item.type === "message" && item.content.length > MAX_ASSISTANT_CHARS)) {
-    throw new Error("Agent text exceeded the 256 KiB display limit");
-  }
-  transcriptItems = next.slice(-MAX_TRANSCRIPT_ITEMS);
-  renderTranscript();
-  return false;
-}
-
-async function consumeAgentStream(response) {
-  if (!response.body) throw new Error("Agent returned no stream");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let eventName = "message";
-  let dataLines = [];
-  let totalBytes = 0;
-  let receivedDone = false;
-  const dispatch = () => {
-    if (dataLines.length) {
-      const data = dataLines.join("\n");
-      if (data.length > MAX_EVENT_CHARS) throw new Error("Agent event exceeded 256 KiB");
-      receivedDone ||= handleAgentEvent(eventName, data);
-    }
-    eventName = "message";
-    dataLines = [];
-  };
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      totalBytes += value?.byteLength || 0;
-      if (totalBytes > MAX_STREAM_BYTES) throw new Error("Agent stream exceeded 8 MiB");
-      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-      if (buffer.length > MAX_EVENT_CHARS) throw new Error("Agent stream line exceeded 256 KiB");
-      const lines = buffer.split(/\r?\n/);
-      buffer = done ? "" : lines.pop();
-      for (const line of lines) {
-        if (line === "") dispatch();
-        else if (line.startsWith("event:")) eventName = line.slice(6).trim();
-        else if (line.startsWith("data:")) {
-          let data = line.slice(5);
-          if (data.startsWith(" ")) data = data.slice(1);
-          dataLines.push(data);
-        }
-      }
-      if (done) {
-        dispatch();
-        break;
-      }
-    }
-  } finally {
-    await reader.cancel().catch(() => null);
-    reader.releaseLock();
-  }
-  if (!receivedDone) throw new Error("Agent stream ended before completion");
-}
-
-async function releaseHumanForAgent() {
-  if (document.body.dataset.owner !== "human-self") return;
-  const state = await api("/api/v1/control/human/release", {
-    method: "POST",
-    human: true,
-    body: JSON.stringify({ sessionId }),
-  });
-  renderLease(state);
-}
-
-async function runAgent(prompt) {
-  await releaseHumanForAgent();
-  appendAgentMessage("user", prompt);
-  const turnStartIndex = transcriptItems.length;
-  agentAbort = new AbortController();
-  agentSend.disabled = true;
-  agentStop.hidden = false;
-  setAgentStatus("Inspecting the desktop", "working");
-  try {
-    const response = await agentFetch("/v1/responses", {
-      method: "POST",
-      body: JSON.stringify({ model: "agent", input: prompt, stream: true }),
-      signal: agentAbort.signal,
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.error?.message || `Agent request failed (${response.status})`);
-    }
-    await consumeAgentStream(response);
-    const turnItems = transcriptItems.slice(turnStartIndex);
-    if (!turnItems.length) appendAgentMessage("assistant", "Task turn completed without a text reply.");
-    const failed = turnItems.some((item) => item.type === "tool" && item.status === "failed");
-    setAgentStatus(failed ? "Turn ended after a failed action" : "Ready for the next outcome", failed ? "error" : "ready");
-  } catch (error) {
-    if (error.name === "AbortError") setAgentStatus("Agent stopped");
-    else {
-      const message = conciseError(error);
-      appendAgentMessage("error", message);
-      setAgentStatus(message, "error");
-    }
-  } finally {
-    agentAbort = null;
-    agentSend.disabled = false;
-    agentStop.hidden = true;
-  }
-}
-
-agentForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const prompt = agentPrompt.value.trim();
-  if (!prompt || agentAbort) return;
-  agentPrompt.value = "";
-  runAgent(prompt);
-});
-
-agentPrompt.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
-    agentForm.requestSubmit();
-  }
-});
-
-agentStop.addEventListener("click", async () => {
-  agentAbort?.abort();
-  await agentFetch(`/coddy/sessions/${agentSessionId}/cancel`, {
-    method: "POST",
-    body: "{}",
-  }).catch(() => null);
-});
-
 setInterval(async () => {
   const current = await api("/api/v1/control", { method: "GET", headers: {} }).catch(() => null);
   if (!current) return;
@@ -1493,4 +1228,4 @@ connectActivityStream();
 refreshLease();
 refreshDesktopHealth();
 updatePageTitle("none");
-toggleAgent(localStorage.getItem("relay.agent.panel") !== "closed", { focus: false });
+if (!isEmbedView) toggleSidebar(localStorage.getItem("relay.sidebar") !== "closed", { focus: false });

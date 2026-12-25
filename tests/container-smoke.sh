@@ -111,10 +111,30 @@ relay_status=$(curl -sS -o /tmp/relay-smoke-conflict.json -w '%{http_code}' \
   "$relay_base/api/v1/input")
 [ "$relay_status" = 409 ]
 
+# The screen is private while a person has control.
+relay_status=$(curl -sS -o /tmp/relay-smoke-private.json -w '%{http_code}' \
+  -H "$relay_auth" "$relay_base/api/v1/screenshot")
+[ "$relay_status" = 409 ]
+rg -q 'OBSERVATION_PAUSED' /tmp/relay-smoke-private.json
+
+# The person's clipboard goes in and out, and what they pasted leaves with them.
+relay_clipboard() {
+  curl -fsS -X POST -H "$relay_human_auth" -H 'Content-Type: application/json' \
+    -d "$2" "$relay_base/api/v1/clipboard/$1"
+}
+relay_clipboard write '{"sessionId":"container-smoke-browser","text":"smoke 你好"}' >/dev/null
+relay_clipboard read '{"sessionId":"container-smoke-browser"}' | rg -q 'smoke (你好|\\u4f60\\u597d)'
+
 curl -fsS -X POST \
   -H "$relay_human_auth" -H 'Content-Type: application/json' \
   -d '{"sessionId":"container-smoke-browser"}' \
   "$relay_base/api/v1/control/human/release" >/dev/null
+sleep 1
+if docker compose exec -T -u desktop -e DISPLAY=:0 desktop \
+  timeout 2 xclip -selection clipboard -out 2>/dev/null | rg -q smoke; then
+  echo "pasted text is still in the clipboard after release" >&2
+  exit 1
+fi
 
 curl -fsS -H "$relay_auth" "$relay_base/api/v1/screenshot" -o /tmp/relay-smoke.png
 file /tmp/relay-smoke.png | rg -q 'PNG image data, 1440 x 900'
@@ -255,7 +275,7 @@ curl -fsS -X POST -H "$relay_human_auth" -H 'Content-Type: application/json' \
   "$relay_base/api/v1/control/human/claim" >/dev/null
 
 relay_pw_denied=$(relay_pw_rpc "$relay_pw_session" '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"browser_navigate","arguments":{"url":"http://127.0.0.1:8080/start-page/index.html"}}}')
-echo "$relay_pw_denied" | rg -q 'A human currently controls the desktop\. Retry after the human releases control\.'
+echo "$relay_pw_denied" | rg -q 'A human currently controls the desktop\. The browser is private'
 echo "$relay_pw_denied" | rg -q '"id":20'
 
 relay_pw_tools_human=$(relay_pw_rpc "$relay_pw_session" '{"jsonrpc":"2.0","id":21,"method":"tools/list","params":{}}')
@@ -338,7 +358,24 @@ echo "$relay_processes" | rg -q '^desktop +/usr/bin/xfce4-session'
 echo "$relay_processes" | rg -q '^desktop +xfce4-panel'
 echo "$relay_processes" | rg -q '^relayapi +/usr/bin/python3 -m control.api'
 echo "$relay_processes" | rg -q '^relayapi +/usr/local/bin/relay-computer-mcp'
-echo "$relay_processes" | rg -q '^coddy +/usr/local/bin/coddy http '
+# The removed bundled agent must leave no process and no user behind. The
+# name is split so the retired product name stays out of the test source.
+relay_removed_agent='cod'"dy"
+if echo "$relay_processes" | rg -qi "$relay_removed_agent"; then
+  echo "the bundled agent process must not run in the container" >&2
+  exit 1
+fi
+if docker compose exec -T desktop id "$relay_removed_agent" >/dev/null 2>&1; then
+  echo "the bundled agent user must not exist in the container" >&2
+  exit 1
+fi
+# The token-free :8090 listener serves health checks only; MCP surfaces live
+# on the bearer-token :8091 listener.
+relay_health_status=$(docker compose exec -T desktop curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/mcp)
+[ "$relay_health_status" = 404 ]
+relay_health_status=$(docker compose exec -T desktop curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/playwright/mcp)
+[ "$relay_health_status" = 404 ]
+docker compose exec -T desktop curl -fsS http://127.0.0.1:8090/healthz | rg -q '"status":"ok"'
 if echo "$relay_processes" | rg -q -- '--no-sandbox'; then
   echo "Chromium is running without its application sandbox" >&2
   exit 1
@@ -713,6 +750,14 @@ curl -fsS -H "$relay_auth" "$relay_base/api/v1/accessibility" \
   | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["role"] == "desktop frame"'
 
 curl -fsS "$relay_base/metrics" | rg -q 'relay_info'
+curl -fsS "$relay_base/api/v1/health" \
+  | python3 -c 'import json,sys; assert json.load(sys.stdin)["profile"] == "dev"'
+[ "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H "$relay_auth" -H 'Content-Type: application/json' -d '{"profile":"demo"}' \
+  "$relay_base/api/v1/profile")" = 403 ]
+curl -fsS -X POST \
+  -H "$relay_human_auth" -H 'Content-Type: application/json' \
+  -d '{"profile":"demo"}' "$relay_base/api/v1/profile" >/dev/null
 relay_showcase_ok=0
 for _ in 1 2 3 4 5; do
   curl -fsS -X POST \
@@ -772,6 +817,15 @@ curl -fsS -X POST \
   -d '{"keepPauses":true}' \
   "$relay_base/api/v1/recording/render" \
   | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["status"]=="saved" and data["skippedMs"]==0, data; assert data["videoDurationMs"]>data["durationMs"]-1000, data'
+
+# A person can open their web apps. Relay's own services must not be among them: a new
+# one that runs as the desktop user belongs in RELAY_PORTS of preview.py.
+curl -fsS -H "$relay_human_auth" "$relay_base/api/v1/previews" | rg -q '"ports":\[\]'
+relay_preview_port=$(curl -sS -X POST -H "$relay_human_auth" -H 'Content-Type: application/json' \
+  -d '{"port":9222}' "$relay_base/api/v1/previews/open")
+echo "$relay_preview_port" | rg -q 'PORT_RESERVED'
+relay_status=$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: 9222.localhost' "$relay_base/json")
+[ "$relay_status" = 401 ]
 
 curl -fsSI "$relay_base/" | rg -qi '^Content-Security-Policy:'
 

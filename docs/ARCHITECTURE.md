@@ -12,7 +12,6 @@ streaming are outside this build. Compose publishes the UI on `127.0.0.1:3000`.
 ```text
 browser -- HTTP/WebSocket --> nginx :8080
                                   |-- web client + noVNC
-                                  |-- allowlisted Coddy gateway :8001
                                   |-- control API :8000
                                   `-- websockify -> x11vnc
                                                        |
@@ -23,22 +22,19 @@ browser -- HTTP/WebSocket --> nginx :8080
                           Playwright MCP :8931            apps/open + launcher
                           (loopback upstream)            opens the same browser
 
-Coddy :12345 -- stateless MCP --> computer-mcp :8090 --> control API
-             -- /playwright/mcp lease-gated proxy --> Playwright MCP :8931
 external agent -- bearer-token MCP --> computer-mcp :8091 --> control API
              -- /playwright/mcp lease-gated proxy --> Playwright MCP :8931
 ```
 
 Supervisor starts and watches every process in one image. Docker therefore has
 one health check, one log stream, and one lifecycle command. The internal code is
-still separated by purpose: Coddy owns conversations and the ReAct loop; the Go
-MCP server owns computer-use tools; the control API owns leases and validated X11
-input; nginx is the only host-facing process.
+still separated by purpose: the Go MCP server owns computer-use tools, the control API
+owns leases and validated X11 input, and nginx serves the browser page. The agent, its
+model, and its conversations live outside; see
+[ADR 0003](decisions/0003-external-agents-only.md).
 
-The MCP server listens only on `127.0.0.1` and uses stateless Streamable HTTP.
-Coddy may reconnect or reuse a persisted conversation after `compose down` / `up`
-without carrying an expired transport session ID. This directly avoids the stale
-`session not found` failure that motivated the single-container rebuild.
+The MCP server uses stateless Streamable HTTP, so an agent can continue an old
+conversation after `compose down` / `up` without a `session not found` failure.
 
 The headed Playwright MCP server is a separate loopback service in the same
 container. It no longer launches its own browser: it attaches over CDP to the
@@ -54,9 +50,8 @@ session whose Chromium exits underneath it keeps a dead attachment and
 must reconnect. Both the DevTools endpoint and the Playwright
 upstream bind to container loopback and are not externally published.
 
-Coddy and external agents reach Playwright through an admission proxy on the
-computer-mcp listeners (`/playwright/mcp` on both `:8090` and the bearer-token
-`:8091`). The proxy forwards Streamable HTTP to the pinned upstream and gates
+Agents reach Playwright through an admission proxy on the MCP listener
+(`/playwright/mcp` on `:8091`). The proxy forwards Streamable HTTP to the pinned upstream and gates
 browser operations on the control lease: while a human or another agent
 holds the desktop, `tools/call` and session teardown are refused while
 protocol discovery stays available. The first browser tool call on a cold
@@ -68,12 +63,10 @@ rolled back. The DevTools endpoint and the Playwright upstream bind to
 container loopback only — no raw CDP or direct Playwright route is ever
 published.
 
-For agents outside the container, the same process opens an optional second
-listener on `0.0.0.0:8091` behind a constant-time bearer-token check. It exposes
-the identical tool surface plus the Playwright admission proxy; only the
-transport entry point differs. The token boundary keeps the desktop reachable
-to external orchestrators without giving unauthenticated host processes
-control of the session.
+The MCP listener is `0.0.0.0:8091` in the container, published on `127.0.0.1:8091`,
+behind a constant-time bearer-token check. There is no token-free way in: a second
+listener on container loopback, `127.0.0.1:8090`, answers only the health check, so a
+web page or program inside the desktop cannot drive the desktop through it.
 
 ## Display and streaming
 
@@ -85,10 +78,8 @@ so takeover changes who may send input without reconnecting the viewer.
 | --- | --- | --- |
 | x11vnc + noVNC | Local demos, browser embeds, shared viewers | Selected: easy to inspect and operate, with acceptable desktop latency |
 | KasmVNC | A richer browser-first VNC stack | Useful, but larger and more opinionated than this source-visible reference needs |
-| Selkies WebRTC | WAN, video, audio, or GPU-heavy sessions | Better media latency, but adds signaling and ICE/TURN work |
 
-Selkies is the natural future streaming swap for high-motion workloads. The lease,
-input, grounding, and Coddy contracts do not depend on VNC.
+The lease, input, and grounding contracts do not depend on VNC.
 
 ## Input, grounding, and cursor
 
@@ -107,9 +98,19 @@ The Go MCP surface intentionally stays small:
 - `computer` provides screenshot, smooth move, click variants, drag, mouse
   down/up, cursor position, typing, key chords, held keys, scroll, wait, and
   release-control;
-- `ui_inspect` returns a bounded AT-SPI accessibility snapshot.
+- `ui_inspect` returns the visible controls with references, and a screenshot. The
+  accessibility adapter keeps the live objects of the last answer and checks a reference
+  against the desktop, including which X window is on top, before the pointer moves.
 
-Showcase framing deliberately is not an MCP tool. The control runtime observes
+Two profiles, `dev` and `demo`, set how fast agent input runs, whether the live view zooms,
+and how large the browser window is. `desktop/control/profiles.py` holds every value. The
+Go service asks the control API for the pace before each input call, the session adapter
+gets the window with each `open_url`, and `/etc/chromium.d/relay` asks the file for the
+first window. Only a person can switch. A recording always uses the `demo` pace, because
+input that saves time cannot be followed by a viewer, and a forgotten switch would spoil
+the take.
+
+Showcase framing deliberately is not an MCP tool. In `demo`, the control runtime observes
 successful `move`, `click`, `button`, and `drag` actions, but not `scroll`, and
 moves an activity-driven 200% presentation camera around the same coordinates,
 keeping camera decisions out of the model's tool-selection loop.
@@ -119,8 +120,8 @@ snapshots for browser DOM/debug data, and use screenshots for canvas, images, or
 incomplete Electron accessibility. Long pointer moves use a capped, blocking
 quintic smootherstep path with a short wait between points inside the Go service,
 so the model chooses an endpoint rather than generating animation frames. Text
-is delivered as separate bounded deltas that prefer word boundaries, and the
-controller types each character with a 110 ms delay. Discrete MCP clicks and key
+is delivered as separate bounded deltas that prefer word boundaries, at the pace
+of the active profile. Discrete MCP clicks and key
 chords add a short blocking settle pause; every X11 move waits for
 acknowledgement before the next point.
 
@@ -128,7 +129,7 @@ Relay uses the real X cursor. x11vnc draws it into the streamed framebuffer, so 
 moves, human moves, and screen recordings agree on one pointer. In observer mode,
 the web client adds a transparent shield above noVNC: the browser pointer remains
 visible, but input cannot enter the desktop until the centered **Take control**
-action succeeds. The lease card, activity, tools, and Coddy task state are static
+action succeeds. The lease card, activity, and tools are static
 sidebar content rather than floating overlays on the framebuffer. Connection and
 showcase camera state remain available to the service/API without redundant
 status badges in the user-facing shell. After each successful AI `move`, `click`,
@@ -139,6 +140,22 @@ starts from the currently rendered position. AI coordinates remain unchanged. Hu
 takeover switches to 1:1 without a
 transition before noVNC input is exposed; release eases back to the showcase
 view. Reduced-motion clients follow the same targets without animation.
+
+## Embedded screen
+
+`/embed` is the same page and script as the full UI. `web/view.js` marks it before the
+first paint and the style sheet leaves out the tools, so there is one client to maintain.
+`web/embed.mjs` holds the message contract with the host.
+
+`desktop/control/embed.py` reads `RELAY_EMBED_ORIGINS`, refuses anything but exact origins,
+and writes two nginx variables: the `frame-ancestors` list, and `X-Frame-Options`, which is
+left out for `/embed` because it cannot express a list. The match uses the raw request
+path, so an unusual spelling of the address gets the strict headers.
+
+A ticket is worth the human capability, so only that capability can create one. The
+operator token cannot: an agent that holds it could otherwise act as the person. The frame
+keeps the capability in memory, exactly like the full page after its password prompt. The
+host page never sees it, because the frame has another origin.
 
 ## Recording camera
 
@@ -199,28 +216,55 @@ released, and both sides keep viewing the same applications and framebuffer.
 
 In observer mode the stage keeps only the centered **Take control** action visible;
 the sidebar contains the lease card and the rest of the session chrome. **Release**
-lives in that sidebar and is shown only for the human lease. `Alt+Shift+C` toggles
-the lease. Taking control also cancels an in-flight Coddy turn so the model does not
-keep spending tokens against HTTP 409. Host and guest clipboards are synchronized
-while the human lease is live.
+lives in that sidebar and works only for the human lease. Relay cannot stop the agent's
+own turn: the agent learns of the takeover from the 409 and is told to wait.
+
+While the human lease is live, the page shares clipboard text (`web/clipboard.mjs`). It
+does not use VNC for that: x11vnc would send every copy to every viewer, also while the
+agent works, and so it runs with `-nosel`. Instead the page takes the text from the
+browser's own paste event, and the control API passes it to the session adapter, which
+runs `xclip` (`desktop/control/clipboard.py`).
+
+Files take the same way (`desktop/control/files.py`): the control API passes the bytes to
+the session adapter in small pieces, and the adapter writes them as the desktop user. An
+unfinished upload has a hidden name, and gets its real one through a hard link, which
+cannot replace a file.
+
+A web app of the desktop has an address of its own, such as `5173.localhost:3000`
+(`desktop/control/preview.py`). A second server block in nginx takes these names, so
+nothing of the Relay page is served there and the app gets another origin. It asks the
+control API before every request (`auth_request`). The control API reads `/proc/net/tcp`
+and names an address only when the browser has the cookie for that port, the socket
+belongs to the desktop user, and the port is not one of Relay's own. The last rule is
+needed because VNC, Playwright, and Chromium run as the desktop user too.
+
+The agent can also ask for a takeover (`ask_human`). `desktop/control/handoff.py` holds one
+request; its state follows the lease, so taking control and releasing it answer the
+request without extra steps. The page shows the reason below **Take control**, and a field
+for a note above **Release control**.
+
+While a person has control the desktop is private: the agent can neither look nor act,
+and a running recording pauses. The control API enforces this in one place,
+`ControlLease.observe`, and the Playwright proxy does the same for the browser. A
+recording pauses by stopping the ffmpeg process with `SIGSTOP`, so frames of the takeover
+never exist, not even in the raw capture. A take that is saved during the pause ends just
+before it. See [Private while a person has control](API.md#private-while-a-person-has-control).
 
 The web page renews the human lease only while someone uses it. After
 `RELAY_CONTROL_IDLE_SECONDS` without a key press, click, scroll, or pointer movement
 (default 300), the page releases control and says why. It warns for the last minute,
-and any input during that time keeps control. `0` turns the limit off. The Selkies
-view has no limit because its input does not reach the page.
+and any input during that time keeps control. `0` turns the limit off.
 
 ## Persistence
 
-By default the home directory, install state and Coddy state live in the
+By default the home directory and install state live in the
 container writable layer. A restart keeps that layer; recreation discards it.
 Separate mounts retain their own data. To opt in, use `compose.persist.yaml`
 with `compose.yaml` and the same Compose project name as any existing volumes:
 
 - `desktop-home` stores files, Downloads, browser data, user-local apps, and the
   shared agent workspace at `/home/desktop/workspace` (also `/workspace`);
-- `desktop-state` stores successful system package installs for replay;
-- `coddy-state` stores conversations and transcripts.
+- `desktop-state` stores successful system package installs for replay.
 
 With the override selected, Compose `down` preserves these volumes and `down -v`
 explicitly deletes their contents. Switching modes does not delete old volumes.
@@ -310,10 +354,10 @@ is unset. `GOMODCACHE` does not redirect that state. Relay leaves `GOPATH`
 unchanged because it can also contain user-installed tools and workspace files;
 that directory must not be treated as a disposable cache wholesale.
 
-Relay's existing saved screenshots remain in `/tmp/relay-screenshots` and
-recordings in `~/Downloads/recordings`. They are not migrated by this layout;
-these paths and their download APIs remain compatible. Screenshot retention and
-recording discovery are addressed separately by the session-evidence work.
+Saved screenshots are in `~/Downloads/screenshots` and recordings in
+`~/Downloads/recordings`. The disk cleanup only measures them. Their own limit,
+`RELAY_EVIDENCE_MAX_MB`, removes the oldest files first; see
+[Evidence](API.md#evidence).
 A container restart keeps files in the existing container; recreation can lose
 them unless the relevant location is explicitly persisted or exported.
 
@@ -397,9 +441,9 @@ tested against this change.
 Research informed the shape rather than being copied wholesale:
 
 - [LinuxServer Webtop](https://github.com/linuxserver/docker-webtop) demonstrates
-  the supervised container-desktop pattern; current releases use Selkies.
+  the supervised container-desktop pattern.
 - [Selkies](https://github.com/selkies-project/selkies) is the candidate streaming
-  upgrade for WebRTC, audio, and GPU sessions.
+  upgrade if audio or smooth video is needed.
 - [KasmVNC](https://github.com/kasmtech/KasmVNC) demonstrates a browser-oriented
   VNC stack and shared viewing.
 - [Anthropic's computer-use demo](https://github.com/anthropics/anthropic-quickstarts/tree/main/computer-use-demo)
@@ -407,13 +451,6 @@ Research informed the shape rather than being copied wholesale:
   explicit leases, human preemption, accessibility grounding, and persistence.
 - [Cua](https://github.com/trycua/cua) informed the hybrid screenshot,
   accessibility, and action abstraction.
-- [Agent-Go](https://github.com/forkbikash/agent-go) was evaluated as the temporary
-  harness. Its small coding-agent core is approachable, but it would leave the
-  browser session layer to this project.
-- [Coddy Agent](https://github.com/coddy-project/coddy-agent) was selected because
-  its Go harness already provides OpenAI-compatible providers, HTTP/SSE sessions,
-  skills, permissions, and MCP. Relay pins one commit and carries one narrow image
-  content patch.
 
 The underlying client mechanisms are documented by the
 [noVNC RFB API](https://github.com/novnc/noVNC/blob/master/docs/API.md) and the

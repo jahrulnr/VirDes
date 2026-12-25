@@ -2,8 +2,8 @@
 """UID-1000 desktop-session adapter for the separately privileged control API.
 
 Serves the bounded operations that must run inside the human's graphical
-session: AT-SPI snapshots for grounding and opening the desktop browser on a
-URL. Requests are single-line JSON objects; an ``op`` field selects the
+session: AT-SPI snapshots for grounding, opening the desktop browser on a URL,
+the clipboard, and files that a person sends or takes. Requests are single-line JSON objects; an ``op`` field selects the
 operation ("snapshot" is the default when it is absent).
 """
 
@@ -29,6 +29,26 @@ try:
     from a11y_snapshot import serialize_accessible
 except ImportError:  # repo-layout import in unit tests
     from desktop.control.a11y_snapshot import serialize_accessible
+
+try:
+    from clipboard import MAX_CLIPBOARD_BYTES, Clipboard, ClipboardError
+except ImportError:  # repo-layout import in unit tests
+    from desktop.control.clipboard import MAX_CLIPBOARD_BYTES, Clipboard, ClipboardError
+
+try:
+    from files import CHUNK, STALL_SECONDS, DesktopFiles, FileError
+except ImportError:  # repo-layout import in unit tests
+    from desktop.control.files import CHUNK, STALL_SECONDS, DesktopFiles, FileError
+
+try:
+    from preview import web_ports
+except ImportError:  # repo-layout import in unit tests
+    from desktop.control.preview import web_ports
+
+try:
+    from ui_snapshot import RefError as UIRefError, observe as ui_observe, resolve as ui_resolve
+except ImportError:  # repo-layout import in unit tests
+    from desktop.control.ui_snapshot import RefError as UIRefError, observe as ui_observe, resolve as ui_resolve
 
 try:
     from tmux_bridge import (
@@ -62,7 +82,7 @@ MAX_URL_LENGTH = 2048
 # astral code point as a \uXXXX\uXXXX surrogate pair.
 MAX_URL_CHAR_WIRE_BYTES = 12
 # A request is one JSON line carrying an op plus its fields; the largest legal
-# payload is open_url with a maximum-length URL. The read bound must cover the
+# payload besides clipboard text is open_url with a maximum-length URL. That bound must cover the
 # serialized line — op wrapper, escaped URL field, newline — not the decoded
 # character count, or full-length Unicode URLs would be truncated at transport
 # instead of reaching _validate_url. The slack keeps URLs somewhat over
@@ -77,6 +97,8 @@ MAX_REQUEST_BYTES = (
     + MAX_URL_LENGTH * MAX_URL_CHAR_WIRE_BYTES
     + _URL_REJECT_SLACK_BYTES
 )
+# A clipboard byte takes at most six on the wire, as in \u0001.
+MAX_CLIPBOARD_REQUEST_BYTES = MAX_CLIPBOARD_BYTES * 6 + 1024
 WINDOW_WAIT_SECONDS = 10.0
 WINDOW_POLL_SECONDS = 0.25
 # When `chromium <url>` delegates a new tab to the running instance no window is
@@ -84,17 +106,6 @@ WINDOW_POLL_SECONDS = 0.25
 # process spawns. That failure surfaces quickly, so waiting longer just slows
 # down the normal reuse path.
 REUSE_GRACE_SECONDS = 2.0
-
-# Canonical browser rect. Mirrors SHOWCASE_WINDOW_PLACEMENT in
-# desktop/scripts/configure-chromium-profile.py: restoring it on every
-# open_url keeps framebuffer coordinates stable between calls. Without this,
-# Chromium ignores --window-position/--window-size for every window after the
-# first, the window manager cascades each new window by a few pixels, and the
-# agent's coordinate-based clicks drift off small targets.
-SHOWCASE_WINDOW_LEFT = 170
-SHOWCASE_WINDOW_TOP = 60
-SHOWCASE_WINDOW_WIDTH = 1100
-SHOWCASE_WINDOW_HEIGHT = 760
 
 CHROMIUM_LOG_PATH = Path("/tmp/relay-chromium.log")
 # Launch-failure diagnostics read only the tail of newly appended browser
@@ -196,6 +207,31 @@ def _active_window() -> int | None:
     return int(result.stdout.strip())
 
 
+def _window_pid(window_id: int) -> int | None:
+    result = subprocess.run(
+        ["xdotool", "getwindowpid", str(window_id)],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    if result.returncode != 0 or not result.stdout.strip().isdigit():
+        return None
+    return int(result.stdout.strip())
+
+
+def _active_window_info() -> dict[str, object] | None:
+    """X active window identity (pid plus title) for ui_observe.
+
+    AT-SPI reports ACTIVE unreliably — Chromium windows never carry it — so
+    the X server is the authority on which window is active.
+    """
+    window_id = _active_window()
+    if window_id is None:
+        return None
+    title = _window_title(window_id)
+    return {"pid": _window_pid(window_id), "title": title or None}
+
+
 def _spawn_chromium(command: list[str]) -> subprocess.Popen[bytes]:
     try:
         with CHROMIUM_LOG_PATH.open("ab") as log:
@@ -258,19 +294,41 @@ def _launch_window(url: str) -> int:
     return max(new_windows)
 
 
-def _present_window(window_id: int) -> None:
-    """Pin the browser window to the showcase rect and raise it.
+def _window_rect(request: dict[str, object]) -> tuple[int, int, int, int]:
+    rect = request.get("window")
+    if (
+        not isinstance(rect, list)
+        or len(rect) != 4
+        or not all(isinstance(value, int) and not isinstance(value, bool) for value in rect)
+        or min(rect) < 0
+        or max(rect) > 16384
+    ):
+        raise ValueError("window must be [left, top, width, height] in pixels")
+    return tuple(rect)  # type: ignore[return-value]
 
+
+def _place_window(window_id: int, rect: tuple[int, int, int, int]) -> None:
+    left, top, width, height = rect
+    for command in (
+        ["xdotool", "windowmove", str(window_id), str(left), str(top)],
+        ["xdotool", "windowsize", str(window_id), str(width), str(height)],
+    ):
+        subprocess.run(command, capture_output=True, timeout=5)
+
+
+def _present_window(window_id: int, rect: tuple[int, int, int, int]) -> None:
+    """Pin the browser window to the rect of the active profile and raise it.
+
+    Chromium ignores --window-position and --window-size for every window after
+    the first, and the window manager moves each new one by a few pixels.
     The rect, not whatever the window manager cascaded to, is what agents are
     told to expect; keeping it fixed makes repeated open_url calls idempotent.
     windowactivate both focuses the window and raises it above anything else.
     """
-    for command in (
-        ["xdotool", "windowmove", str(window_id), str(SHOWCASE_WINDOW_LEFT), str(SHOWCASE_WINDOW_TOP)],
-        ["xdotool", "windowsize", str(window_id), str(SHOWCASE_WINDOW_WIDTH), str(SHOWCASE_WINDOW_HEIGHT)],
-        ["xdotool", "windowactivate", str(window_id)],
-    ):
-        subprocess.run(command, capture_output=True, timeout=5)
+    _place_window(window_id, rect)
+    subprocess.run(
+        ["xdotool", "windowactivate", str(window_id)], capture_output=True, timeout=5
+    )
 
 
 # Last observed browser launch outcome, reported through the browser_status
@@ -289,6 +347,9 @@ _launch_lock = threading.Lock()
 # dedicated lock so concurrent terminal requests cannot interleave.
 _terminal_lock = threading.Lock()
 _terminal_bridge: TmuxBridge | None = None
+
+_clipboard = Clipboard()
+_files = DesktopFiles(Path(os.environ.get("RELAY_DESKTOP_HOME", "/home/desktop")))
 
 
 def _terminals() -> TmuxBridge:
@@ -329,11 +390,12 @@ def open_url(request: dict[str, object]) -> dict[str, object]:
 
     A new window is only spawned when no visible Chromium window exists.
     Otherwise the URL opens as a tab in the frontmost window, which is then
-    restored to the showcase rect and raised — opening extra cascaded windows
+    restored to its rect and raised — opening extra cascaded windows
     made coordinate clicks land on different windows than the screenshots
     showed, which broke small targets while large form controls kept working.
     """
     url = _validate_url(request)
+    rect = _window_rect(request)
     with _launch_lock:
         try:
             window_id = _frontmost_chromium_window()
@@ -362,7 +424,7 @@ def open_url(request: dict[str, object]) -> dict[str, object]:
                     if process.poll() is not None:
                         break
                     time.sleep(WINDOW_POLL_SECONDS)
-            _present_window(window_id)
+            _present_window(window_id, rect)
             result = {
                 "url": url,
                 "windowId": window_id,
@@ -374,6 +436,16 @@ def open_url(request: dict[str, object]) -> dict[str, object]:
             raise
         _set_browser_state("ready")
         return result
+
+
+def place_browser(request: dict[str, object]) -> dict[str, object]:
+    """Move the open browser window to the rect of a newly chosen profile."""
+    rect = _window_rect(request)
+    with _launch_lock:
+        window_id = _frontmost_chromium_window()
+        if window_id is not None:
+            _place_window(window_id, rect)
+    return {"moved": window_id is not None}
 
 
 def snapshot(request: dict[str, object]) -> dict[str, object]:
@@ -390,22 +462,72 @@ def snapshot(request: dict[str, object]) -> dict[str, object]:
     )
 
 
+def _display_size() -> tuple[int, int] | None:
+    result = subprocess.run(
+        ["xdotool", "getdisplaygeometry"], capture_output=True, text=True, timeout=5
+    )
+    parts = result.stdout.split()
+    if result.returncode != 0 or len(parts) != 2 or not all(part.isdigit() for part in parts):
+        return None
+    return int(parts[0]), int(parts[1])
+
+
+def ui_observe_op(request: dict[str, object]) -> dict[str, object]:
+    window = request.get("window", "")
+    if not isinstance(window, str):
+        raise ValueError("window must be a string")
+    desktop = pyatspi.Registry.getDesktop(0)
+    return ui_observe(desktop, window, _active_window_info(), _display_size())
+
+
+def ui_resolve_op(request: dict[str, object]) -> dict[str, object]:
+    ref = request.get("ref")
+    if not isinstance(ref, str):
+        raise ValueError("ref must be a string")
+    return ui_resolve(ref)
+
+
 class SessionHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         try:
-            raw = self.rfile.readline(MAX_REQUEST_BYTES + 1)
-            if not raw or len(raw) > MAX_REQUEST_BYTES:
+            raw = self.rfile.readline(MAX_CLIPBOARD_REQUEST_BYTES + 1)
+            if not raw or len(raw) > MAX_CLIPBOARD_REQUEST_BYTES:
                 raise ValueError("request is empty or too large")
             request = json.loads(raw)
             if not isinstance(request, dict):
                 raise ValueError("request must be a JSON object")
             op = request.get("op") or "snapshot"
+            if len(raw) > MAX_REQUEST_BYTES and op != "clipboard_write":
+                raise ValueError("request is empty or too large")
             storage = getattr(getattr(self, "server", None), "storage", None)
             if op == "snapshot":
                 with _launch_lock:
                     data = snapshot(request)
+            elif op == "ui_observe":
+                with _launch_lock:
+                    data = ui_observe_op(request)
+            elif op == "ui_resolve":
+                with _launch_lock:
+                    data = ui_resolve_op(request)
             elif op == "open_url":
                 data = open_url(request)
+            elif op == "place_browser":
+                data = place_browser(request)
+            elif op == "clipboard_read":
+                data = _clipboard.read()
+            elif op == "clipboard_write":
+                data = _clipboard.write(request.get("text"))
+            elif op == "clipboard_forget":
+                data = _clipboard.forget()
+            elif op == "file_list":
+                data = _files.list(request.get("folder"))
+            elif op == "file_put":
+                data = self._receive_file(request)
+            elif op == "file_get":
+                self._send_file(request)
+                return
+            elif op == "web_ports":
+                data = web_ports()
             elif op == "browser_status":
                 data = browser_status()
             elif op == "terminal_list":
@@ -448,10 +570,25 @@ class SessionHandler(socketserver.StreamRequestHandler):
                 "ok": False,
                 "error": {"code": "VALIDATION", "message": str(error)},
             }
+        except UIRefError as error:
+            response = {
+                "ok": False,
+                "error": {"code": "UI_REF", "message": str(error)},
+            }
         except LaunchError as error:
             response = {
                 "ok": False,
                 "error": {"code": "LAUNCH_FAILED", "message": str(error)},
+            }
+        except FileError as error:
+            response = {
+                "ok": False,
+                "error": {"code": error.code, "message": str(error)},
+            }
+        except ClipboardError as error:
+            response = {
+                "ok": False,
+                "error": {"code": "CLIPBOARD_FAILED", "message": str(error)},
             }
         except TerminalValidationError as error:
             response = {
@@ -483,7 +620,36 @@ class SessionHandler(socketserver.StreamRequestHandler):
                 "ok": False,
                 "error": {"code": "ADAPTER_FAILED", "message": "desktop session adapter failed"},
             }
+        try:
+            self._reply(response)
+        except BrokenPipeError:
+            pass  # the control API stopped waiting
+
+    def _reply(self, response: dict[str, object]) -> None:
         self.wfile.write(json.dumps(response, separators=(",", ":")).encode() + b"\n")
+
+    def _receive_file(self, request: dict[str, object]) -> dict[str, object]:
+        """Answers once when the bytes may come, and once when the file is saved."""
+        self.connection.settimeout(STALL_SECONDS)
+        return _files.receive(
+            request.get("name"),
+            request.get("size"),
+            self.rfile,
+            lambda: self._reply({"ok": True, "data": {}}),
+        )
+
+    def _send_file(self, request: dict[str, object]) -> None:
+        file, info = _files.open(request.get("path"))
+        with file:
+            self._reply({"ok": True, "data": info})
+            self.connection.settimeout(STALL_SECONDS)
+            left = int(info["sizeBytes"])  # type: ignore[call-overload]
+            try:
+                while left and (chunk := file.read(min(left, CHUNK))):
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except OSError:
+                pass  # the reader went away
 
 
 class SessionAdapterServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -507,6 +673,7 @@ def main() -> None:
     storage_logger()
     storage = StorageService(CleanupConfig.from_env())
     storage.start()
+    _files.remove_leftovers()
     with SessionAdapterServer(args.socket, args.group, storage=storage) as server:
         server.serve_forever()
 

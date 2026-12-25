@@ -22,9 +22,11 @@ deployment it must travel only over HTTPS.
 
 ## Health and lease
 
-- `GET /api/v1/health` — status, uptime, display dimensions, current lease, recording
-  state, streaming backend (`vnc` or `selkies`), last observed desktop browser
-  launch state, storage free/total summary, AI showcase zoom state, and
+- `GET /api/v1/health` — status, version and source revision (`dev` and `null` for a
+  build from source), uptime, display dimensions, current lease, recording
+  state, streaming backend (`vnc`), last observed desktop browser
+  launch state, storage free/total summary, AI showcase zoom state, the active
+  `profile`, and
   `handoff.idleLimitSeconds`, the time a viewer keeps control without input
   (`0` means no limit); public.
 - `GET /api/v1/events` — recent control and lifecycle events; public.
@@ -39,8 +41,10 @@ deployment it must travel only over HTTPS.
 A lease response is:
 
 ```json
-{"owner":"agent","ownerId":"operator-1","expiresInMs":11998}
+{"owner":"agent","ownerId":"operator-1","expiresInMs":11998,"takeovers":0}
 ```
+
+`takeovers` counts how often a person took control since the desktop started.
 
 `browser.status` in the health document is the session adapter's last observed
 `open_url` outcome: `unknown` before any validated launch attempt, `ready`
@@ -50,7 +54,8 @@ last-observed state, not a live probe, carries no log content, and never
 changes the health HTTP status — a failed browser does not make the container
 unhealthy because the rest of the desktop remains usable.
 
-Human claim always preempts. Agent conflicts and input after preemption return 409.
+Human claim always preempts, unless a person has
+[locked it](#how-a-person-takes-control). Agent conflicts and input after preemption return 409.
 If takeover occurs while a batch is already running, the controller cancels the
 current xdotool process, releases every key and pointer button that X still
 reports as pressed, and re-checks the lease before every remaining action. The
@@ -58,13 +63,81 @@ release finishes before the claim returns, so a key the agent was typing does no
 repeat into the human's window. A claim while a human already has control leaves
 pressed keys alone. The interrupted agent request also returns 409.
 
+### Ask a person to take over
+
+The agent can ask for a takeover with a short reason. There is one request at a time:
+`pending` → `taken` → `handed_back`, or `pending` → `declined` or `expired`. The last
+request stays readable after it ended.
+
+- `POST /api/v1/handoff` — bearer token; body `{"agentId":"operator-1","reason":"Please
+  sign in to the shop"}`. The reason is one line of plain text, at most 300 characters.
+  Releases the agent's lease and opens the request. The same reason again returns the open
+  request; another reason returns 409. When a person already has control, the request
+  starts as `taken`.
+- `GET /api/v1/handoff` — bearer token or human capability; returns `{status, id?, reason?,
+  expiresInMs?, note?}`, `{"status":"none"}` before the first request. A host application
+  can read this to show its own prompt.
+- `POST /api/v1/handoff/decline` — human header; body `{"id":"…"}`. Returns 409 when the
+  request is no longer pending.
+
+A human claim takes the request. The human `release` accepts an optional `note` (at most
+500 characters) for the agent. When the page is closed instead, the request is handed back
+without a note once the lease runs out. A request that nobody takes expires after 15
+minutes. Health reports only the status, as `handoff.request`; the reason is not public.
+The events are `handoff.requested` and `handoff.declined`.
+
+### How a person takes control
+
+`POST /api/v1/takeover` with `{"takeover": "button"}`, `"click"`, or `"locked"` sets it for
+every viewer. It needs the human capability, so an agent cannot lock a person out. Health
+reports it as `takeover`, and a public `takeover.changed` event follows.
+
+- `button`, the default: with **Take control** or `T`.
+- `click`: also with a click anywhere on the screen. That click does not reach the desktop,
+  and neither does the second one of a double click.
+- `locked`: not at all, for a demo that nobody should disturb. A claim returns 409
+  `CONTROL_LOCKED`, and locking ends the control that a person has. **Unlock control** on
+  the page, or this route, ends it. A request from `ask_human` waits for that.
+
+The choice lasts until the container restarts; `RELAY_TAKEOVER` sets the one it starts with.
+
+### Private while a person has control
+
+From a human claim until the lease is released or expires, a caller with the operator
+or MCP token can neither see the desktop nor act on it, so a person can type a password.
+
+- Looking returns 409 with code `OBSERVATION_PAUSED`: `/screenshot`, `/screenshot/save`,
+  `/accessibility`, `/ui/observe`, `/ui/resolve`, `/cursor`, `/terminals/{name}/capture`,
+  and `/recording/start`. A look that was already running is discarded, also when the
+  person has released control again in the meantime.
+- Acting returns 409 with code `CONTROL_CONFLICT`: `/input`, `/apps/open`, creating a
+  terminal session, and terminal input. Commands that already run go on.
+- Browser tools are refused, and the result of a browser call that was running is
+  withheld. Afterwards the browser's network and console logs stay unreadable until the
+  agent loads a page with `browser_navigate`, because a login the person did is in them.
+  Playwright traces and videos are not available: they would run on through a takeover.
+- A running recording pauses, and no frame of the takeover is captured. The video holds a
+  still frame there, which is left out like any other pause. Only a recording that the
+  person started while they had control goes on. `recording.paused` in the health
+  document and the events `recording.paused` and `recording.resumed` report this.
+- Health, the lease, events, recording state, and saved files stay readable. The live
+  view of the person is not affected.
+
+The desktop browser does not offer to save passwords, because the agent uses the same
+browser. You can turn that on in its settings.
+
+After release the agent sees whatever is still on the screen, so close anything private
+first. Text that the person pasted from their own computer is taken out of the desktop
+clipboard; text they copied inside the desktop stays there. This keeps a cooperative agent from seeing a
+takeover; it does not contain a program that the agent started in the desktop before it.
+
 ## Observe
 
-- `GET /api/v1/screenshot` — bearer token; returns `image/png`, 1440x900.
+- `GET /api/v1/screenshot` — bearer token; returns `image/png` in the size of the screen, 1440x900 by default.
 - `POST /api/v1/screenshot/save` — bearer token or human capability; body
-  `{"path":"/tmp/shot.png"}` (absolute) or `{"path":"step.png"}` (bare
-  filename, written under `/tmp/relay-screenshots/`). Absolute paths must end
-  in `.png` and stay under the relay screenshots dir, the recordings dir,
+  `{"path":"/tmp/shot.png"}` (absolute) or `{"path":"step.png"}` (a file
+  name of letters, digits, dots, dashes, and underscores, written under
+  `/home/desktop/Downloads/screenshots/`). Absolute paths must end in `.png` and stay under the relay screenshots dir, the recordings dir,
   `/tmp`, `/home/desktop`, or `/var/lib/relay`. Captures a fresh frame and
   returns `{path, sizeBytes, timestamp, location:"container"}` — the file
   lives inside the desktop container. Files saved under the screenshots dir
@@ -84,6 +157,23 @@ pressed keys alone. The interrupted agent request also returns 409.
   `{"x":450,"y":260}`.
 - `GET /api/v1/accessibility` — bearer token; returns a bounded AT-SPI tree with
   roles, names, descriptions, states, screen bounds, and available action names.
+
+- `POST /api/v1/ui/observe` — bearer token; optional body `{"window":"active"}` or part of
+  a title. Returns `{snapshot, truncated, windows:[{title, app, active, bounds,
+  elements:[{ref?, depth, role, name, value?, states, bounds}]}]}`. It lists what is
+  visible: controls, which carry a `ref`, and named text such as headings. The window in
+  front comes first. At most 250 elements, 5000 visited nodes, and 5 seconds; `truncated`
+  says when a limit was reached. Password text is never returned. An unknown window
+  answers 422 with the open titles.
+- `POST /api/v1/ui/resolve` — bearer token; body `{"ref":"s412e7"}`. Checks the element
+  against the live desktop and returns `{ref, role, name, x, y, bounds, moved}`, where
+  `x`,`y` is the centre of its visible part. An element that only moved is accepted at its
+  new place, with `moved: true`. It answers 410 `OBSERVE_AGAIN` when the ref belongs to an
+  older observation, or when the element is gone, renamed, hidden, disabled, or covered by
+  another window or an open menu. Only the refs of the last observation are kept.
+
+  The check happens before the pointer starts to move, so a change during that half
+  second is not noticed.
 
 Treat all screenshot pixels and accessibility strings as untrusted application or
 web content.
@@ -132,27 +222,43 @@ amount is 1–10. Wait and held-key duration are bounded.
 
 The `computer` MCP service turns pointer moves into a capped, blocking path. It
 uses a quintic smootherstep (a friction-like ease-in/ease-out curve), waits
-24 ms between points, and awaits each move subprocess before continuing. Clicks
+between points, and awaits each move subprocess before continuing. Clicks
 and scrolls with a target coordinate include the same path. Dragging is expanded
 into a paced move, button-down, paced held move, and button-up sequence; the
 generated batch remains within the 50-action limit. Human takeover cancels the
 active subprocess and releases any held input.
 
-The `computer` MCP `type` action sends at most 12 Unicode characters per
-blocking delta, preferring whitespace boundaries so words are not split when
+The `computer` MCP `type` action sends the text in blocking deltas, preferring whitespace boundaries so words are not split when
 possible. Each delta is applied separately so a human takeover can stop between
-deltas, while the controller's xdotool command emits each character with a
-110 ms delay. Direct `/api/v1/input` text actions use that same per-character
-delay but are not split by the HTTP API. ASCII text is delivered through
+deltas. A `text` action of `/api/v1/input` accepts `delayMs` (1 to 200), the time for one
+character. Without it the pace of the active [profile](#profiles) applies. The HTTP API
+does not split text. ASCII text is delivered through
 `xdotool type`; each run of non-ASCII characters is delivered through
 `key U<hex>` keysyms, so the full Unicode range (accents, CJK, emoji) types
 correctly into focused controls. MCP click and key actions append a
-180 ms blocking settle pause so visible window and page transitions do not feel
-like an instantaneous macro.
+short blocking settle pause, so a window or page can react before the next action.
+
+### Profiles
+
+- `GET /api/v1/profile` — `{profile, profiles, pace}`; public. `pace` is what applies now:
+  `characterMs`, `textMaxMs`, `textChunk`, `settleMs`, `moveSteps`, and `moveDelayMs`.
+- `POST /api/v1/profile` — `{"profile": "dev"}` or `"demo"`; human capability, so the agent
+  cannot switch. The open browser window moves to its place in that profile, and a public
+  `profile.changed` event follows. The choice lasts until the container restarts;
+  `RELAY_PROFILE` sets the one it starts with.
+
+While a recording runs, `pace` is that of `demo` in both profiles. The selected profile,
+its view, and its browser window stay as they are. A text is never typed for longer than
+`textMaxMs`, one minute: a long one goes faster. All values live in
+`desktop/control/profiles.py`.
+
+Coordinates mean the same in both profiles.
 
 ### Automatic AI showcase camera
 
-The camera is part of `/api/v1/input`, not a separate agent action. After each
+The camera works in the `demo` profile only. In `dev` the zoom stays 1.0.
+
+It is part of `/api/v1/input`, not a separate agent action. After each
 successful AI `move`, `click`, `button`, or `drag` action (not `scroll`), the
 control runtime updates an activity-driven 200% camera around the resulting real
 X pointer. Health returns the current camera state:
@@ -173,7 +279,7 @@ the desktop surface appears. A client taking human control switches immediately
 to a 1:1 view before input is enabled, avoiding a temporary mismatch with noVNC's
 unzoomed coordinates; one second of pointer inactivity eases back to 100%. Browsers
 requesting reduced motion still follow every target but apply it without motion.
-The AI's 1440×900 coordinates and the guest application are unchanged.
+The AI's coordinates and the guest application are unchanged.
 
 ## Screen recording
 
@@ -235,9 +341,32 @@ remove it and is reported by the recovery endpoints below.
   saved MP4 or raw source capture. `name` must match
   `relay-YYYYMMDD-HHMMSS.mp4` or `.relay-YYYYMMDD-HHMMSS.source.mp4`; anything else
   returns 422 and a missing file returns 404. The response is `video/mp4` with
-  `Content-Disposition: attachment`.
+  `Content-Disposition: attachment`. A `Range` header with one byte range gets a 206
+  answer, so a player can seek; a range outside the file gets 416.
 
 Only one recording may be active at a time. Conflicts return 409.
+
+## Evidence
+
+Saved recordings and screenshots are the evidence of a session. They stay in
+`/home/desktop/Downloads/recordings` and `/home/desktop/Downloads/screenshots`, so they
+survive `docker compose restart`. Recreating the container removes them unless the home
+is persistent.
+
+- `GET /api/v1/evidence` — bearer token or human capability; the 50 newest files, newest
+  first: `{files: [{name, type, sizeBytes, createdAt, downloadPath}], total, totalBytes,
+  limitBytes, render?}`. `render` is the status of the last render, with `error` when it
+  failed.
+- `POST /api/v1/evidence/link` — bearer token or human capability; body
+  `{"name": "relay-….mp4"}`; returns `{url, expiresInSeconds}` for a video or image element,
+  which cannot send a token. An unknown name returns 404.
+- `GET /api/v1/evidence/files/{ticket}` — no token; the unguessable ticket in the URL is
+  the permission. It opens one file and returns 404 when it has expired.
+
+When all files together pass `RELAY_EVIDENCE_MAX_MB` (default 4096, `0` for no limit), the
+oldest are removed after the next save. The newest recording, the newest screenshot, a
+recording that is still rendering, and raw captures always stay. Each removal is an
+`evidence.pruned` event.
 
 ## Terminals
 
@@ -304,8 +433,8 @@ The computer MCP `storage` tool mirrors this contract: `action` accepts
   request is forwarded to the UID-1000 session adapter on
   `/run/relay-access/a11y.sock`. When a visible Chromium window already
   exists, the URL opens as a tab in the frontmost one; otherwise a new window
-  is spawned. Either way the window is then moved to the canonical showcase
-  rect (170,60, 1100×760) and raised, so coordinate-targeted input stays
+  is spawned. Either way the window is then moved to the place that the active
+  [profile](#profiles) gives it and raised, so coordinate-targeted input stays
   deterministic across calls. Only `http` and `https` URLs without embedded
   credentials are accepted (422 otherwise). A browser process that exits
   nonzero reports 503 with its exit code and the last useful line of browser
@@ -316,9 +445,20 @@ The computer MCP `storage` tool mirrors this contract: `action` accepts
 
 ## Computer MCP
 
-Coddy connects to `http://127.0.0.1:8090/mcp` inside the desktop container using
-stateless Streamable HTTP. The loopback endpoint does not require a separate MCP
-credential. The server exposes:
+External agents connect to `http://127.0.0.1:8091/mcp` (published by Compose)
+using stateless Streamable HTTP and a bearer token:
+
+```http
+POST /mcp HTTP/1.1
+Authorization: Bearer <MCP_AUTH_TOKEN>
+```
+
+Requests without a valid token return 401. The token comes from
+`MCP_AUTH_TOKEN` in `.env` and must contain at least 16 characters; the
+container refuses to start the listener otherwise. The loopback listener on
+`127.0.0.1:8090` serves only `GET /healthz` for the container healthcheck —
+`/mcp`, `/playwright/mcp`, and screenshot downloads answer 404 there. The
+server exposes:
 
 - `computer` with actions `screenshot`, `mouse_move`, `left_click`,
   `right_click`, `middle_click`, `double_click`, `triple_click`,
@@ -326,28 +466,36 @@ credential. The server exposes:
   `type`, `key`, `hold_key`, `scroll`, `wait`, `wait_for_idle`, `open_url`,
   and `release_control`. `open_url` takes a `url` string and behaves like
   `POST /api/v1/apps/open` — the URL opens in the desktop's canonical
-  Chromium window, which is restored to the showcase rect and raised. The `screenshot` action accepts an optional `save_path`
+  Chromium window, which is moved to its place in the active profile and raised. The `screenshot` action accepts an optional `save_path`
   (absolute `.png` path or bare filename). Bare filenames are written under
-  `/tmp/relay-screenshots/` inside the container; absolute paths must stay under
+  `/home/desktop/Downloads/screenshots/`; absolute paths must stay under
   the relay screenshots dir, the recordings dir, `/tmp`, `/home/desktop`, or
   `/var/lib/relay`. The response text then includes the saved path and
   timestamp. `wait_for_idle` polls the control lease until no agent or human
-  holds it (default 30 s, max 120 s; pass it as `duration`);
+  holds it (default 30 s, max 110 s; pass it as `duration`). `actions` runs
+  several steps in one call; see [Action lists](#action-lists);
 - `desktop_info` — one-call snapshot combining runtime status (including the
   browser launch state), recording state, showcase camera, and cursor
   position; make it the first call. `workingRules` is a short digest of the
   `virtual-desktop` skill, for clients that do not load the skill by themselves;
-- `ui_inspect`, returning the bounded AT-SPI JSON snapshot;
+- `ui_inspect` returns the visible windows and their elements as text, plus a screenshot
+  taken right after. Options: `window` (`"active"` or part of a title) and `screenshot`
+  (default true). `computer` accepts the refs as `ref`, or `start_ref` for the start of a
+  drag, in place of a coordinate; `type` with a `ref` clicks the element first. In an
+  action list every ref is checked before the list starts, and again when its step runs;
 - `record_screen` with modes `START_RECORDING`, `SAVE_RECORDING`,
-  `DISCARD_RECORDING`, `RENDER_STATUS`, `REVIEW`, `RENDER_AGAIN`, and `RECOVERY`. `SAVE_RECORDING`
+  `DISCARD_RECORDING`, `RENDER_STATUS`, `LIST`, `REVIEW`, `RENDER_AGAIN`, and `RECOVERY`. `SAVE_RECORDING`
   stops capture immediately and waits a bounded time for the render; on
   multi-minute takes that outlive the wait it answers with a `rendering`
   status instead of blocking until client timeouts — keep polling
-  `RENDER_STATUS` until it reports `saved` (with `path` and `sizeBytes`) or
-  `failed`. `RENDER_AGAIN` renders a kept take again; `name` selects it and defaults to
+  `RENDER_STATUS` until it reports `saved` (with `path`, `downloadPath`, and
+  `sizeBytes`) or `failed`. `LIST` returns the [evidence](#evidence) listing. `RENDER_AGAIN` renders a kept take again; `name` selects it and defaults to
   the newest. `REVIEW` returns a picture with frames of a saved recording. `SAVE_RECORDING` and `RENDER_AGAIN` accept `keep_pauses`. `RECOVERY` reports the retained raw capture (`rawPath`,
   `sizeBytes`, `recordingActive`, `downloadPath`) after a failed render
   without disturbing anything;
+- `ask_human` asks the person at the desktop to take over: `reason`, and `wait_seconds` (0 to
+  110, default 45) for how long the call waits for the outcome. Without a reason it keeps
+  waiting for the open request. See [Ask a person to take over](#ask-a-person-to-take-over);
 - `terminal` with actions `list`, `create`, `capture`, `send`, and `destroy`;
 - `storage` with `action` `status` (default), `preview`, or `run` — disk usage
   categories plus age-based cleanup preview or an explicit cleanup run, see
@@ -355,10 +503,9 @@ credential. The server exposes:
 
 ### Playwright browser automation
 
-Coddy also connects to the headed Playwright MCP server through the
-admission proxy at `http://127.0.0.1:8090/playwright/mcp` inside the
-container (external agents use `http://127.0.0.1:8091/playwright/mcp` with
-the MCP bearer token). The proxy forwards Streamable HTTP to the pinned
+Agents connect to the headed Playwright MCP server through the admission
+proxy at `http://127.0.0.1:8091/playwright/mcp` with the same bearer token.
+The proxy forwards Streamable HTTP to the pinned
 Playwright MCP upstream on `127.0.0.1:8931`, which attaches over CDP to the
 visible `/usr/bin/chromium` on `127.0.0.1:9222` — the same browser
 `apps/open` and the desktop launcher drive, with the persistent
@@ -376,42 +523,63 @@ for DOM, console, network, and browser debugging; use `relay__computer` for
 the OS desktop, window manager, pointer, keyboard, and non-browser
 surfaces. Both surfaces address the same visible browser session.
 
-### External agents
+The same listener also serves the Playwright admission proxy at
+`POST /playwright/mcp` behind the same bearer token and the same
+control-lease gating described above.
 
-Agents outside the desktop container reach the same server through a second,
-token-authenticated listener published by Compose at `http://127.0.0.1:8091/mcp`.
-It uses the same stateless Streamable HTTP transport and accepts a bearer token:
+Files are not returned through MCP. An agent downloads them from the same address as the
+MCP server, with the same bearer token. The listener serves three read-only routes for
+this, and streams them from the control API:
 
-```http
-POST /mcp HTTP/1.1
-Authorization: Bearer <MCP_AUTH_TOKEN>
+- `GET /api/v1/evidence`
+- `GET /api/v1/recordings/{name}`
+- `GET /api/v1/screenshots/{name}`
+
+```bash
+curl -OJ -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
+  http://127.0.0.1:8091/api/v1/recordings/relay-20261225-090000.mp4
 ```
 
-Requests without a valid token return 401 with the standard error envelope. The
-token comes from `MCP_AUTH_TOKEN` in `.env` and must contain at least 16
-characters; the container refuses to start the external listener otherwise. The
-internal loopback listener stays token-free so the pinned Coddy configuration
-keeps working unchanged.
+`record_screen` returns the path of each file as `downloadPath`. A download may take up to
+one hour. See [Evidence](#evidence) for the formats and the size limit.
 
-The same external listener also serves the Playwright admission proxy at
-`POST /playwright/mcp` behind the same bearer token and the same control-lease
-gating described above.
+Screenshots also travel inside the MCP `computer` result as an `image` content block with
+the raw, unzoomed framebuffer (the observer camera and the recording camera never
+affect it). A client that cannot show image content can pass `save_path: "name.png"` to
+`screenshot` and download the file.
 
-Recorded MP4s are not returned through MCP; external agents download rendered
-MP4s or retained raw `.source.mp4` captures from
-`GET /api/v1/recordings/{name}` on the shared origin using the operator token
-(`CONTROL_TOKEN`) after `record_screen` reports the saved path or `RECOVERY`
-reports a `downloadPath`.
+#### Action lists
 
-Screenshots travel inside the MCP `computer` result as an `image` content
-block carrying the raw, unzoomed 1440x900 framebuffer (the observer camera and the
-recording camera never affect it). MCP clients that
-cannot render image content can instead call `screenshot` with a bare
-`save_path` filename and then fetch `GET /api/v1/screenshots/{name}` — the
-same path is exposed on the external MCP listener itself and accepts the MCP
-bearer token, or on the shared origin (`CONTROL_TOKEN`).
+`computer` takes either `action` for one step or `actions` for 1 to 60 steps:
 
-Example client config for an external agent:
+```json
+{
+  "actions": [
+    {"action": "left_click", "coordinate": [420, 310]},
+    {"action": "type", "text": "Ada Lovelace"},
+    {"action": "key", "key": "Tab"},
+    {"action": "type", "text": "ada@example.com"}
+  ],
+  "settle_ms": 500,
+  "screenshot": true
+}
+```
+
+- Each step has the same fields as a single action. The pointer, keyboard, `scroll`, and
+  `wait` actions are allowed. `screenshot`, `cursor_position`, `wait_for_idle`,
+  `open_url`, and `release_control` are not.
+- The whole list is checked first: field values, key names, coordinates against the
+  screen size, and the estimated time, at most 90 seconds. When a check fails, nothing
+  runs.
+- Steps run in order and stop at the first failure. The result is then marked as an
+  error, names the step that failed and the ones that ran, and still shows the screen.
+- The list runs under one control lease. When a human takes control, it stops, held keys
+  and buttons are released, and it does not resume, even if control is handed back
+  between two steps. This result has no screenshot.
+- `settle_ms` (0 to 5000, default 500) is the pause before the final screenshot.
+  `screenshot: false` leaves the picture out.
+
+Example client config for an agent:
 
 ```json
 {
@@ -431,7 +599,7 @@ Example client config for an external agent:
 ```
 
 Screenshot results contain a real MCP `image` content block. Pointer-targeted
-actions accept `[x,y]` in the 1440×900 framebuffer, or omit `coordinate` to act
+actions accept `[x,y]` in framebuffer pixels, or omit `coordinate` to act
 at the current pointer, and automatically obtain an agent lease. `coordinate`
 and `start_coordinate` are declared as plain JSON arrays (`{"type":"array"}`)
 in the tool schema — not a nullable union — because some clients serialize
@@ -443,24 +611,166 @@ input action on the live lease so human takeover can cancel it. A live human
 lease is never preempted and surfaces as a tool error.
 
 The control runtime automatically applies the AI showcase camera for web observers and
-plans the camera of saved recordings. Coddy only chooses normal `computer` actions;
+plans the camera of saved recordings. The agent only chooses normal `computer` actions;
 camera zoom and follow behavior never enter the model's tool-selection loop and
 do not change the MCP framebuffer coordinate contract.
 
-## Browser-to-Coddy gateway
+## Embedding the screen
 
-The browser uses `/agent-api/`, which is not a generic reverse proxy. It requires
-`X-Human-Control-Token`, injects the private Coddy bearer token server-side, limits
-POST bodies to 256 KiB, and allowlists only model discovery, streamed responses,
-session messages, permission decisions, and cancellation. Coddy configuration and
-workspace/admin routes are unreachable through this origin.
+`/embed` shows the desktop inside a page of another application: the screen, who has
+control, **Take control**, **Release control**, and the agent's request for help. It has
+no tools. Set the origins that may frame it, and use exact ones:
 
-`POST /v1/responses` and every session-specific route also require a valid
-`X-Coddy-Session-ID` matching `sess_[0-9a-f]{16,64}`; a path session ID must match
-the header exactly. Upstream responses are capped at 16 MiB and streamed using
-available HTTP chunks so small SSE events are flushed immediately. The web client
-applies tighter 8 MiB stream, 256 KiB event/text, 200 transcript-item, and 20 queued
-permission limits.
+```bash
+RELAY_EMBED_ORIGINS="https://app.example.com http://127.0.0.1:5173"
+```
+
+Without a value only Relay's own origin may. Paths and wildcards are refused at startup.
+Every other page of Relay stays closed to frames.
+
+### Sign-in
+
+The person is not asked for a password. The server of the host, which knows the VNC
+password, gets a ticket, and the host page hands it to the frame.
+
+- `POST /api/v1/embed/tickets` — human capability, body `{}`; returns
+  `{ticket, expiresInSeconds}`. A ticket works once, within 60 seconds. The operator token
+  cannot create one.
+- `POST /api/v1/embed/session` — `{ticket}`; for the frame only. Returns `{humanToken}`,
+  or 403 `TICKET_REFUSED`.
+- `GET /api/v1/embed` — `{version, origins}`; public.
+
+Call the first route from the server, never from the page: it needs the password, and
+Relay sends no CORS headers. Do not put a ticket in a URL.
+
+### Messages
+
+All messages are objects with `relay: 1`, sent with `postMessage`. Check `event.origin`
+and `event.source` in the host page, and give Relay's origin as the target. The frame does
+the same check: it hears only its parent window at a listed origin.
+
+From the frame:
+
+| Message | Meaning |
+| --- | --- |
+| `{type: "ready", reason}` | Send a ticket now. `reason` is `start`, `expired` when the password has changed, or `refused` when the last ticket did not work |
+| `{type: "state", connection, control, request, display, signedIn}` | Sent on every change. `connection`: `connecting`, `connected`, `disconnected` (it retries every 2 seconds), or `unreachable` (the desktop has probably stopped). `control`: `none`, `agent`, `self`, or `other` for another viewer. `takeover`: `button`, `click`, or `locked`, and `null` until it is known. `request`: `{reason, pending}` while the agent asks for help, else `null` |
+| `{type: "error", command, message}` | A command failed |
+
+To the frame: `{type: "ticket", ticket}`, `{type: "take_control"}`,
+`{type: "release_control", note}` with an optional answer to the agent's request, and
+`{type: "focus"}`.
+
+```html
+<iframe id="relay" src="http://127.0.0.1:3000/embed" allow="fullscreen"></iframe>
+<script type="module">
+  const relay = "http://127.0.0.1:3000";
+  const frame = document.querySelector("#relay");
+  addEventListener("message", async ({ origin, source, data }) => {
+    if (origin !== relay || source !== frame.contentWindow || data?.relay !== 1) return;
+    if (data.type === "ready") {
+      // Your own route. It calls POST /api/v1/embed/tickets.
+      const { ticket } = await (await fetch("/relay-ticket", { method: "POST" })).json();
+      source.postMessage({ relay: 1, type: "ticket", ticket }, relay);
+    }
+  });
+</script>
+```
+
+### What the host has to provide
+
+- **Its own message when nothing loads.** With the container stopped, the frame has no page
+  and sends nothing. Treat no `ready` within a few seconds as "not running".
+- **`frame-src`** with Relay's origin, when the host page has a Content Security Policy.
+- **HTTPS on both sides**, or loopback addresses. An HTTPS page cannot frame plain HTTP,
+  except on loopback.
+- **`allow="fullscreen"`** for the shortcut Ctrl+Shift+F.
+- **Nothing for the clipboard, and no cookies.** Copy and paste work in the frame without
+  a permission. `allow="clipboard-write"` is optional: with it, a copy also arrives when
+  the desktop takes several seconds to make it.
+- **Focus.** Call `frame.focus()` before `take_control`, so that the keyboard goes to the
+  desktop. While the person has control every key does, Tab included. Ctrl+Shift+Enter
+  releases control, and Tab then leaves the frame.
+
+The panel needs a width of about 400 pixels. Opened on its own instead of in a frame,
+`/embed` asks for the VNC password like the full page.
+
+## Files
+
+A person can drop files anywhere on the page, or use **Files** in the sidebar, which also
+downloads single files from `~/Downloads`, `~/artifacts`, and `~/workspace`. All routes but the download
+link need the VNC password in `X-Human-Control-Token`; control of the desktop is not
+needed. The operator token is refused: an agent uses the terminal.
+
+| Route | Request | Answer |
+| --- | --- | --- |
+| `POST /api/v1/files/upload` | The file as the body, with `Content-Length`. Its name in `X-File-Name`, percent-encoded UTF-8 | 201 `{name, path, sizeBytes}` |
+| `POST /api/v1/files/list` | `{folder}`, such as `"workspace/app"`; empty for the three top folders | `{folder, entries, truncated, maxUploadBytes}`; an entry has `name`, `path`, `type` (`file` or `folder`), `sizeBytes`, `modifiedAt` |
+| `POST /api/v1/files/link` | `{path}` of a listed file | `{url, expiresInSeconds}`; the link works for 60 seconds without a header |
+
+- An upload lands in `/home/desktop/Downloads` and belongs to the desktop user. It never
+  replaces a file: the second `a.txt` becomes `a (1).txt`. It appears only when it is
+  complete; a canceled or interrupted one leaves nothing.
+- `RELAY_UPLOAD_MAX_MB` is the largest size, 2048 by default. The desktop also keeps
+  256 MB of free disk space for itself.
+- A name with a path in it is refused with 422. Control characters become `_`.
+- Failures: 413 `PAYLOAD_TOO_LARGE`, 507 `DISK_FULL`, 400 `UPLOAD_INCOMPLETE`.
+- Hidden files are not listed. Links that lead out of these folders do not work.
+- The public event `file.uploaded` has the size, not the name.
+
+Nothing is opened or installed automatically. To install a `.deb`, see
+[Runtime installs](#runtime-installs).
+
+## Web apps
+
+**Web apps** in the sidebar lists the ports that programs of the desktop user listen on.
+**Open** shows the app in the browser of the person, at `http://5173.localhost:3000` for
+port 5173 when Relay is at port 3000. Hot reload and apps that live at `/` work without
+settings in the app, and the app may listen on `localhost` only.
+
+| Route | Request | Answer |
+| --- | --- | --- |
+| `GET /api/v1/previews` | | `{ports: [{port, program}]}` |
+| `POST /api/v1/previews/open` | `{port}` | `{host, path, expiresInSeconds}` |
+
+Both need the VNC password in `X-Human-Control-Token`; the operator token is refused. Send
+the browser to `http://<host>:<port of Relay><path>` as a top-level page within 60 seconds.
+The path works once and leaves a cookie for that one app. Another browser gets 401.
+
+- Relay's own ports are refused with 403 `PORT_RESERVED`, and so is every request to them.
+  A port without an app is 404, and so is one of another user, such as a system service.
+- The app has its own origin and cookies. It cannot reach the page or the session of Relay.
+- The address works only on the computer that runs Relay, or through an SSH tunnel to it.
+  Chrome, Edge, and Firefox know `*.localhost`. Safari needs macOS 26, or a line such as
+  `127.0.0.1 5173.localhost` in `/etc/hosts`.
+- A page that calls a second server at `http://localhost:4000` does not find it, because
+  that is the computer of the person. Let the dev server pass such calls on, for example
+  with `server.proxy` in Vite.
+- An opened app stays open for that browser until the browser closes or the desktop restarts.
+
+## Clipboard
+
+While a person has control, the page shares clipboard text with their computer:
+
+- **Into the desktop:** Ctrl+V, Ctrl+Shift+V, or Cmd+V first puts the text of this
+  computer into the desktop clipboard, then presses the shortcut there. Whichever side
+  copied last wins. This works without any permission, also over plain HTTP. Paste from
+  a menu inside the desktop uses what the desktop clipboard already holds.
+- **Out of the desktop:** after Ctrl+C, Ctrl+X, or a click, the page looks whether
+  something new was copied and puts it into the clipboard of this computer.
+
+Only text is shared, up to 64 KiB. The page uses two routes. Both need the VNC password
+in `X-Human-Control-Token`, and the `sessionId` that holds control; the operator token is
+refused, and without control the answer is 409. The text is in no log and no event.
+
+| `POST` | Body | Answer |
+| --- | --- | --- |
+| `/api/v1/clipboard/read` | `{sessionId}` | `{text, tooLong, version}`; `text` is `null` when no text was copied or it is too long. `version` changes with every copy. |
+| `/api/v1/clipboard/write` | `{sessionId, text}` | `{version}` |
+
+When control ends, also by itself, text that was written this way is removed from the
+desktop clipboard, unless something else was copied since. A plain VNC viewer gets no
+clipboard at all.
 
 ## Runtime installs
 
@@ -505,15 +815,6 @@ Use `relay-install` in a terminal session.
 Each install emits `install.completed` or `install.failed` in the event log,
 including installs started with `relay-install`.
 
-## Streaming backends
-
-The default browser canvas uses noVNC over websockify. Set `RELAY_STREAMING=selkies`
-in the container environment to prefer Selkies WebRTC instead. Build with
-`INSTALL_SELKIES=true` to include the optional Selkies package. When Selkies is
-active, health reports `"streaming":{"backend":"selkies","selkiesPath":"/selkies/"}` and
-nginx proxies `/selkies/` to the local Selkies listener. The web shell embeds that
-path when the backend is Selkies; default builds keep noVNC over websockify.
-
 ## Errors
 
 Errors have a stable envelope:
@@ -525,5 +826,5 @@ Errors have a stable envelope:
 Expected statuses are 400 malformed JSON, 401 missing/invalid bearer token, 403
 missing/invalid human capability, 404 unknown route or missing terminal
 session, 409 lease conflict, 413 oversized
-body, 422 validation failure, and 503 failed desktop dependency. Internal exception
+body, 422 validation failure, 507 full disk, and 503 failed desktop dependency. Internal exception
 details are not returned.

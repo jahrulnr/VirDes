@@ -27,3 +27,15 @@ export function formatLimit(seconds) {
   const [value, unit] = seconds % 60 === 0 ? [seconds / 60, "minute"] : [seconds, "second"];
   return `${value} ${unit}${value === 1 ? "" : "s"}`;
 }
+
+/** The line in the lease card: can the agent see the screen, and is it recorded? */
+export function agentView(owner, recording = {}) {
+  if (owner !== "human" && owner !== "human-self") {
+    return { private: false, text: "The agent can see the screen" };
+  }
+  let text = "The agent cannot see the screen";
+  if (recording.active) {
+    text += recording.paused ? ". Recording is paused" : ". The recording goes on";
+  }
+  return { private: true, text };
+}

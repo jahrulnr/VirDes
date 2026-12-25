@@ -4,10 +4,11 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#111311">
-    <title>Cloud Agent · Relay Desktop</title>
+    <title>Relay Desktop</title>
+    <script src="/view.js"></script>
     <link rel="stylesheet" href="/styles.css">
   </head>
-  <body data-owner="none" data-agent-open="true">
+  <body data-owner="none" data-sidebar-open="true">
     <a class="skip-link" href="#desktop-screen">Skip to desktop</a>
     <div class="relay-shell">
     <main class="relay-stage" id="relay-stage">
@@ -54,195 +55,199 @@
         <span>Take control</span>
       </button>
 
+      <section class="handoff-card" id="handoff-card" aria-labelledby="handoff-title" hidden>
+        <h2 id="handoff-title">The agent asks for your help</h2>
+        <p id="handoff-reason"></p>
+        <button type="button" class="handoff-decline" id="handoff-decline">Decline</button>
+        <p class="handoff-problem" id="handoff-problem" role="status"></p>
+      </section>
+
       <div class="idle-notice" id="idle-notice" hidden>
         <p id="idle-notice-text"></p>
         <button class="drawer-close" id="idle-notice-dismiss" type="button" aria-label="Dismiss message">×</button>
       </div>
+
+      <section class="file-transfers" id="file-transfers" aria-label="Files being sent" hidden>
+        <ul id="file-transfer-list"></ul>
+      </section>
+      <div class="file-drop" id="file-drop" hidden><p>Drop to put the files in Downloads</p></div>
     </main>
 
     <aside class="sidebar-reopen" id="sidebar-reopen" hidden>
       <button
-        class="agent-button"
-        id="open-agent"
+        class="icon-button"
+        id="open-sidebar"
         type="button"
-        aria-controls="agent-drawer"
+        aria-controls="sidebar"
         aria-expanded="false"
-        aria-label="Expand sidebar"
-        title="Expand sidebar"
+        aria-label="Show sidebar"
+        title="Show sidebar"
         aria-keyshortcuts="Control+Period Meta+Period"
       >
-        <span class="agent-glyph" aria-hidden="true">C</span>
-        <span>Coddy</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5 7 7-7 7"/></svg>
       </button>
     </aside>
 
     <aside
-      class="agent-drawer"
-      id="agent-drawer"
+      class="sidebar"
+      id="sidebar"
       role="complementary"
-      aria-labelledby="agent-drawer-title"
+      aria-labelledby="sidebar-title"
     >
-      <section class="sidebar-session" aria-labelledby="session-sidebar-title">
-        <header class="sidebar-session-heading">
-          <div>
-            <p class="eyebrow">Shared session</p>
-            <h1 id="session-sidebar-title">Relay Desktop</h1>
-          </div>
-          <div class="sidebar-session-actions">
-            <button
-              class="icon-button"
-              id="open-shortcuts"
-              type="button"
-              aria-label="Keyboard shortcuts"
-              aria-haspopup="dialog"
-            >
-              ?
-            </button>
-            <button
-              class="icon-button"
-              id="open-tools"
-              type="button"
-              aria-controls="control-drawer"
-              aria-expanded="false"
-              aria-label="Open desktop tools"
-              aria-keyshortcuts="Control+Comma Meta+Comma"
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg>
-            </button>
-          </div>
-        </header>
-
-        <section class="lease-card">
-          <span class="lease-orbit" aria-hidden="true"></span>
-          <div>
-            <p class="eyebrow">Control lease</p>
-            <strong id="lease-owner">Observer</strong>
-            <span id="lease-detail">No input is being sent</span>
-          </div>
-          <button
-            class="control-pill release-control"
-            id="release-control"
-            type="button"
-            disabled
-            aria-label="Release control back to observer mode"
-            aria-pressed="false"
-            aria-keyshortcuts="r Control+Shift+Enter Meta+Shift+Enter"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 11V6.5a1.5 1.5 0 0 1 3 0V10M10.5 9V5.5a1.5 1.5 0 0 1 3 0V10m0-3a1.5 1.5 0 0 1 3 0v4m0-2a1.5 1.5 0 0 1 3 0v4c0 5-3.2 8-7.5 8-2.2 0-4-.7-5.5-2.5l-3.1-3.8a1.7 1.7 0 0 1 2.5-2.3L8 14"/></svg>
-            <span>Release control</span>
-          </button>
-        </section>
-
-        <section
-          class="control-drawer"
-          id="control-drawer"
-          role="region"
-          aria-labelledby="control-drawer-title"
-          hidden
-        >
-          <div class="drawer-heading">
-            <div>
-              <p class="eyebrow">Session tools</p>
-              <h2 id="control-drawer-title">Desktop controls</h2>
-            </div>
-            <button class="drawer-close" id="close-tools" type="button" aria-label="Close desktop tools">×</button>
-          </div>
-
-          <div class="tool-actions" aria-label="Desktop tools">
-            <button
-              class="drawer-tool recording-switch"
-              id="recording-toggle"
-              type="button"
-              aria-label="Start screen recording"
-              aria-pressed="false"
-              data-active="false"
-            >
-              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-              <span id="recording-label">Record</span>
-            </button>
-            <button class="drawer-tool" id="fullscreen" type="button">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5m13 5h5v-5"/></svg>
-              <span id="fullscreen-label">Fullscreen</span>
-            </button>
-            <button class="drawer-tool" id="new-agent-session" type="button">New conversation</button>
-            <button class="drawer-tool drawer-tool-danger" id="discard-recording" type="button" hidden>Discard</button>
-          </div>
-
-          <details class="activity-panel" id="activity-panel">
-            <summary>Live activity stream</summary>
-            <pre id="activity-log" aria-live="polite"></pre>
-          </details>
-
-          <details class="storage-panel" id="storage-panel">
-            <summary>Disk usage</summary>
-            <p id="storage-status" role="status">Loading disk usage...</p>
-            <dl id="storage-usage"></dl>
-            <div class="tool-actions">
-              <button type="button" class="drawer-tool" id="storage-preview">Preview cleanup</button>
-              <button type="button" class="drawer-tool" id="storage-run">Clean now</button>
-            </div>
-            <pre id="storage-result" hidden></pre>
-          </details>
-
-          <footer class="drawer-footer">
-            <span id="display-meta">1440×900 framebuffer</span>
-          </footer>
-        </section>
-      </section>
-
-      <header class="agent-heading">
-        <div class="agent-identity">
-          <span class="agent-glyph agent-glyph-large" aria-hidden="true">C</span>
-          <div>
-            <p class="eyebrow">Desktop operator</p>
-            <h1 id="agent-drawer-title">Coddy Agent</h1>
-          </div>
+      <header class="sidebar-session-heading">
+        <div>
+          <p class="eyebrow">Shared session</p>
+          <h1 id="sidebar-title">Relay Desktop</h1>
         </div>
-        <button
-          class="icon-button sidebar-collapse"
-          id="collapse-agent"
-          type="button"
-          aria-controls="agent-drawer"
-          aria-expanded="true"
-          aria-label="Collapse sidebar"
-          title="Collapse sidebar"
-          aria-keyshortcuts="Control+Period Meta+Period"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg>
-        </button>
+        <div class="sidebar-session-actions">
+          <button
+            class="icon-button"
+            id="open-shortcuts"
+            type="button"
+            aria-label="Keyboard shortcuts"
+            aria-haspopup="dialog"
+          >
+            ?
+          </button>
+          <button
+            class="icon-button sidebar-collapse"
+            id="collapse-sidebar"
+            type="button"
+            aria-controls="sidebar"
+            aria-expanded="true"
+            aria-label="Hide sidebar"
+            title="Hide sidebar"
+            aria-keyshortcuts="Control+Period Meta+Period"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg>
+          </button>
+        </div>
       </header>
 
-      <div class="agent-status" id="agent-status" role="status">
-        <span class="agent-status-line" aria-hidden="true"></span>
-        <span id="agent-status-label">Ready for an outcome</span>
-      </div>
-
-      <div class="agent-transcript" id="agent-transcript" aria-live="polite" aria-label="Agent activity">
-        <div class="agent-empty" id="agent-empty">
-          <span class="agent-empty-mark" aria-hidden="true">↳</span>
-          <p>Tell Coddy what should be true on the desktop. It will inspect, act, and verify in the same session you can take over.</p>
+      <section class="lease-card">
+        <span class="lease-orbit" aria-hidden="true"></span>
+        <div>
+          <p class="eyebrow">Control lease</p>
+          <strong id="lease-owner">Observer</strong>
+          <span id="lease-detail">No input is being sent</span>
+          <span id="agent-view">The agent can see the screen</span>
         </div>
-      </div>
-
-      <div class="permission-card" id="permission-card" hidden>
-        <p class="eyebrow">Confirmation required</p>
-        <strong id="permission-title">Coddy wants to run a protected action</strong>
-        <pre id="permission-detail"></pre>
-        <div class="permission-actions">
-          <button id="permission-reject" type="button">Reject</button>
-          <button id="permission-allow" type="button" aria-describedby="permission-detail">Allow once</button>
+        <div class="handoff-task" id="handoff-task" hidden>
+          <p class="eyebrow">The agent asks</p>
+          <p id="handoff-task-reason"></p>
+          <label for="handoff-note">Note for the agent (optional)</label>
+          <input id="handoff-note" type="text" maxlength="500" autocomplete="off" placeholder="Signed in, please continue">
         </div>
-      </div>
+        <button class="evidence-action" id="unlock-control" type="button" hidden>Unlock control</button>
+        <button
+          class="control-pill release-control"
+          id="release-control"
+          type="button"
+          disabled
+          aria-label="Release control back to observer mode"
+          aria-pressed="false"
+          aria-keyshortcuts="r Control+Shift+Enter Meta+Shift+Enter"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 11V6.5a1.5 1.5 0 0 1 3 0V10M10.5 9V5.5a1.5 1.5 0 0 1 3 0V10m0-3a1.5 1.5 0 0 1 3 0v4m0-2a1.5 1.5 0 0 1 3 0v4c0 5-3.2 8-7.5 8-2.2 0-4-.7-5.5-2.5l-3.1-3.8a1.7 1.7 0 0 1 2.5-2.3L8 14"/></svg>
+          <span>Release control</span>
+        </button>
+      </section>
 
-      <form class="agent-composer" id="agent-form">
-        <label class="visually-hidden" for="agent-prompt">Task for Coddy</label>
-        <textarea id="agent-prompt" rows="3" maxlength="12000" placeholder="Open Chromium and fill the demo form…" required></textarea>
-        <div class="composer-footer">
-          <span>Enter to send · <kbd>⌘.</kbd> panel · <kbd>?</kbd> shortcuts</span>
-          <button class="agent-stop" id="agent-stop" type="button" hidden>Stop</button>
-          <button class="agent-send" id="agent-send" type="submit">Run task</button>
+      <section
+        class="control-drawer"
+        id="control-drawer"
+        role="region"
+        aria-labelledby="control-drawer-title"
+      >
+        <div class="drawer-heading">
+          <div>
+            <p class="eyebrow">Session tools</p>
+            <h2 id="control-drawer-title">Desktop controls</h2>
+          </div>
         </div>
-      </form>
+
+        <div class="tool-actions" aria-label="Desktop tools">
+          <button
+            class="drawer-tool recording-switch"
+            id="recording-toggle"
+            type="button"
+            aria-label="Start screen recording"
+            aria-pressed="false"
+            data-active="false"
+          >
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            <span id="recording-label">Record</span>
+          </button>
+          <button class="drawer-tool" id="fullscreen" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5m13 5h5v-5"/></svg>
+            <span id="fullscreen-label">Fullscreen</span>
+          </button>
+          <button class="drawer-tool drawer-tool-danger" id="discard-recording" type="button" hidden>Discard</button>
+        </div>
+
+        <fieldset class="profile-switch" id="profile-switch" aria-describedby="profile-hint">
+          <legend>Agent speed</legend>
+          <div class="profile-options">
+            <label><input type="radio" name="profile" value="dev" /><span>Dev</span></label>
+            <label><input type="radio" name="profile" value="demo" /><span>Demo</span></label>
+          </div>
+          <p id="profile-hint" role="status"></p>
+        </fieldset>
+
+        <fieldset class="profile-switch" id="takeover-switch" aria-describedby="takeover-hint">
+          <legend>Taking control</legend>
+          <div class="profile-options">
+            <label><input type="radio" name="takeover" value="button" /><span>Button</span></label>
+            <label><input type="radio" name="takeover" value="click" /><span>Click</span></label>
+            <label><input type="radio" name="takeover" value="locked" /><span>Locked</span></label>
+          </div>
+          <p id="takeover-hint" role="status"></p>
+        </fieldset>
+
+        <details class="activity-panel" id="activity-panel">
+          <summary>Live activity stream</summary>
+          <pre id="activity-log" aria-live="polite"></pre>
+        </details>
+
+        <details class="evidence-panel" id="files-panel">
+          <summary>Files</summary>
+          <p class="panel-hint">Drop files anywhere on this page to put them in Downloads, or
+            <button type="button" class="evidence-action" id="file-pick">Choose files</button></p>
+          <input id="file-picker" type="file" multiple hidden>
+          <h3 id="file-folder" tabindex="-1"></h3>
+          <p id="file-status" role="status"></p>
+          <ul id="file-list" aria-labelledby="file-folder"></ul>
+        </details>
+
+        <details class="evidence-panel" id="previews-panel">
+          <summary>Web apps</summary>
+          <p class="panel-hint">Open an app that runs in the desktop in your own browser.</p>
+          <p id="preview-status" role="status"></p>
+          <ul id="preview-list" aria-label="Web apps in the desktop"></ul>
+        </details>
+
+        <details class="evidence-panel" id="evidence-panel">
+          <summary>Recordings and screenshots</summary>
+          <p id="evidence-status" role="status"></p>
+          <button type="button" class="evidence-action" id="evidence-retry" hidden>Try again</button>
+          <ul id="evidence-list"></ul>
+        </details>
+
+        <details class="storage-panel" id="storage-panel">
+          <summary>Disk usage</summary>
+          <p id="storage-status" role="status">Loading disk usage...</p>
+          <dl id="storage-usage"></dl>
+          <div class="tool-actions">
+            <button type="button" class="drawer-tool" id="storage-preview">Preview cleanup</button>
+            <button type="button" class="drawer-tool" id="storage-run">Clean now</button>
+          </div>
+          <pre id="storage-result" hidden></pre>
+        </details>
+
+        <footer class="drawer-footer">
+          <span id="display-meta">1440×900 framebuffer</span>
+        </footer>
+      </section>
     </aside>
     </div>
 
@@ -263,15 +268,25 @@
         <h2 id="shortcuts-title">Keyboard shortcuts</h2>
         <dl class="shortcut-list">
           <div><dt><kbd>T</kbd></dt><dd>Take control</dd></div>
-          <div><dt><kbd>R</kbd></dt><dd>Release control</dd></div>
+          <div><dt><kbd>R</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>Release control</dd></div>
+          <div><dt><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>V</kbd></dt><dd>Copy and paste, shared with your computer</dd></div>
           <div><dt><kbd>Ctrl</kbd>+<kbd>.</kbd></dt><dd>Show or hide sidebar</dd></div>
-          <div><dt><kbd>Ctrl</kbd>+<kbd>,</kbd></dt><dd>Toggle desktop controls</dd></div>
           <div><dt><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></dt><dd>Fullscreen</dd></div>
-          <div><dt>AI</dt><dd>Showcase zoom follows the real desktop pointer</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>Close open panel</dd></div>
         </dl>
         <button class="dialog-action" value="close">Close</button>
       </form>
+    </dialog>
+
+    <dialog id="evidence-dialog" class="evidence-dialog" aria-labelledby="evidence-title">
+      <form method="dialog">
+        <h2 id="evidence-title"></h2>
+        <button class="icon-button" value="close" aria-label="Close preview">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </form>
+      <div id="evidence-stage"></div>
+      <p id="evidence-note" role="status"></p>
     </dialog>
 
     <div id="announcer" class="visually-hidden" aria-live="assertive"></div>

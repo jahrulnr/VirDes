@@ -21,6 +21,9 @@ from desktop.control.tmux_bridge import (
 )
 
 
+WINDOW = [20, 40, 1400, 840]
+
+
 class ValidateUrlTests(unittest.TestCase):
     def test_rejects_missing_and_blank_url(self):
         for request in ({}, {"url": ""}, {"url": "   "}, {"url": 42}):
@@ -173,7 +176,7 @@ class OpenUrlTests(unittest.TestCase):
             patch.object(a11y_service.subprocess, "run", side_effect=fake_run),
             patch.object(a11y_service.time, "sleep"),
         ):
-            result = a11y_service.open_url({"url": "http://127.0.0.1:8077"})
+            result = a11y_service.open_url({"url": "http://127.0.0.1:8077", "window": WINDOW})
 
         command, kwargs = launched[0]
         self.assertEqual(command[0], "chromium")
@@ -191,7 +194,7 @@ class OpenUrlTests(unittest.TestCase):
             patch.object(a11y_service.subprocess, "run", side_effect=fake_run_factory((set(), {4}, {4, 8}))),
             patch.object(a11y_service.time, "sleep"),
         ):
-            result = a11y_service.open_url({"url": "http://example.com"})
+            result = a11y_service.open_url({"url": "http://example.com", "window": WINDOW})
         self.assertEqual(result["windowId"], 8)
 
     def test_reports_launch_failure_when_no_window_appears(self):
@@ -202,7 +205,7 @@ class OpenUrlTests(unittest.TestCase):
             patch.object(a11y_service.time, "monotonic", side_effect=[0, 11]),
         ):
             with self.assertRaises(a11y_service.LaunchError):
-                a11y_service.open_url({"url": "http://example.com"})
+                a11y_service.open_url({"url": "http://example.com", "window": WINDOW})
 
     def test_nonzero_exit_reports_code_and_last_new_log_line(self):
         self.chromium_log.write_bytes(b"noise from an earlier launch\n")
@@ -218,7 +221,7 @@ class OpenUrlTests(unittest.TestCase):
             patch.object(a11y_service.time, "sleep"),
         ):
             with self.assertRaises(a11y_service.LaunchError) as raised:
-                a11y_service.open_url({"url": "http://example.com"})
+                a11y_service.open_url({"url": "http://example.com", "window": WINDOW})
 
         self.assertEqual(
             str(raised.exception),
@@ -235,7 +238,7 @@ class OpenUrlTests(unittest.TestCase):
             patch.object(a11y_service.time, "sleep"),
         ):
             with self.assertRaises(a11y_service.LaunchError) as raised:
-                a11y_service.open_url({"url": "http://example.com"})
+                a11y_service.open_url({"url": "http://example.com", "window": WINDOW})
 
         self.assertEqual(
             str(raised.exception), "chromium exited with code 1: no browser output"
@@ -254,7 +257,7 @@ class OpenUrlTests(unittest.TestCase):
             patch.object(a11y_service.subprocess, "run", side_effect=fake_run),
             patch.object(a11y_service.time, "sleep"),
         ):
-            result = a11y_service.open_url({"url": "http://example.com"})
+            result = a11y_service.open_url({"url": "http://example.com", "window": WINDOW})
 
         self.assertEqual(result["windowId"], 11)
 
@@ -270,18 +273,41 @@ class OpenUrlTests(unittest.TestCase):
             patch.object(a11y_service.time, "monotonic", side_effect=[0, 11]),
         ):
             with self.assertRaises(a11y_service.LaunchError) as raised:
-                a11y_service.open_url({"url": "http://example.com"})
+                a11y_service.open_url({"url": "http://example.com", "window": WINDOW})
 
         self.assertEqual(str(raised.exception), "chromium window did not appear")
 
     def assert_presents_window(self, presented, window_id):
         wanted = [
-            ["xdotool", "windowmove", str(window_id), str(a11y_service.SHOWCASE_WINDOW_LEFT), str(a11y_service.SHOWCASE_WINDOW_TOP)],
-            ["xdotool", "windowsize", str(window_id), str(a11y_service.SHOWCASE_WINDOW_WIDTH), str(a11y_service.SHOWCASE_WINDOW_HEIGHT)],
+            ["xdotool", "windowmove", str(window_id), "20", "40"],
+            ["xdotool", "windowsize", str(window_id), "1400", "840"],
             ["xdotool", "windowactivate", str(window_id)],
         ]
         for command in wanted:
             self.assertIn(command, presented)
+
+    def test_place_browser_moves_the_open_window_without_raising_it(self):
+        commands = []
+        with (
+            patch.object(a11y_service, "_frontmost_chromium_window", side_effect=[9, None]),
+            patch.object(
+                a11y_service.subprocess, "run", side_effect=lambda c, **k: commands.append(c)
+            ),
+        ):
+            self.assertEqual(a11y_service.place_browser({"window": WINDOW}), {"moved": True})
+            self.assertEqual(a11y_service.place_browser({"window": WINDOW}), {"moved": False})
+        self.assertEqual(
+            commands,
+            [
+                ["xdotool", "windowmove", "9", "20", "40"],
+                ["xdotool", "windowsize", "9", "1400", "840"],
+            ],
+        )
+
+    def test_a_window_must_be_four_pixel_values(self):
+        for window in (None, [1, 2, 3], [0, 0, 10, -1], [0, 0, "10", 10], [0, 0, 10, True], [0, 0, 99999, 9]):
+            with self.assertRaises(ValueError):
+                a11y_service.place_browser({"window": window})
 
     def test_reuses_frontmost_window_as_a_tab(self):
         launched = []
@@ -298,7 +324,7 @@ class OpenUrlTests(unittest.TestCase):
             patch.object(a11y_service.subprocess, "run", side_effect=fake_run),
             patch.object(a11y_service.time, "sleep"),
         ):
-            result = a11y_service.open_url({"url": "http://127.0.0.1:8077"})
+            result = a11y_service.open_url({"url": "http://127.0.0.1:8077", "window": WINDOW})
 
         command, _kwargs = launched[0]
         self.assertEqual(command, ["chromium", "http://127.0.0.1:8077"])
@@ -329,7 +355,7 @@ class OpenUrlTests(unittest.TestCase):
             patch.object(a11y_service.subprocess, "run", side_effect=fake_run),
             patch.object(a11y_service.time, "sleep"),
         ):
-            result = a11y_service.open_url({"url": "http://example.com"})
+            result = a11y_service.open_url({"url": "http://example.com", "window": WINDOW})
 
         command, _kwargs = launched[0]
         self.assertEqual(command, ["chromium", "http://example.com"])
@@ -373,7 +399,7 @@ class BrowserStatusTests(unittest.TestCase):
             patch.object(a11y_service.time, "sleep"),
         ):
             with self.assertRaises(a11y_service.LaunchError):
-                a11y_service.open_url({"url": "http://example.com"})
+                a11y_service.open_url({"url": "http://example.com", "window": WINDOW})
         self.assertEqual(self.status(), "failed")
 
     def test_successful_launch_marks_ready(self):
@@ -390,7 +416,7 @@ class BrowserStatusTests(unittest.TestCase):
             ),
             patch.object(a11y_service.time, "sleep"),
         ):
-            result = a11y_service.open_url({"url": "http://example.com"})
+            result = a11y_service.open_url({"url": "http://example.com", "window": WINDOW})
         self.assertEqual(result["windowId"], 21)
         self.assertEqual(self.status(), "ready")
 
@@ -410,9 +436,9 @@ class BrowserStatusTests(unittest.TestCase):
             patch.object(a11y_service.time, "sleep"),
         ):
             with self.assertRaises(a11y_service.LaunchError):
-                a11y_service.open_url({"url": "http://example.com"})
+                a11y_service.open_url({"url": "http://example.com", "window": WINDOW})
             self.assertEqual(self.status(), "failed")
-            result = a11y_service.open_url({"url": "http://example.com"})
+            result = a11y_service.open_url({"url": "http://example.com", "window": WINDOW})
         self.assertEqual(result["windowId"], 22)
         self.assertEqual(self.status(), "ready")
 
@@ -437,7 +463,7 @@ class SessionHandlerTests(unittest.TestCase):
         return json.loads(handler.wfile.getvalue())
 
     def request_line(self, url: str) -> bytes:
-        return (json.dumps({"op": "open_url", "url": url}) + "\n").encode()
+        return (json.dumps({"op": "open_url", "url": url, "window": WINDOW}) + "\n").encode()
 
     def test_open_url_request_at_the_url_limit_reaches_validation(self):
         url = "http://127.0.0.1/" + "a" * (a11y_service.MAX_URL_LENGTH - 17)
@@ -503,9 +529,21 @@ class SessionHandlerTests(unittest.TestCase):
         response = json.loads(handler.wfile.getvalue())
         self.assertFalse(response["ok"])
         self.assertEqual(response["error"]["code"], "VALIDATION")
+        handler.rfile = io.BytesIO(b'{"op":"clipboard_write","text":"' + b"a" * (1024 * 1024))
+        handler.handle()
         self.assertLessEqual(
-            handler.rfile.tell(), a11y_service.MAX_REQUEST_BYTES + 1
+            handler.rfile.tell(), a11y_service.MAX_CLIPBOARD_REQUEST_BYTES + 1
         )
+
+    def test_clipboard_text_may_be_longer_than_other_requests(self):
+        text = "\u0001" * a11y_service.MAX_CLIPBOARD_BYTES
+        with patch.object(a11y_service, "_clipboard") as clipboard:
+            clipboard.write.return_value = {"version": "v"}
+            response = self.run_handler(
+                json.dumps({"op": "clipboard_write", "text": text}).encode() + b"\n"
+            )
+        self.assertEqual(response, {"ok": True, "data": {"version": "v"}})
+        clipboard.write.assert_called_once_with(text)
 
     def test_browser_status_op_returns_adapter_state(self):
         with patch.object(a11y_service, "_browser_state", "failed"):
@@ -616,7 +654,7 @@ class AdapterConcurrencyTests(unittest.TestCase):
             snap_thread, snap_result = self.request_async({"op": "snapshot"})
             self.assertTrue(snapshot_entered.wait(timeout=5))
             open_thread, open_result = self.request_async(
-                {"op": "open_url", "url": "http://example.com"}
+                {"op": "open_url", "url": "http://example.com", "window": WINDOW}
             )
             # The launch must still be queued behind the snapshot.
             self.assertFalse(open_entered.wait(timeout=0.3))
@@ -664,7 +702,7 @@ class AdapterConcurrencyTests(unittest.TestCase):
 
         with self.open_url_success_patches(frontmost):
             open_thread, open_result = self.request_async(
-                {"op": "open_url", "url": "http://example.com"}
+                {"op": "open_url", "url": "http://example.com", "window": WINDOW}
             )
             self.assertTrue(open_entered.wait(timeout=5))
             status = self.request({"op": "browser_status"}, timeout=5)
@@ -691,11 +729,11 @@ class AdapterConcurrencyTests(unittest.TestCase):
 
         with self.open_url_success_patches(frontmost):
             first_thread, first_result = self.request_async(
-                {"op": "open_url", "url": "http://example.com"}
+                {"op": "open_url", "url": "http://example.com", "window": WINDOW}
             )
             self.assertTrue(first_entered.wait(timeout=5))
             second_thread, second_result = self.request_async(
-                {"op": "open_url", "url": "http://example.com/2"}
+                {"op": "open_url", "url": "http://example.com/2", "window": WINDOW}
             )
             self.assertFalse(second_entered.wait(timeout=0.3))
             release.set()
@@ -784,7 +822,7 @@ class AdapterConcurrencyTests(unittest.TestCase):
             )
             self.assertTrue(terminal_entered.wait(timeout=5))
             opened = self.request(
-                {"op": "open_url", "url": "http://example.com"}, timeout=5
+                {"op": "open_url", "url": "http://example.com", "window": WINDOW}, timeout=5
             )
             terminal_release.set()
             terminal_thread.join(timeout=5)

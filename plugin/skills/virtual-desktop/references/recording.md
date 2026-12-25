@@ -12,7 +12,17 @@ video that shows an app to other people, follow the `app-demo` skill.
    `DISCARD_RECORDING` throws the take away.
 4. `REVIEW` returns one picture with frames of the video. Look at it before you hand the
    video over.
-5. The MP4 is in `~/Downloads/recordings`. Tell the user the path.
+5. Hand it over. The user cannot open a path inside the desktop, so download the file:
+   `GET <address of the MCP server><downloadPath>` with the same bearer token, for example
+   `curl -H "Authorization: Bearer $TOKEN" -o demo.mp4 http://127.0.0.1:8091/api/v1/recordings/<name>`.
+   Without a way to download, tell the user to open **Recordings and screenshots** in the
+   sidebar of the desktop page.
+
+While a recording runs, `computer` types and moves at a pace that a viewer can follow, so
+the same steps take longer than before it. One long `type` can take up to a minute.
+
+`LIST` shows the saved recordings and screenshots with their `downloadPath`. The oldest
+are removed when all of them together pass a size limit, so download what matters.
 
 The video needs no editing. The camera is planned after the take: it zooms in where you
 work and holds still. Pauses while you think are left out, so do not rush. Time in which

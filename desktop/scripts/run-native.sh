@@ -1,8 +1,7 @@
 #!/bin/sh
 # Temporary host runtime for environments without Docker.
 # Starts an isolated Xvfb :99 desktop so it does not attach to an existing
-# session such as Cloud Agent TigerVNC on :1. Coddy, the install broker, and
-# Selkies are skipped.
+# session such as Cloud Agent TigerVNC on :1. The install broker is skipped.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
@@ -12,16 +11,16 @@ export DISPLAY=":${DISPLAY_NUM}"
 export WIDTH=${WIDTH:-1440}
 export HEIGHT=${HEIGHT:-900}
 export RELAY_NATIVE=1
-export RELAY_STREAMING=vnc
 export RELAY_DESKTOP_USER=${RELAY_DESKTOP_USER:-$(id -un)}
 export RELAY_DESKTOP_HOME=${RELAY_DESKTOP_HOME:-${HOME:-/tmp}}
 export RELAY_RECORDING_DIR=${RELAY_RECORDING_DIR:-$RUNTIME/recordings}
+export RELAY_SCREENSHOT_DIR=${RELAY_SCREENSHOT_DIR:-$RUNTIME/screenshots}
 export RELAY_TMUX_SOCKET_DIR=${RELAY_TMUX_SOCKET_DIR:-$RUNTIME/tmux}
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-$RUNTIME/xdg}
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
 export VNC_PASSWORD=${VNC_PASSWORD:-testtest}
 export CONTROL_TOKEN=${CONTROL_TOKEN:-test-control-token}
-export CODDY_HTTP_TOKEN=${CODDY_HTTP_TOKEN:-test-coddy-http-token-change-me}
+export MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:-test-mcp-auth-token-change-me}
 
 HTTP_PORT=${RELAY_HTTP_PORT:-8080}
 CONTROL_PORT=${RELAY_CONTROL_PORT:-8000}
@@ -101,6 +100,7 @@ install_packages() {
   need_cmd nginx || missing="$missing nginx"
   need_cmd scrot || missing="$missing scrot"
   need_cmd xdpyinfo || missing="$missing x11-utils"
+  need_cmd xclip || missing="$missing xclip"
   need_cmd xdotool || missing="$missing xdotool"
   need_cmd ffmpeg || missing="$missing ffmpeg"
   need_cmd tmux || missing="$missing tmux"
@@ -131,9 +131,11 @@ detect_novnc() {
 
 render_nginx() {
   detect_novnc
+  python3 -I "$ROOT/desktop/control/embed.py" nginx-maps > "$RUNTIME/embed.conf"
   sed \
     -e "s|@@PID_FILE@@|$RUNTIME/nginx.pid|g" \
     -e "s|@@LOG_DIR@@|$LOG_DIR|g" \
+    -e "s|@@EMBED_CONF@@|$RUNTIME/embed.conf|g" \
     -e "s|@@LISTEN@@|$LISTEN|g" \
     -e "s|@@CONTROL_PORT@@|$CONTROL_PORT|g" \
     -e "s|@@WEBSOCKIFY_PORT@@|$WEBSOCKIFY_PORT|g" \
@@ -175,7 +177,7 @@ cmd_start() {
   install_packages
   mkdir -p \
     "$RUNTIME" "$LOG_DIR" "$PID_DIR" "$XDG_RUNTIME_DIR" \
-    "$RELAY_RECORDING_DIR" "$RELAY_TMUX_SOCKET_DIR" \
+    "$RELAY_RECORDING_DIR" "$RELAY_SCREENSHOT_DIR" "$RELAY_TMUX_SOCKET_DIR" \
     "$RELAY_DESKTOP_HOME/Downloads" "$RUNTIME/run" \
     "$LOG_DIR/nginx-body" "$LOG_DIR/nginx-proxy" \
     "$LOG_DIR/nginx-fastcgi" "$LOG_DIR/nginx-uwsgi" "$LOG_DIR/nginx-scgi"
@@ -205,7 +207,7 @@ cmd_start() {
       -display "$DISPLAY" \
       -rfbauth "$RUNTIME/run/vnc.pass" \
       -rfbport "$VNC_PORT" \
-      -localhost -forever -shared -repeat -wait 10 -defer 10 \
+      -localhost -forever -shared -nosel -repeat -wait 10 -defer 10 \
       -nocursorshape -cursor most
   fi
 
@@ -224,11 +226,14 @@ cmd_start() {
       WIDTH="$WIDTH" \
       HEIGHT="$HEIGHT" \
       RELAY_NATIVE=1 \
-      RELAY_STREAMING=vnc \
+      RELAY_EMBED_ORIGINS="${RELAY_EMBED_ORIGINS:-}" \
+      RELAY_PROFILE="${RELAY_PROFILE:-dev}" \
+      RELAY_TAKEOVER="${RELAY_TAKEOVER:-button}" \
       RELAY_CONTROL_IDLE_SECONDS="${RELAY_CONTROL_IDLE_SECONDS:-}" \
       RELAY_DESKTOP_USER="$RELAY_DESKTOP_USER" \
       RELAY_DESKTOP_HOME="$RELAY_DESKTOP_HOME" \
       RELAY_RECORDING_DIR="$RELAY_RECORDING_DIR" \
+      RELAY_SCREENSHOT_DIR="$RELAY_SCREENSHOT_DIR" \
       RELAY_TMUX_SOCKET_DIR="$RELAY_TMUX_SOCKET_DIR" \
       XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
       PYTHONPATH="$ROOT" \
@@ -255,6 +260,8 @@ cmd_start() {
       RELAY_OPERATOR_TOKEN="$CONTROL_TOKEN" \
       RELAY_AGENT_ID=native-agent \
       LISTEN_ADDR="127.0.0.1:${MCP_PORT}" \
+      RELAY_MCP_EXTERNAL_LISTEN="127.0.0.1:${RELAY_MCP_EXTERNAL_PORT:-8091}" \
+      RELAY_MCP_TOKEN="$MCP_AUTH_TOKEN" \
       "$mcp_bin"
   fi
 

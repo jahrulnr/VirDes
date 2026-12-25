@@ -19,11 +19,11 @@ test("lease expiry warning is not rendered", () => {
 
 test("session chrome lives in the sidebar while take-control stays centered", () => {
   const stage = markup.match(/<main\b[\s\S]*?<\/main>/)?.[0] || "";
-  const sidebar = markup.match(/<aside\b[\s\S]*?class="agent-drawer"[\s\S]*?<\/aside>/)?.[0] || "";
+  const sidebar = markup.match(/<aside\b[\s\S]*?class="sidebar"[\s\S]*?<\/aside>/)?.[0] || "";
 
   assert.match(stage, /class="control-pill take-control"/);
   assert.doesNotMatch(stage, /mode-banner|lease-card|showcase-zoom-status|control-drawer/);
-  assert.match(markup, /class="sidebar-session"/);
+  assert.match(markup, /class="sidebar-session-heading"/);
   assert.match(markup, /class="lease-card"/);
   assert.match(markup, /class="sidebar-reopen"/);
   assert.match(sidebar, /id="control-drawer"/);
@@ -33,6 +33,21 @@ test("session chrome lives in the sidebar while take-control stays centered", ()
   assert.match(ruleBody(".take-control"), /transform:\s*translate\(-50%,\s*-50%\)/);
 });
 
+test("the agent panel is gone and tools are always visible", () => {
+  for (const gone of [
+    "agent-drawer", "agent-form", "agent-prompt", "agent-transcript",
+    "agent-status", "permission-card", "agent-composer", "new-agent-session",
+    "open-tools", "close-tools", "data-agent-open",
+  ]) {
+    assert.doesNotMatch(markup, new RegExp(gone));
+    assert.doesNotMatch(app, new RegExp(gone));
+  }
+  assert.doesNotMatch(styles, /\.agent-|\.permission-|\.composer-footer/);
+  assert.match(markup, /id="sidebar"/);
+  assert.match(markup, /data-sidebar-open="true"/);
+  assert.doesNotMatch(markup, /hidden[^>]*id="control-drawer"|id="control-drawer"[^>]*hidden/);
+});
+
 test("sidebar stays quiet and keeps only actionable session chrome", () => {
   assert.doesNotMatch(markup, /connection-chip|mode-banner|lease-countdown|showcase-zoom-status/);
   assert.doesNotMatch(styles, /\.connection-chip|\.mode-banner|\.sidebar-zoom-status/);
@@ -40,18 +55,19 @@ test("sidebar stays quiet and keeps only actionable session chrome", () => {
   assert.match(ruleBody(".control-drawer"), /position:\s*static/);
   assert.match(ruleBody(".release-control"), /position:\s*static/);
   assert.match(ruleBody(".sidebar-reopen"), /display:\s*flex/);
-  assert.match(styles, /@media\s*\(max-width:\s*860px\)[\s\S]*\.agent-drawer\s*\{[\s\S]*display:\s*flex/);
+  assert.match(styles, /@media\s*\(max-width:\s*860px\)[\s\S]*\.sidebar\s*\{[^}]*max-height:\s*42dvh/);
   assert.match(styles, /@media\s*\(max-width:\s*860px\)[\s\S]*overflow-y:\s*auto/);
   assert.doesNotMatch(ruleBody(".control-drawer"), /z-index\s*:/);
   assert.doesNotMatch(styles, /\.take-control\s*\{[^}]*bottom:/);
 });
 
 test("sidebar exposes matching collapse and expand controls", () => {
-  assert.match(markup, /id="collapse-agent"[\s\S]*aria-controls="agent-drawer"[\s\S]*aria-expanded="true"[\s\S]*aria-label="Collapse sidebar"/);
-  assert.match(markup, /id="open-agent"[\s\S]*aria-label="Expand sidebar"/);
-  assert.doesNotMatch(markup, /id="close-agent"|Hide Coddy operator/);
-  assert.match(app, /collapseAgent\.addEventListener\("click", \(\) => toggleAgent\(false\)\)/);
-  assert.match(app, /collapseAgent\.setAttribute\("aria-expanded", String\(next\)\)/);
+  assert.match(markup, /id="collapse-sidebar"[\s\S]*aria-controls="sidebar"[\s\S]*aria-expanded="true"[\s\S]*aria-label="Hide sidebar"/);
+  assert.match(markup, /id="open-sidebar"[\s\S]*aria-label="Show sidebar"/);
+  assert.doesNotMatch(markup, /id="close-sidebar"/);
+  assert.match(app, /collapseSidebar\.addEventListener\("click", \(\) => toggleSidebar\(false\)\)/);
+  assert.match(app, /collapseSidebar\.setAttribute\("aria-expanded", String\(next\)\)/);
+  assert.match(app, /localStorage\.setItem\("relay\.sidebar"/);
 });
 
 test("desktop controls use one recording switch and hide discard until recording starts", () => {
@@ -78,7 +94,6 @@ test("showcase camera follows AI events without a user or agent zoom control", (
   assert.match(app, /event\.kind !== "showcase\.camera"/);
   assert.match(app, /document\.body\.dataset\.owner === "human-self"/);
   assert.match(app, /let desktopZoom = SHOWCASE_IDLE_ZOOM/);
-  assert.match(app, /SHOWCASE_ACTIVE_ZOOM/);
   assert.match(app, /CAMERA_IDLE_TIMEOUT_MS/);
   assert.match(app, /surface\.animate\(/);
   assert.match(app, /CAMERA_TRANSITION_MS/);
@@ -86,10 +101,10 @@ test("showcase camera follows AI events without a user or agent zoom control", (
   assert.doesNotMatch(app, /showcase_zoom|event\.kind !== "showcase\.zoom"/);
   assert.doesNotMatch(markup, /id="zoom-(out|reset|in)"/);
   assert.match(styles, /\[hidden\]\s*\{[^}]*display:\s*none\s*!important/);
-  assert.match(styles, /\.desktop-viewport canvas,[\s\S]*\.desktop-viewport \.selkies-frame\s*\{[^}]*transform:\s*scale\(var\(--desktop-zoom,\s*1\)\)/s);
+  assert.match(styles, /\.desktop-viewport canvas\s*\{[^}]*transform:\s*scale\(var\(--desktop-zoom,\s*1\)\)/s);
   assert.match(styles, /transform-origin:\s*var\(--desktop-zoom-origin-x,\s*50%\)\s+var\(--desktop-zoom-origin-y,\s*50%\)/);
   assert.doesNotMatch(styles, /transform-origin\s+240ms/);
-  assert.match(styles, /\.desktop-viewport canvas,[\s\S]*transition:\s*transform\s+240ms\s+cubic-bezier\(\.3333,\s*1,\s*\.6667,\s*1\)/);
+  assert.match(styles, /\.desktop-viewport canvas\s*\{[^}]*transition:\s*transform\s+240ms\s+cubic-bezier\(\.3333,\s*1,\s*\.6667,\s*1\)/s);
   assert.match(styles, /prefers-reduced-motion:\s*reduce/);
   assert.match(app, /prefers-reduced-motion:\s*reduce/);
 });
@@ -105,6 +120,15 @@ test("the keyboard field exists, starts disabled, and counts as activity", () =>
   assert.match(field, /inputmode="none"/);
   assert.match(field, /aria-label="[^"]+"/);
   assert.match(app, /desktopKeyboard\.disabled = !isOurs/);
-  assert.match(app, /rfb\.focus = \(\) => desktopKeyboard\.focus/);
+  assert.match(app, /stream\.focus = \(\) => desktopKeyboard\.focus/);
   assert.match(app, /\["keydown", "input", "pointerdown", "wheel"\]/);
+});
+
+test("a dropped stream reconnects by itself and keeps control and sign-in", () => {
+  const body = app.match(/function connect\(\) \{[\s\S]*?\n\}\n/)?.[0] || "";
+  assert.match(body, /if \(stream !== rfb\) return;/);
+  assert.match(body, /reconnectTimer = setTimeout\(connect, 2000\)/);
+  assert.doesNotMatch(body, /detail\.clean/);
+  assert.match(body, /sendCredentials\(\{ password: humanToken \}\)/);
+  assert.match(body, /viewOnly = document\.body\.dataset\.owner !== "human-self"/);
 });

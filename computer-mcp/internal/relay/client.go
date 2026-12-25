@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,11 +35,26 @@ type Action struct {
 	State      string   `json:"state,omitempty"`
 	Count      int      `json:"count,omitempty"`
 	Text       string   `json:"text,omitempty"`
+	DelayMS    int      `json:"delayMs,omitempty"`
 	Keys       []string `json:"keys,omitempty"`
 	Key        string   `json:"key,omitempty"`
 	DurationMS int      `json:"durationMs,omitempty"`
 	Delta      int      `json:"delta,omitempty"`
 	Direction  string   `json:"direction,omitempty"`
+}
+
+// MarshalJSON keeps x and y of a move even when they are 0: the left and top
+// edges of the desktop are ordinary targets.
+func (a Action) MarshalJSON() ([]byte, error) {
+	type plain Action
+	if a.Type != "move" {
+		return json.Marshal(plain(a))
+	}
+	return json.Marshal(struct {
+		plain
+		X int `json:"x"`
+		Y int `json:"y"`
+	}{plain(a), a.X, a.Y})
 }
 
 type CursorPosition struct {
@@ -71,6 +87,31 @@ func NewClient(baseURL, token string, client *http.Client) (*Client, error) {
 	return &Client{baseURL: parsed.String(), token: token, http: client}, nil
 }
 
+// Pace is how fast agent input runs now. The desktop decides it from the active
+// profile; the values live in desktop/control/profiles.py.
+type Pace struct {
+	CharacterMS int `json:"characterMs"`
+	TextMaxMS   int `json:"textMaxMs"`
+	TextChunk   int `json:"textChunk"`
+	SettleMS    int `json:"settleMs"`
+	MoveSteps   int `json:"moveSteps"`
+	MoveDelayMS int `json:"moveDelayMs"`
+}
+
+func (c *Client) Pace(ctx context.Context) (Pace, error) {
+	var document struct {
+		Pace Pace `json:"pace"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/profile", nil, &document); err != nil {
+		return Pace{}, err
+	}
+	pace := document.Pace
+	if min(pace.CharacterMS, pace.TextMaxMS, pace.TextChunk, pace.SettleMS, pace.MoveSteps, pace.MoveDelayMS) < 1 {
+		return Pace{}, errors.New("desktop returned an invalid input pace")
+	}
+	return pace, nil
+}
+
 func (c *Client) Claim(ctx context.Context, agentID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/control/agent/claim", map[string]any{"agentId": agentID}, nil)
 }
@@ -87,6 +128,12 @@ func (c *Client) Apply(ctx context.Context, agentID string, actions []Action) er
 	if err := c.Claim(ctx, agentID); err != nil {
 		return err
 	}
+	return c.Continue(ctx, agentID, actions)
+}
+
+// Continue sends input under the lease of an earlier Apply. The desktop answers
+// with a conflict when that lease is gone, even if nobody holds one now.
+func (c *Client) Continue(ctx context.Context, agentID string, actions []Action) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/input", map[string]any{
 		"agentId": agentID,
 		"actions": actions,
@@ -115,8 +162,26 @@ func (c *Client) Screenshot(ctx context.Context) ([]byte, error) {
 	return image, nil
 }
 
-func (c *Client) Accessibility(ctx context.Context) ([]byte, error) {
-	response, err := c.request(ctx, http.MethodGet, "/api/v1/accessibility", nil)
+// UIElement is the live pointer target POST /api/v1/ui/resolve reports for
+// a ui_inspect ref: where to click and whether the element moved since the
+// observation.
+type UIElement struct {
+	Ref   string `json:"ref"`
+	Role  string `json:"role"`
+	Name  string `json:"name"`
+	X     int    `json:"x"`
+	Y     int    `json:"y"`
+	Moved bool   `json:"moved"`
+}
+
+// ObserveUI asks the desktop session for the compact ui_inspect outline.
+// An empty window observes every window; "active" selects the X-active one.
+func (c *Client) ObserveUI(ctx context.Context, window string) ([]byte, error) {
+	body := map[string]any{}
+	if window != "" {
+		body["window"] = window
+	}
+	response, err := c.request(ctx, http.MethodPost, "/api/v1/ui/observe", body)
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +190,31 @@ func (c *Client) Accessibility(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	return readLimited(response.Body, maxResponseBytes)
+}
+
+// ResolveUI re-validates a ui_inspect ref against the live tree and returns
+// the element's current click point. A 410 means the ref went stale: the
+// returned error carries only the desktop's message so callers can pass it
+// on without the API envelope.
+func (c *Client) ResolveUI(ctx context.Context, ref string) (UIElement, error) {
+	var element UIElement
+	response, err := c.request(ctx, http.MethodPost, "/api/v1/ui/resolve", map[string]any{"ref": ref})
+	if err != nil {
+		return element, err
+	}
+	defer response.Body.Close()
+	if err := responseError(response); err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusGone {
+			return element, errors.New(apiErr.Message)
+		}
+		return element, err
+	}
+	decoder := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes+1))
+	if err := decoder.Decode(&element); err != nil {
+		return element, fmt.Errorf("decode Relay response: %w", err)
+	}
+	return element, nil
 }
 
 func (c *Client) Cursor(ctx context.Context) (CursorPosition, error) {
@@ -151,6 +241,8 @@ func (c *Client) ControlState(ctx context.Context) ([]byte, error) {
 type LeaseState struct {
 	Owner   string `json:"owner"`
 	OwnerID string `json:"ownerId"`
+	// Takeovers counts how often a person took control since the desktop started.
+	Takeovers int `json:"takeovers"`
 }
 
 // Lease reads the authoritative control-lease state without mutating it.
@@ -174,14 +266,31 @@ func (c *Client) RecordingState(ctx context.Context) ([]byte, error) {
 	return readLimited(response.Body, maxResponseBytes)
 }
 
-// ScreenshotFile downloads a screenshot previously persisted under the
-// relay screenshots directory (POST /api/v1/screenshot/save returns its name
-// and downloadPath).
-func (c *Client) ScreenshotFile(ctx context.Context, name string) ([]byte, error) {
-	if name == "" || strings.ContainsAny(name, "/\\") || name == "." || name == ".." {
-		return nil, fmt.Errorf("invalid screenshot name %q", name)
-	}
-	response, err := c.request(ctx, http.MethodGet, "/api/v1/screenshots/"+name, nil)
+// Handoff is the agent's request that a person takes over.
+type Handoff struct {
+	Status      string `json:"status"`
+	Reason      string `json:"reason"`
+	Note        string `json:"note"`
+	ExpiresInMs int64  `json:"expiresInMs"`
+}
+
+// AskHuman opens a request, or continues the one with the same reason.
+func (c *Client) AskHuman(ctx context.Context, agentID, reason string) (Handoff, error) {
+	var state Handoff
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/handoff", map[string]any{"agentId": agentID, "reason": reason}, &state)
+	return state, err
+}
+
+// Handoff reads the current or last request.
+func (c *Client) Handoff(ctx context.Context) (Handoff, error) {
+	var state Handoff
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/handoff", nil, &state)
+	return state, err
+}
+
+// Evidence lists the saved recordings and screenshots, newest first.
+func (c *Client) Evidence(ctx context.Context) ([]byte, error) {
+	response, err := c.request(ctx, http.MethodGet, "/api/v1/evidence", nil)
 	if err != nil {
 		return nil, err
 	}

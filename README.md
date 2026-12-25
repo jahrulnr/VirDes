@@ -1,7 +1,7 @@
-# Relay AI Desktop + Coddy Agent
+# Relay AI Desktop
 
-One Linux desktop, shared by a human and an AI operator, packaged as one
-ready-to-run Docker container with Coddy and an OpenAI-compatible model gateway.
+One Linux desktop, shared by a human and an AI agent, packaged as one Docker
+container. Bring your own agent: anything that speaks MCP can drive it.
 
 ![Relay AI Desktop in observer mode, with a real Linux cursor and Take control button](docs/assets/relay-desktop.png)
 
@@ -23,29 +23,28 @@ audience needs to see what the agent sees—and step in when judgment matters.
   observer mode.
 - Human-like AI pointer motion with friction-style acceleration/deceleration and
   interruptible, character-paced text entry.
-- Hybrid agent grounding: bounded AT-SPI accessibility snapshots plus PNG
-  screenshots for visual or canvas-based interfaces.
+- Hybrid agent grounding: a short list of on-screen controls that the agent can aim at by
+  reference, plus PNG screenshots for visual or canvas-based interfaces.
 - Validated XTEST mouse and keyboard input; no arbitrary shell endpoint.
 - Chromium, Terminal, and Files included, with one command, `relay-install`, for
   languages, Debian packages, and local `.deb` files such as Electron apps.
 - Headed Playwright MCP controlling the same visible Chromium profile, with
-  browser DOM, console, and network debugging available to Coddy.
+  browser DOM, console, and network debugging available to the agent.
 - A calm local `index.html` start page in Chromium, with the empty bookmarks bar
   hidden so the browser opens ready for work.
+- Drop files on the page to put them in the desktop's Downloads, and download files from it.
+- Open a dev server that runs in the desktop in your own browser, with hot reload.
 - A quiet stage with only centered **Take control**; the lease, tools, and
-  activity live in a sidebar, while an automatic 200% showcase camera follows
-  AI pointer movement, clicks, drags, and button actions, but not scrolling,
-  without adding another agent tool.
+  activity live in a sidebar.
+- Two profiles in one image: `dev` for fast daily work, and `demo` for people who watch,
+  with slower input and a live view that zooms in on the agent's pointer.
 - Screen recordings that need no editing: the camera is planned after the take, holds
   still on what matters, and pauses in which nothing happens are left out.
 - A shared `~/workspace` the human can browse, with opt-in persistence for
-  home, recorded installs, and Coddy conversations.
+  home and recorded installs.
 - A [plugin](plugin/README.md) for NusaShell, Claude Code, and Codex that brings the
   MCP connection and the `virtual-desktop` and `app-demo` skills, plus a `relayctl` client for scripts.
-- A pinned [Coddy Agent](https://github.com/coddy-project/coddy-agent) Go binary,
-  optional persistent conversations, and a first-party Go MCP computer server.
-- A tablet/desktop Coddy flight-recorder panel with task streaming, tool
-  activity, stop controls, and explicit permission decisions.
+- A first-party Go MCP computer server. Relay itself needs no model or API key.
 
 ## Development tools
 
@@ -60,50 +59,53 @@ Anything else is one command away; see
 
 ## Quick start
 
-You need Docker Engine with Compose, an OpenAI-compatible API key, and roughly
-3 GB of image space.
+You need Docker Engine with Compose, roughly 3 GB of disk space, and an agent that
+supports MCP, such as NusaShell, Claude Code, or Codex.
+
+**1. Start the desktop**
 
 ```bash
 git clone https://github.com/jahrulnr/virtual-desktop.git
 cd virtual-desktop
-cp .env.example .env
-# Edit OPENAI_API_KEY and, when needed, OPENAI_BASE_URL / OPENAI_MODEL.
 docker compose up -d --build
 ```
 
 Open <http://127.0.0.1:3000>, enter the local VNC password `testtest`, and click
-**Open desktop**. The browser begins in observer mode; click **Take control** only
-when you want keyboard and pointer events to enter the desktop.
+**Open desktop**. You start as an observer. Click **Take control** only when you want
+your keyboard and pointer to enter the desktop.
 
-Open the **C** button to give Coddy an outcome. Clicking **Run task** explicitly
-releases your human lease, then Coddy observes and operates the same desktop. The
-human can still preempt it at any moment with **Take control**.
+**2. Connect your agent**
 
-OpenRouter is one supported example:
+Install the [plugin](plugin/README.md), which brings the MCP connection and the working
+rules. Any other MCP client can connect by hand:
 
-```dotenv
-OPENAI_BASE_URL=https://openrouter.ai/api/v1
-OPENAI_API_KEY=sk-or-v1-replace-me
-OPENAI_MODEL=openai/gpt-4o
-```
+| | |
+| --- | --- |
+| Desktop tools | `http://127.0.0.1:8091/mcp` |
+| Browser tools | `http://127.0.0.1:8091/playwright/mcp` |
+| Transport | Streamable HTTP |
+| Header | `Authorization: Bearer <MCP_AUTH_TOKEN>` |
 
-Any gateway that implements the OpenAI chat-completions contract can be used. A
-multimodal model is strongly recommended because inaccessible canvas and Electron
-surfaces require screenshots.
+The local default for `MCP_AUTH_TOKEN` is in [`.env.example`](.env.example). Use a
+model that can read images: canvas and many Electron surfaces only show in screenshots.
 
-The included VNC, control, and Coddy credentials are predictable local fixtures.
-The port is bound to loopback. Override them in `.env` when you want your own
-values:
+**3. Give it a task**
+
+For example: "In the Relay desktop, open example.com and take a screenshot." Watch it
+work in the browser page, and press **Take control** at any moment to stop it.
+
+The included passwords and tokens are predictable, and the ports are bound to loopback.
+Set your own values in `.env` before you change either:
 
 ```bash
-VNC_PASSWORD='replace-with-at-least-8-characters' \
-CONTROL_TOKEN='replace-with-at-least-32-random-characters' \
-CODDY_HTTP_TOKEN='replace-with-at-least-32-random-characters' \
-docker compose up -d --build
+cp .env.example .env
+# Edit VNC_PASSWORD, CONTROL_TOKEN, and MCP_AUTH_TOKEN.
+docker compose up -d
 ```
 
 Relay rejects a VNC password shorter than 8 characters and an operator token
-shorter than 12. Neither value is printed in the container logs.
+shorter than 12, and the MCP listener needs a token of at least 16. None is printed in
+the container logs.
 
 ## Control handoff
 
@@ -113,57 +115,77 @@ changes who may send input, not which desktop they are connected to.
 1. The browser opens view-only behind a transparent input shield. Its ordinary
    browser cursor remains visible and cannot accidentally reach noVNC.
 2. An AI claims a short lease and sends bounded input through the control API.
-3. Clicking the centered **Take control** button (or pressing `Alt+Shift+C`)
-   preempts that AI lease, stops an in-flight Coddy turn, removes the shield,
-   and lets noVNC capture the human pointer, keyboard, and clipboard. Lease
-   details and the rest of the session chrome stay in the sidebar.
-4. Clicking **Release** or pressing `Alt+Shift+C` again returns the browser to
-   observer mode. The AI can claim a fresh lease and continue from the exact same
-   screen.
+3. Clicking the centered **Take control** button (or pressing `T`) preempts that AI
+   lease, removes the shield, and lets noVNC capture the human pointer, keyboard, and
+   clipboard. Lease details and tools stay in the sidebar.
+   **Taking control** in the sidebar changes this: *Click* takes control with a click
+   anywhere on the screen, and *Locked* keeps everybody out of a demo until you unlock it.
+4. Clicking **Release control** (or pressing `Ctrl+Shift+Enter`, also while the
+   desktop has the keyboard) returns the browser to observer mode. The AI can claim a fresh lease and
+   continue from the exact same screen.
+
+The agent can also ask you to take over, for example to sign in. The page then shows what it
+needs below **Take control**. Take control, do that step, and release control, with a note
+if you like; or choose **Decline**.
 
 If you take control and then leave the page unused for five minutes, Relay warns you
 and gives control back to the agent. Set `RELAY_CONTROL_IDLE_SECONDS` to change the
 time, or to `0` to keep control until you release it.
 
+Saved recordings and screenshots are listed under **Recordings and screenshots** in the
+sidebar, to view or download. All of them together may take 4 GB; after that the oldest
+are removed. Set `RELAY_EVIDENCE_MAX_MB` to change the limit, or to `0` to keep them all.
+
 Human claims always win. A preempted agent receives HTTP 409 on its next heartbeat
 or input request, so a well-behaved operator stops immediately.
 
-## Operating the desktop with Coddy or another AI
+## What the agent gets
 
-Coddy reaches the desktop through an internal Streamable HTTP MCP server. Its
+The agent reaches the desktop through a Streamable HTTP MCP server. Its
 `computer` tool exposes screenshot, smooth pointer movement, clicks and drag,
 mouse down/up, cursor position, typing, key chords, hold-key, four-direction
-scroll, wait, and release-control. Successful pointer moves, clicks, drags, and
-button actions update the activity-driven 200% showcase camera; scrolling does
-not move or activate it. Camera retargets ease for 240 ms from the currently
-visible position. Saved recordings get their own calmer camera, planned after the take.
-Click and scroll may
+scroll, wait, and release-control. One call can also carry a list of steps, which
+stops at the first failure and returns the resulting screenshot. Click and scroll may
 omit coordinates to act at the current pointer. Pointer paths use a friction-like
-ease-in/ease-out curve. Text is sent as small blocking deltas of up to 12
-Unicode characters, preferring word boundaries, with a 110 ms per-character
-delay. MCP clicks and key chords leave a short blocking settle pause so window
-and page transitions remain legible. `wait` holds the agent lease so a human
-takeover can cancel it. `ui_inspect` returns a bounded AT-SPI tree.
+ease-in/ease-out curve. A click or key chord is followed by a short pause, so the window
+or page can react. `wait` holds the agent lease so a human
+takeover can cancel it. `ui_inspect` lists the visible windows and
+their controls with references that `computer` accepts instead of coordinates.
 
-For browser work, Coddy also has a `playwright` MCP server reached through the
-lease-gated admission proxy on the computer-mcp listener. Use it for DOM
+### Dev and demo
+
+| | `dev` (default) | `demo` |
+| --- | --- | --- |
+| Typing 1,000 characters | about 7 seconds | about 1 minute |
+| Pause after a click or key | 50 ms | 180 ms |
+| Live view | the whole screen, always | zooms in 200% on the agent's pointer |
+| Browser window | fills the screen | 1100×760, centered |
+
+Set `RELAY_PROFILE=demo` to start in `demo`, or switch at any time under **Agent speed**
+in the sidebar. The agent cannot switch. While a recording runs, the agent always works at
+the `demo` pace, so a video made in `dev` is easy to follow too. Saved recordings get
+their own camera, planned after the take, in both profiles.
+
+Set `RELAY_WIDTH` and `RELAY_HEIGHT` for another screen size than 1440×900.
+
+### Inside another application
+
+`/embed` shows only the screen and the takeover controls, for a panel in another web
+application. Set `RELAY_EMBED_ORIGINS` to the origins that may show it. The application
+signs the person in with a single-use ticket. See
+[Embedding the screen](docs/API.md#embedding-the-screen).
+
+For browser work there is a second MCP server, Playwright, reached through a
+lease-gated proxy on the same port. Use it for DOM
 locators, browser console/network inspection, and browser-level debugging;
 use `computer` for the shared OS surface. Playwright attaches to the headed
 Chromium window visible in the same framebuffer — the same browser `open_url`
 and `apps/open` drive — and keeps its profile in the desktop home directory.
 
-Coddy handles model, session, and tool orchestration while the small Go MCP
-process owns the stable computer-use contract. Both run in the desktop container,
-so there is one lifecycle to operate while the code boundary remains replaceable.
+Every request needs the bearer token. The server refuses to start with a token shorter
+than 16 characters. See [the API reference](docs/API.md).
 
-The same MCP server also publishes a second, bearer-token listener at
-`127.0.0.1:8091` so agents outside the container (an editor assistant, another
-orchestrator, NusaShell) can operate the desktop with the same tools. Set
-`MCP_AUTH_TOKEN` in `.env`; the external listener refuses to start without a
-token of at least 16 characters. The token-free internal listener keeps the
-pinned Coddy configuration unchanged. See [the API reference](docs/API.md).
-
-The easiest way to connect an outside agent is the [plugin](plugin/README.md). It
+The easiest way to connect an agent is the [plugin](plugin/README.md). It
 brings both MCP servers and two skills. `virtual-desktop` teaches an agent to reuse the
 project folder, keep caches and results in their places, and hand control back.
 `app-demo` teaches it to plan, record, and check a demo video. The image carries the same
@@ -188,7 +210,7 @@ docker compose exec -T desktop sh -lc '
 
 The intended operating loop is accessibility-first, vision as fallback, then a
 small action batch followed by observation. Coordinates always refer to the
-1440×900 framebuffer, not the browser-scaled canvas. The observer and saved MP4
+framebuffer (1440×900 by default), not the browser-scaled canvas. The observer and saved MP4
 apply the automatic camera around the current AI pointer without changing that
 coordinate contract. The full wire contract is in [the API reference](docs/API.md).
 
@@ -229,8 +251,7 @@ loopback, and do not use it as a boundary against a hostile package. See
 
 By default, Relay stores state in the container writable layer. `docker compose
 restart` and stop/start keep it, but **container recreation loses it**, including
-the workspace, Downloads, browser profile, installed apps, install manifest, and
-Coddy conversations. Export anything you need before `down`, rebuild, or
+the workspace, Downloads, browser profile, installed apps, and install manifest. Export anything you need before `down`, rebuild, or
 `up --force-recreate`. Separately mounted paths retain their own data.
 
 To opt in to named volumes, use the same Compose project name as your existing
@@ -241,15 +262,19 @@ docker compose -f compose.yaml -f compose.persist.yaml up -d --build
 docker compose -f compose.yaml -f compose.persist.yaml down
 ```
 
-This uses the existing `desktop-home`, `desktop-state`, and `coddy-state`
-volume names within that Compose project. `down` preserves them. To **delete all
-three volumes and their data**, explicitly run:
+This uses the existing `desktop-home` and `desktop-state` volume names within that
+Compose project. `down` preserves them. To **delete both volumes and their data**,
+explicitly run:
 
 ```bash
 docker compose -f compose.yaml -f compose.persist.yaml down -v
 ```
 
 This is irreversible. Switching to disposable mode does not delete old volumes.
+
+Older versions shipped an agent named Coddy and kept its conversations in a third
+volume, `coddy-state`. Relay no longer uses or deletes it. If you do not need those
+conversations, find it with `docker volume ls` and remove it yourself.
 
 ## Mount one host project
 
@@ -293,18 +318,17 @@ binaries are compatible.
 
 ```text
 browser ── noVNC/WebSocket ──┐
-browser ── task/SSE ────────┼── one desktop container
+your agent ── MCP + token ──┼── one desktop container
                              ├── Xvfb :0 + XFCE + apps
                              ├── noVNC + bounded control API
                              ├── Go computer MCP (+ Playwright proxy)
-                             ├── headed Playwright MCP + shared Chromium
-                             └── Coddy + sessions
+                             └── headed Playwright MCP + shared Chromium
 ```
 
-Nginx exposes one loopback origin. x11vnc, the Go MCP process, Coddy, and the AI
-input adapter all run under Supervisor and talk to the same X11 session. A
+Two loopback ports are published: nginx for the browser page and the token-protected MCP
+server for agents. x11vnc, the Go MCP process, and the input adapter run under Supervisor and talk to the same X11 session. A
 server-side lease arbitrates control. Read [the architecture](docs/ARCHITECTURE.md)
-for the tradeoffs against KasmVNC and WebRTC/Selkies.
+for the tradeoffs against KasmVNC and WebRTC streaming.
 
 ## Validate a change
 
@@ -320,8 +344,10 @@ The manual two-controller walkthrough is in [docs/TESTING.md](docs/TESTING.md).
 
 - [Architecture and design decisions](docs/ARCHITECTURE.md)
 - [Operator and handoff API](docs/API.md)
-- [Running Coddy with OpenAI-compatible providers](docs/CODDY.md)
+- [Plugin for NusaShell, Claude Code, and Codex](plugin/README.md)
+- [Host integration contract, for applications that install and start Relay](docs/INTEGRATION.md)
 - [Testing and manual control handoff](docs/TESTING.md)
+- [Releasing the image, and running a released version](docs/RELEASING.md)
 - [Implementation specification](docs/SPEC.md)
 - [Contributing](CONTRIBUTING.md)
 

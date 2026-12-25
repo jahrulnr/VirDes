@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,14 +25,14 @@ func TestClientClaimsBeforeSendingInput(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Fatal(err)
 			}
-			if body["agentId"] != "coddy-1" {
+			if body["agentId"] != "test-agent" {
 				t.Fatalf("agentId = %#v", body["agentId"])
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"owner":"agent","ownerId":"coddy-1"}`))
+		_, _ = w.Write([]byte(`{"owner":"agent","ownerId":"test-agent"}`))
 	}))
 	defer server.Close()
 
@@ -39,7 +40,7 @@ func TestClientClaimsBeforeSendingInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = client.Apply(context.Background(), "coddy-1", []Action{{Type: "click", Button: "left"}})
+	err = client.Apply(context.Background(), "test-agent", []Action{{Type: "click", Button: "left"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func TestClientHeartbeatsAgentLease(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"owner":"agent","ownerId":"coddy-1"}`))
+		_, _ = w.Write([]byte(`{"owner":"agent","ownerId":"test-agent"}`))
 	}))
 	defer server.Close()
 
@@ -63,7 +64,7 @@ func TestClientHeartbeatsAgentLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Heartbeat(context.Background(), "coddy-1"); err != nil {
+	if err := client.Heartbeat(context.Background(), "test-agent"); err != nil {
 		t.Fatal(err)
 	}
 	if len(paths) != 1 || paths[0] != "/api/v1/control/agent/heartbeat" {
@@ -83,7 +84,7 @@ func TestClientPreservesHumanControlConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = client.Claim(context.Background(), "coddy-1")
+	err = client.Claim(context.Background(), "test-agent")
 	apiErr, ok := err.(*APIError)
 	if !ok {
 		t.Fatalf("error = %T %v, want *APIError", err, err)
@@ -414,5 +415,170 @@ func TestClientNoteActivityPostsEmptyBody(t *testing.T) {
 	}
 	if err := client.NoteActivity(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClientObserveUIPostsWindowFilter(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/ui/observe" || r.Method != http.MethodPost {
+			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body["window"] != "mousepad" {
+			t.Fatalf("window = %#v", body["window"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"snapshot":412,"windows":[],"truncated":false}`))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(server.URL, "operator-secret", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := client.ObserveUI(context.Background(), "mousepad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(data) || !strings.Contains(string(data), `"snapshot":412`) {
+		t.Fatalf("data = %s", data)
+	}
+}
+
+func TestClientResolveUIParsesElement(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/ui/resolve" {
+			t.Fatalf("path = %q", r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body["ref"] != "s412e7" {
+			t.Fatalf("ref = %#v", body["ref"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ref":"s412e7","role":"entry","name":"Name","x":100,"y":200,"bounds":{"x":1,"y":2,"width":3,"height":4},"moved":true}`))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(server.URL, "operator-secret", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	element, err := client.ResolveUI(context.Background(), "s412e7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if element.Ref != "s412e7" || element.Role != "entry" || element.Name != "Name" || element.X != 100 || element.Y != 200 || !element.Moved {
+		t.Fatalf("element = %+v", element)
+	}
+}
+
+func TestClientResolveUIMaps410ToBareMessage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusGone)
+		_, _ = w.Write([]byte(`{"error":{"code":"OBSERVE_AGAIN","message":"push button \"Save\" is no longer there. Call ui_inspect again."}}`))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(server.URL, "operator-secret", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.ResolveUI(context.Background(), "s412e1")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	want := `push button "Save" is no longer there. Call ui_inspect again.`
+	if err.Error() != want {
+		t.Fatalf("error = %q, want the bare desktop message %q", err.Error(), want)
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		t.Fatalf("410 must not surface as *APIError: %+v", apiErr)
+	}
+}
+
+func TestClientResolveUIKeepsOtherAPIErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"error":{"code":"VALIDATION_ERROR","message":"ref must match s<snapshot>e<index>"}}`))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(server.URL, "operator-secret", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.ResolveUI(context.Background(), "bogus")
+	apiErr, ok := err.(*APIError)
+	if !ok || apiErr.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("error = %T %+v, want *APIError 422", err, err)
+	}
+}
+
+func TestMoveKeepsZeroCoordinates(t *testing.T) {
+	for want, action := range map[string]Action{
+		`{"type":"move","x":0,"y":0}`:                {Type: "move"},
+		`{"type":"move","x":0,"y":7}`:                {Type: "move", Y: 7},
+		`{"type":"click","button":"left","count":1}`: {Type: "click", Button: "left", Count: 1},
+	} {
+		got, err := json.Marshal([]Action{action})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "["+want+"]" {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	}
+}
+
+func TestClientContinueNeverClaims(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "test-operator-token", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Continue(context.Background(), "agent", []Action{{Type: "move"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 || paths[0] != "/api/v1/input" {
+		t.Fatalf("requests = %v", paths)
+	}
+}
+
+func TestClientReadsThePaceAndRejectsAnIncompleteOne(t *testing.T) {
+	body := `{"profile":"dev","pace":{"characterMs":6,"textMaxMs":60000,"textChunk":200,"settleMs":50,"moveSteps":4,"moveDelayMs":8}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/profile" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	client, err := NewClient(server.URL, "operator-secret", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pace, err := client.Pace(context.Background())
+	if err != nil || pace.TextChunk != 200 || pace.SettleMS != 50 {
+		t.Fatalf("pace = %+v, err = %v", pace, err)
+	}
+	body = `{"profile":"dev","pace":{"characterMs":6}}`
+	if _, err := client.Pace(context.Background()); err == nil {
+		t.Fatal("a pace without a chunk size must be an error")
 	}
 }

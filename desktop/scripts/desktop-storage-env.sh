@@ -4,7 +4,7 @@
 # profile drop-in so GUI apps, terminal shells, and package/tool caches all
 # land under the desktop home. Also puts the mise shims on PATH so language
 # tools installed by relay-install resolve in every shell. Never source this
-# for relayapi, root, or coddy services.
+# for relayapi or root services.
 
 XDG_CACHE_HOME=/home/desktop/.cache
 TMPDIR=/home/desktop/.cache/tmp

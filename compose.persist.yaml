@@ -7,9 +7,7 @@ services:
     volumes:
       - desktop-home:/home/desktop
       - desktop-state:/var/lib/relay
-      - coddy-state:/var/lib/coddy
 
 volumes:
   desktop-home:
   desktop-state:
-  coddy-state:

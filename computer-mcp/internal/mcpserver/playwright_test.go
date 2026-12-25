@@ -126,7 +126,7 @@ func newPlaywrightTestProxy(t *testing.T, backend *fakePlaywrightBackend, upstre
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := NewPlaywrightProxy(upstreamURL, cdpURL, backend, "coddy-agent").(*playwrightProxy)
+	proxy := NewPlaywrightProxy(upstreamURL, cdpURL, backend, "test-agent").(*playwrightProxy)
 	proxy.browserStartWait = 300 * time.Millisecond
 	proxy.cdpPollInterval = 10 * time.Millisecond
 	server := httptest.NewServer(proxy)
@@ -220,7 +220,7 @@ func TestPlaywrightProxyDeniesBrowserCallDuringHumanLease(t *testing.T) {
 	if body.Error == nil || body.Error.Code != jsonRPCServerError {
 		t.Fatalf("error = %+v", body.Error)
 	}
-	if body.Error.Message != "A human currently controls the desktop. Retry after the human releases control." {
+	if body.Error.Message != humanHasBrowser {
 		t.Fatalf("message = %q", body.Error.Message)
 	}
 	if string(body.ID) != "42" {
@@ -258,7 +258,7 @@ func TestPlaywrightProxyDeniesOtherAgentAndAllowsSameAgent(t *testing.T) {
 
 	// The configured agent identity is admitted.
 	backend.leaseFn = func() (relay.LeaseState, error) {
-		return relay.LeaseState{Owner: "agent", OwnerID: "coddy-agent"}, nil
+		return relay.LeaseState{Owner: "agent", OwnerID: "test-agent"}, nil
 	}
 	resp = postJSON(t, server.URL+"/playwright/mcp",
 		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"browser_snapshot","arguments":{}}}`,
@@ -530,7 +530,7 @@ func TestPlaywrightProxyRewritesHostForUpstreamAllowlist(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	proxy := NewPlaywrightProxy(upstreamURL, cdpURL, backend, "coddy-agent")
+	proxy := NewPlaywrightProxy(upstreamURL, cdpURL, backend, "test-agent")
 	server := httptest.NewServer(proxy)
 	defer server.Close()
 
@@ -629,7 +629,7 @@ func TestPlaywrightProxyRechecksLeaseAfterWarmReadiness(t *testing.T) {
 		`{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"browser_snapshot","arguments":{}}}`,
 		nil)
 	body := readRPCError(t, resp)
-	if body.Error == nil || body.Error.Message != "A human currently controls the desktop. Retry after the human releases control." {
+	if body.Error == nil || body.Error.Message != humanHasBrowser {
 		t.Fatalf("error = %+v", body.Error)
 	}
 	if string(body.ID) != "15" {
@@ -671,7 +671,7 @@ func TestPlaywrightProxyUpstreamFailureIs502(t *testing.T) {
 	defer cdpServer.Close()
 	cdpURL, _ := url.Parse(cdpServer.URL)
 
-	proxy := NewPlaywrightProxy(upstreamURL, cdpURL, backend, "coddy-agent")
+	proxy := NewPlaywrightProxy(upstreamURL, cdpURL, backend, "test-agent")
 	server := httptest.NewServer(proxy)
 	defer server.Close()
 

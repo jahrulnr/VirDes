@@ -80,6 +80,7 @@ type playwrightProxy struct {
 	agentID   string
 	cdpURL    string
 	cdpClient *http.Client
+	logs      privateLogs
 	// startSem serializes browser cold starts; capacity one makes the second
 	// contender wait for the first launch and then re-check readiness.
 	startSem chan struct{}
@@ -94,7 +95,16 @@ type playwrightProxy struct {
 // (or another agent) holds the lease; protocol discovery and the initialize
 // handshake always pass. The upstream owns sessions and lifecycle.
 func NewPlaywrightProxy(upstream, cdp *url.URL, backend playwrightBackend, agentID string) http.Handler {
-	proxy := &httputil.ReverseProxy{
+	p := &playwrightProxy{
+		backend:          backend,
+		agentID:          agentID,
+		cdpURL:           strings.TrimRight(cdp.String(), "/") + "/json/version",
+		cdpClient:        &http.Client{Timeout: cdpProbeTimeout},
+		startSem:         make(chan struct{}, 1),
+		browserStartWait: browserStartWait,
+		cdpPollInterval:  cdpPollInterval,
+	}
+	p.proxy = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(upstream)
 			pr.Out.URL.Path = "/mcp"
@@ -106,22 +116,14 @@ func NewPlaywrightProxy(upstream, cdp *url.URL, backend playwrightBackend, agent
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("Cookie")
 		},
-		FlushInterval: -1,
+		FlushInterval:  -1,
+		ModifyResponse: p.withholdPrivateResult,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			log.Printf("playwright proxy: upstream request failed: %v", err)
 			writeAPIError(w, http.StatusBadGateway, "PLAYWRIGHT_UPSTREAM", "Playwright MCP upstream is unavailable")
 		},
 	}
-	return &playwrightProxy{
-		proxy:            proxy,
-		backend:          backend,
-		agentID:          agentID,
-		cdpURL:           strings.TrimRight(cdp.String(), "/") + "/json/version",
-		cdpClient:        &http.Client{Timeout: cdpProbeTimeout},
-		startSem:         make(chan struct{}, 1),
-		browserStartWait: browserStartWait,
-		cdpPollInterval:  cdpPollInterval,
-	}
+	return p
 }
 
 // playwrightUpstreamHost returns the Host header value the pinned Playwright
@@ -231,10 +233,17 @@ func (p *playwrightProxy) servePost(w http.ResponseWriter, r *http.Request) {
 			}
 			// Readiness probes and queued cold starts take long enough for
 			// control to change hands; re-check before forwarding.
-			if denial := p.leaseDenial(r.Context()); denial != nil {
+			state, denial := p.lease(r.Context())
+			if denial == nil {
+				denial = p.logs.admit(toolName(message), state.Takeovers)
+			}
+			if denial != nil {
 				writeRPCError(w, http.StatusOK, rpcResponseID(message), jsonRPCServerError, denial.message)
 				return
 			}
+			r = r.WithContext(context.WithValue(r.Context(), browserCallKey{}, browserCall{
+				id: rpcResponseID(message), takeovers: state.Takeovers,
+			}))
 		}
 	}
 
@@ -272,25 +281,30 @@ func (p *playwrightProxy) forward(w http.ResponseWriter, r *http.Request, raw []
 }
 
 func (p *playwrightProxy) leaseDenial(ctx context.Context) *playwrightDenial {
+	_, denial := p.lease(ctx)
+	return denial
+}
+
+func (p *playwrightProxy) lease(ctx context.Context) (relay.LeaseState, *playwrightDenial) {
 	state, err := p.backend.Lease(ctx)
 	if err != nil {
-		return &playwrightDenial{
+		return state, &playwrightDenial{
 			message:     "desktop control state is unavailable; browser operations are disabled",
 			unavailable: true,
 		}
 	}
 	switch state.Owner {
 	case "none":
-		return nil
+		return state, nil
 	case "agent":
 		if state.OwnerID == p.agentID {
-			return nil
+			return state, nil
 		}
-		return &playwrightDenial{message: "Another agent currently controls the desktop. Retry after it releases control."}
+		return state, &playwrightDenial{message: "Another agent currently controls the desktop. Retry after it releases control."}
 	case "human":
-		return &playwrightDenial{message: "A human currently controls the desktop. Retry after the human releases control."}
+		return state, &playwrightDenial{message: humanHasBrowser}
 	default:
-		return &playwrightDenial{
+		return state, &playwrightDenial{
 			message:     "desktop control state is unavailable; browser operations are disabled",
 			unavailable: true,
 		}

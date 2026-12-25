@@ -25,6 +25,8 @@ from .camera_plan import (
 )
 
 
+# Players assume these colours for a video of this size, and ffmpeg would use older ones.
+VIDEO_COLORS = "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
 RECORDING_FRAME_RATE = 30
 MOVES_PER_FILTER = 20
 
@@ -57,6 +59,10 @@ DESKTOP_COMMAND_TIMEOUT = 2.0
 # the action/window log may be shifted to line up with frame zero.
 MAX_CAPTURE_OFFSET_SECONDS = 3.0
 
+# A take that is stopped while it is paused ends this long before the pause:
+# ffmpeg still grabs a frame or two on its way out, and those are private.
+PAUSE_TRIM_SECONDS = 0.2
+
 
 def render_timeout_seconds(duration_seconds: float) -> int:
     """Bound rendering time while allowing long recordings to finish."""
@@ -78,12 +84,15 @@ class RecordingNotFoundError(RecordingError):
 @dataclass(frozen=True)
 class RecordingState:
     active: bool
+    paused: bool = False
     startedAtMs: int | None = None
     outputPath: str | None = None
     render: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         payload: dict[str, object] = {"active": self.active}
+        if self.paused:
+            payload["paused"] = True
         if self.startedAtMs is not None:
             payload["startedAtMs"] = self.startedAtMs
         if self.outputPath is not None:
@@ -99,6 +108,7 @@ class RenderState:
 
     status: str  # "rendering" | "saved" | "failed"
     path: str | None = None
+    downloadPath: str | None = None
     rawPath: str | None = None
     sizeBytes: int | None = None
     durationMs: int | None = None
@@ -110,6 +120,8 @@ class RenderState:
         payload: dict[str, object] = {"status": self.status}
         if self.path is not None:
             payload["path"] = self.path
+        if self.downloadPath is not None:
+            payload["downloadPath"] = self.downloadPath
         if self.rawPath is not None:
             payload["rawPath"] = self.rawPath
         if self.sizeBytes is not None:
@@ -155,6 +167,8 @@ class ScreenRecorder:
         self._started_at = 0.0
         self._ffmpeg_started = 0.0
         self._sigint_at = 0.0
+        self._paused_at: float | None = None
+        self._through_takeover = False
         self._raw_path: Path | None = None
         self._output_path: Path | None = None
         self._timeline_path: Path | None = None
@@ -173,6 +187,7 @@ class ScreenRecorder:
                 return RecordingState(active=False, render=render)
             return RecordingState(
                 active=True,
+                paused=self._paused_at is not None,
                 startedAtMs=round(self._started_at * 1000),
                 outputPath=str(self._output_path) if self._output_path else None,
                 render=render,
@@ -181,7 +196,9 @@ class ScreenRecorder:
     def _render_active_locked(self) -> bool:
         return self._render is not None and self._render.status == "rendering"
 
-    def start(self) -> RecordingState:
+    def start(self, *, through_takeover: bool = False) -> RecordingState:
+        """Begin a take. It pauses while a person has control, unless that
+        person started it to record their own work (``through_takeover``)."""
         with self._lock:
             self._cleanup_finished()
             self._prune_sources()
@@ -194,35 +211,12 @@ class ScreenRecorder:
             output_path = self.output_dir / f"relay-{suffix}.mp4"
             raw_path = self.output_dir / f".relay-{suffix}.source.mp4"
             timeline_path = self.output_dir / f".relay-{suffix}.timeline.json"
-            command = [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "x11grab",
-                "-framerate",
-                str(RECORDING_FRAME_RATE),
-                "-video_size",
-                f"{self.width}x{self.height}",
-                "-i",
-                self.display,
-                "-an",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "18",
-                "-pix_fmt",
-                "yuv420p",
-                str(raw_path),
-            ]
             self._ffmpeg_started = time.monotonic()
-            self._process = subprocess.Popen(command)
+            self._process = subprocess.Popen(self._capture_command(raw_path))
             self._started_at = self._ffmpeg_started
             self._sigint_at = 0.0
+            self._paused_at = None
+            self._through_takeover = through_takeover
             self._raw_path = raw_path
             self._output_path = output_path
             self._timeline_path = timeline_path
@@ -239,6 +233,29 @@ class ScreenRecorder:
             self._render = None
             self._render_thread = None
             return self.state()
+
+    def pause(self) -> bool:
+        """Capture nothing until resume(). False when there is nothing to pause."""
+        with self._lock:
+            if (
+                self._process is None
+                or self._process.poll() is not None
+                or self._through_takeover
+                or self._paused_at is not None
+            ):
+                return False
+            self._process.send_signal(signal.SIGSTOP)
+            self._paused_at = time.monotonic()
+            return True
+
+    def resume(self) -> bool:
+        with self._lock:
+            if self._process is None or self._paused_at is None:
+                return False
+            self._process.send_signal(signal.SIGCONT)
+            self.log_action("takeover", self._paused_at, time.monotonic())
+            self._paused_at = None
+            return True
 
     def log_action(
         self,
@@ -381,6 +398,11 @@ class ScreenRecorder:
                 if duration_seconds is None or duration_seconds <= 0:
                     raise RecordingError("recording produced an unreadable file")
                 actions, windows = self._take_log(job, duration_seconds)
+                if job.paused_at is not None:
+                    first_frame = self._first_frame(duration_seconds)
+                    duration_seconds = self._cut_at_pause(
+                        job.raw_path, job.paused_at - first_frame - PAUSE_TRIM_SECONDS
+                    )
                 job = _RenderJob(
                     raw_path=job.raw_path,
                     output_path=job.output_path,
@@ -578,6 +600,7 @@ class ScreenRecorder:
             result = RenderState(
                 status="saved",
                 path=str(job.output_path),
+                downloadPath=f"/api/v1/recordings/{job.output_path.name}",
                 rawPath=str(job.raw_path),
                 sizeBytes=size,
                 durationMs=job.duration_ms,
@@ -649,6 +672,38 @@ class ScreenRecorder:
         except Exception as error:
             print(f"recording: camera plan failed: {error}", flush=True)
             return None
+
+    def _capture_command(self, raw_path: Path) -> list[str]:
+        return [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "x11grab",
+            "-framerate",
+            str(RECORDING_FRAME_RATE),
+            "-video_size",
+            f"{self.width}x{self.height}",
+            "-i",
+            self.display,
+            "-an",
+            "-vf",
+            f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{VIDEO_COLORS}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            # A pause leaves a gap here; the render fills it with a still frame.
+            "-vsync",
+            "vfr",
+            str(raw_path),
+        ]
 
     def _screen_changes(self, raw_path: Path, duration_seconds: float) -> list[set[int]]:
         """Grid cells that changed, one set per sampled frame."""
@@ -759,6 +814,7 @@ class ScreenRecorder:
             parts.append(f"setpts=N/{RECORDING_FRAME_RATE}/TB")
         if plan is not None and self._needs_perspective(plan):
             parts.extend(_camera_filters(plan))
+        parts.append(VIDEO_COLORS)
         return ",".join(parts)
 
     def _needs_perspective(self, plan) -> bool:
@@ -795,13 +851,48 @@ class ScreenRecorder:
         except OSError as error:
             print(f"recording: timeline write failed: {error}", flush=True)
 
+    def _first_frame(self, duration_seconds: float) -> float:
+        """When ffmpeg captured its first frame; it needs a moment to start."""
+        offset = (self._sigint_at - self._ffmpeg_started) - duration_seconds
+        return self._ffmpeg_started + min(MAX_CAPTURE_OFFSET_SECONDS, max(0.0, offset))
+
+    @staticmethod
+    def _cut_at_pause(raw_path: Path, seconds: float) -> float:
+        """Drop everything after the pause began; returns the new duration.
+
+        When that fails, the capture is removed: it may show what a person did
+        while they had control.
+        """
+        cut_path = raw_path.with_name(raw_path.name.replace(".source.", ".cut."))
+        try:
+            if seconds <= 0:
+                raise ValueError
+            subprocess.run(
+                [
+                    "ffmpeg", "-v", "error", "-y", "-i", str(raw_path),
+                    "-t", f"{seconds:.3f}", "-c", "copy", str(cut_path),
+                ],
+                check=True,
+                timeout=60,
+            )
+            duration = probe_duration_seconds(cut_path)
+            if not duration or duration <= 0:
+                raise ValueError
+            cut_path.replace(raw_path)
+            return duration
+        except (OSError, ValueError, subprocess.SubprocessError):
+            cut_path.unlink(missing_ok=True)
+            raw_path.unlink(missing_ok=True)
+            raise RecordingError(
+                "nothing was saved: a person had control, and the part before that "
+                "could not be separated"
+            ) from None
+
     def _take_log(
         self, take: _StoppedTake, duration_seconds: float
     ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
         """Actions and windows in seconds from the first captured frame."""
-        # ffmpeg needs a moment before it captures the first frame.
-        offset = (self._sigint_at - self._ffmpeg_started) - duration_seconds
-        first_frame = self._ffmpeg_started + min(MAX_CAPTURE_OFFSET_SECONDS, max(0.0, offset))
+        first_frame = self._first_frame(duration_seconds)
 
         def take_time(value: float) -> float:
             return round(max(0.0, value - first_frame), 3)
@@ -916,9 +1007,13 @@ class ScreenRecorder:
         self._timeline_path = None
         self._actions = []
         self._windows = []
+        paused_at = self._paused_at
+        self._paused_at = None
         self._sigint_at = time.monotonic()
         if process.poll() is None:
             process.send_signal(signal.SIGINT)
+            if paused_at is not None:
+                process.send_signal(signal.SIGCONT)
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -932,6 +1027,7 @@ class ScreenRecorder:
             actions=actions,
             windows=windows,
             duration_ms=duration_ms,
+            paused_at=paused_at,
         )
 
 
@@ -944,6 +1040,7 @@ class _StoppedTake:
     actions: list[dict[str, object]]
     windows: list[dict[str, object]]
     duration_ms: int
+    paused_at: float | None = None
 
 
 def probe_duration_seconds(path: Path) -> float | None:

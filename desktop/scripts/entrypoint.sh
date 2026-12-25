@@ -8,6 +8,11 @@ if [ "$relay_nofile" = unlimited ] || [ "$relay_nofile" -gt 65536 ]; then
   ulimit -Sn 65536
 fi
 
+# A token turns the MCP listener on. The port is reachable only when it is published.
+if [ -n "${RELAY_MCP_TOKEN:-}" ]; then
+  export RELAY_MCP_EXTERNAL_LISTEN="${RELAY_MCP_EXTERNAL_LISTEN:-0.0.0.0:8091}"
+fi
+
 /opt/relay/scripts/validate-config.sh
 /opt/relay/scripts/project-setup.sh
 
@@ -23,7 +28,6 @@ install -d -m 0700 -o desktop -g desktop /run/relay-vnc
 install -d -m 1777 -o root -g root /tmp/.X11-unix
 install -d -m 0700 -o root -g root /var/lib/relay
 install -d -m 0750 -o desktop -g desktop /var/log/relay-storage
-install -d -m 0700 -o coddy -g coddy /var/lib/coddy
 install -d -m 0755 -o desktop -g desktop /home/desktop/Downloads /home/desktop/Desktop /home/desktop/workspace
 install -d -m 0755 -o desktop -g desktop \
   /home/desktop/.cache /home/desktop/scratch /home/desktop/artifacts
@@ -57,15 +61,14 @@ fi
 # only while it is an actual mount, so host files are never chowned even when
 # a bind mount shares the container's device.
 /opt/relay/scripts/home-ownership.sh
-chown -R coddy:coddy /var/lib/coddy
 chmod 2775 /home/desktop/workspace
 
 # control-api runs as relayapi (relayaccess) and writes screen recordings
-# here. Must run after the recursive home chown above, which would
+# and screenshots here. Must run after the recursive home chown above, which would
 # otherwise reset the group ownership on every container start.
-install -d /home/desktop/Downloads/recordings
-chown desktop:relayaccess /home/desktop/Downloads/recordings
-chmod 2770 /home/desktop/Downloads/recordings
+install -d /home/desktop/Downloads/recordings /home/desktop/Downloads/screenshots
+chown desktop:relayaccess /home/desktop/Downloads/recordings /home/desktop/Downloads/screenshots
+chmod 2770 /home/desktop/Downloads/recordings /home/desktop/Downloads/screenshots
 chgrp relayaccess /home/desktop/Downloads
 chmod 0751 /home/desktop/Downloads
 if [ ! -L /workspace ]; then
@@ -86,6 +89,7 @@ for relay_lock in \
 done
 
 python3 /opt/relay/scripts/configure-chromium-profile.py
+python3 -I /opt/relay/control/embed.py nginx-maps > /run/relay-embed.conf
 
 if [ "${RESTORE_INSTALLS:-true}" = true ] && [ -s /var/lib/relay/install-manifest.json ]; then
   if ! python3 /opt/relay/broker/restore_installs.py; then
@@ -127,5 +131,6 @@ else
   printf 'Relay operator bearer token: supplied through environment (not logged)\n'
 fi
 
+export RELAY_OPERATOR_TOKEN="${RELAY_OPERATOR_TOKEN:-$relay_operator_token}"
 unset VNC_PASSWORD CONTROL_TOKEN relay_vnc_password relay_operator_token
 exec /usr/bin/supervisord -c /etc/supervisor/supervisord.conf

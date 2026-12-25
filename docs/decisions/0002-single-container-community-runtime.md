@@ -1,6 +1,6 @@
 # ADR 0002: Run the community desktop as one container
 
-- Status: accepted
+- Status: accepted; its Coddy parts are superseded by [ADR 0003](0003-external-agents-only.md)
 - Date: 2026-08-12
 - Supersedes: [ADR 0001](0001-coddy-go-mcp-sidecar.md) for process deployment
 

@@ -13,11 +13,16 @@ import (
 	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
 )
 
+// demoPace has the values of the demo profile in desktop/control/profiles.py.
+var demoPace = relay.Pace{CharacterMS: 110, TextMaxMS: 60_000, TextChunk: 12, SettleMS: 180, MoveSteps: 24, MoveDelayMS: 24}
+
 type fakeRelay struct {
+	pace             relay.Pace
 	actions          []relay.Action
 	batches          [][]relay.Action
 	claims           int
 	png              []byte
+	pngErr           error
 	screenshots      int
 	cursor           relay.CursorPosition
 	savePath         string
@@ -38,6 +43,14 @@ type fakeRelay struct {
 	renderResp       []byte
 	renderErr        error
 	renderCalls      int
+	observeDocument  []byte
+	observeErr       error
+	observeCalls     int
+	observeWindow    string
+	resolveElement   relay.UIElement
+	resolveErr       error
+	resolveCalls     int
+	resolveRefs      []string
 }
 
 func (f *fakeRelay) Apply(_ context.Context, _ string, actions []relay.Action) error {
@@ -46,9 +59,17 @@ func (f *fakeRelay) Apply(_ context.Context, _ string, actions []relay.Action) e
 	f.batches = append(f.batches, append([]relay.Action(nil), actions...))
 	return nil
 }
+func (f *fakeRelay) Continue(_ context.Context, _ string, actions []relay.Action) error {
+	f.actions = append(f.actions, actions...)
+	f.batches = append(f.batches, append([]relay.Action(nil), actions...))
+	return nil
+}
 func (f *fakeRelay) Heartbeat(context.Context, string) error { return nil }
 func (f *fakeRelay) Screenshot(context.Context) ([]byte, error) {
 	f.screenshots++
+	if f.pngErr != nil {
+		return nil, f.pngErr
+	}
 	return f.png, nil
 }
 func (f *fakeRelay) SaveScreenshot(_ context.Context, path string) ([]byte, []byte, error) {
@@ -58,8 +79,33 @@ func (f *fakeRelay) SaveScreenshot(_ context.Context, path string) ([]byte, []by
 	}
 	return []byte(`{"path":"` + path + `","sizeBytes":100}`), f.savedPNG, nil
 }
-func (f *fakeRelay) Accessibility(context.Context) ([]byte, error) {
-	return []byte(`{"role":"desktop frame"}`), nil
+func (f *fakeRelay) ObserveUI(_ context.Context, window string) ([]byte, error) {
+	f.observeCalls++
+	f.observeWindow = window
+	if f.observeErr != nil {
+		return nil, f.observeErr
+	}
+	if f.observeDocument != nil {
+		return f.observeDocument, nil
+	}
+	return []byte(`{"snapshot":412,"windows":[],"truncated":false}`), nil
+}
+func (f *fakeRelay) ResolveUI(_ context.Context, ref string) (relay.UIElement, error) {
+	f.resolveCalls++
+	f.resolveRefs = append(f.resolveRefs, ref)
+	if f.resolveErr != nil {
+		return relay.UIElement{}, f.resolveErr
+	}
+	if f.resolveElement.Ref != "" || f.resolveElement.Role != "" {
+		return f.resolveElement, nil
+	}
+	return relay.UIElement{Ref: ref, Role: "push button", Name: "Save", X: 420, Y: 310}, nil
+}
+func (f *fakeRelay) Pace(context.Context) (relay.Pace, error) {
+	if f.pace != (relay.Pace{}) {
+		return f.pace, nil
+	}
+	return demoPace, nil
 }
 func (f *fakeRelay) Cursor(context.Context) (relay.CursorPosition, error) { return f.cursor, nil }
 func (f *fakeRelay) Release(context.Context, string) error                { return nil }
@@ -106,8 +152,16 @@ func (f *fakeRelay) RecordingState(context.Context) ([]byte, error) {
 	}
 	return []byte(`{"active":false}`), nil
 }
-func (f *fakeRelay) ScreenshotFile(_ context.Context, name string) ([]byte, error) {
-	return f.png, nil
+func (f *fakeRelay) AskHuman(context.Context, string, string) (relay.Handoff, error) {
+	return relay.Handoff{Status: "pending"}, nil
+}
+
+func (f *fakeRelay) Handoff(context.Context) (relay.Handoff, error) {
+	return relay.Handoff{Status: "none"}, nil
+}
+
+func (f *fakeRelay) Evidence(context.Context) ([]byte, error) {
+	return []byte(`{"files":[{"name":"relay-20261225-090000.mp4"}]}`), nil
 }
 func (f *fakeRelay) RecordingRecovery(context.Context) ([]byte, error) {
 	if f.recoveryResp != nil {
@@ -142,7 +196,7 @@ func (f *fakeRelay) Storage(_ context.Context, action string) ([]byte, error) {
 }
 func TestSmoothMouseMoveInterpolatesFromRealCursor(t *testing.T) {
 	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{
 		Action:     "mouse_move",
@@ -165,7 +219,7 @@ func TestSmoothMouseMoveInterpolatesFromRealCursor(t *testing.T) {
 
 func TestSmoothMouseMoveUsesPacedBlockingSteps(t *testing.T) {
 	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{
 		Action:     "mouse_move",
@@ -205,7 +259,7 @@ func TestSmoothMouseMoveUsesPacedBlockingSteps(t *testing.T) {
 }
 
 func TestPacedMoveUsesFrictionLikeAccelerationCurve(t *testing.T) {
-	actions := pacedMove(0, 0, 400, 0, 10)
+	actions := (&Service{pace: demoPace}).pacedMove(0, 0, 400, 0, 10)
 	wantX := []int{3, 23, 65, 127, 200, 273, 335, 377, 397, 400}
 	moveIndex := 0
 	for _, action := range actions {
@@ -227,7 +281,7 @@ func TestPacedMoveUsesFrictionLikeAccelerationCurve(t *testing.T) {
 
 func TestClickMovesThenClicksAndUsesOneLeaseClaim(t *testing.T) {
 	backend := &fakeRelay{cursor: relay.CursorPosition{X: 10, Y: 10}}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{
 		Action:     "double_click",
@@ -251,7 +305,7 @@ func TestClickMovesThenClicksAndUsesOneLeaseClaim(t *testing.T) {
 
 func TestInteractiveActionsLeaveAReadableSettlePause(t *testing.T) {
 	backend := &fakeRelay{cursor: relay.CursorPosition{X: 10, Y: 10}}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	if _, err := service.Execute(context.Background(), Input{Action: "left_click"}); err != nil {
 		t.Fatal(err)
@@ -277,7 +331,7 @@ func TestInteractiveActionsLeaveAReadableSettlePause(t *testing.T) {
 
 func TestTypeStreamsHumanVisibleDeltas(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 	text := strings.Repeat("Relay types this delta. ", 8)
 
 	result, err := service.Execute(context.Background(), Input{Action: "type", Text: text})
@@ -295,7 +349,7 @@ func TestTypeStreamsHumanVisibleDeltas(t *testing.T) {
 		if len(batch) != 1 || batch[0].Type != "text" {
 			t.Fatalf("batch %d = %+v, want one text delta", index, batch)
 		}
-		if len([]rune(batch[0].Text)) > textDeltaRunes {
+		if len([]rune(batch[0].Text)) > demoPace.TextChunk {
 			t.Fatalf("batch %d contains too many characters: %d", index, len([]rune(batch[0].Text)))
 		}
 		combined.WriteString(batch[0].Text)
@@ -307,7 +361,7 @@ func TestTypeStreamsHumanVisibleDeltas(t *testing.T) {
 
 func TestTypeKeepsDeltasShortEnoughToReadAsTyping(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 	text := strings.Repeat("typing visibly per word ", 4)
 
 	if _, err := service.Execute(context.Background(), Input{Action: "type", Text: text}); err != nil {
@@ -322,15 +376,15 @@ func TestTypeKeepsDeltasShortEnoughToReadAsTyping(t *testing.T) {
 		if len(batch) != 1 || batch[0].Type != "text" {
 			t.Fatalf("batch %d = %+v, want one text delta", index, batch)
 		}
-		if runes := len([]rune(batch[0].Text)); runes > textDeltaRunes {
-			t.Fatalf("delta %d has %d runes, want at most %d", index, runes, textDeltaRunes)
+		if runes := len([]rune(batch[0].Text)); runes > demoPace.TextChunk {
+			t.Fatalf("delta %d has %d runes, want at most %d", index, runes, demoPace.TextChunk)
 		}
 	}
 }
 
 func TestTypePrefersWordBoundariesForDeltas(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 	text := strings.Repeat("smooth human timing ", 8)
 
 	if _, err := service.Execute(context.Background(), Input{Action: "type", Text: text}); err != nil {
@@ -356,7 +410,7 @@ func TestTypePrefersWordBoundariesForDeltas(t *testing.T) {
 
 func TestDragUsesPacedPathAndButtonTransitions(t *testing.T) {
 	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{
 		Action:          "left_click_drag",
@@ -388,7 +442,7 @@ func TestDragUsesPacedPathAndButtonTransitions(t *testing.T) {
 
 func TestLongDragStaysWithinInputBatchLimit(t *testing.T) {
 	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{
 		Action:          "left_click_drag",
@@ -405,7 +459,7 @@ func TestLongDragStaysWithinInputBatchLimit(t *testing.T) {
 
 func TestScreenshotIsReturnedAsImageObservation(t *testing.T) {
 	backend := &fakeRelay{png: []byte("\x89PNG\r\n\x1a\nimage")}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "screenshot"})
 	if err != nil {
@@ -418,7 +472,7 @@ func TestScreenshotIsReturnedAsImageObservation(t *testing.T) {
 
 func TestWaitGoesThroughRelaySoHumanPreemptionCanCancelIt(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "wait", Duration: 0.25})
 	if err != nil {
@@ -434,7 +488,7 @@ func TestWaitGoesThroughRelaySoHumanPreemptionCanCancelIt(t *testing.T) {
 
 func TestClickWithoutCoordinateActsAtCurrentPointer(t *testing.T) {
 	backend := &fakeRelay{cursor: relay.CursorPosition{X: 40, Y: 50}}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "left_click"})
 	if err != nil {
@@ -450,7 +504,7 @@ func TestClickWithoutCoordinateActsAtCurrentPointer(t *testing.T) {
 
 func TestSmoothMoveSkipsWhenPointerIsAlreadyThere(t *testing.T) {
 	backend := &fakeRelay{cursor: relay.CursorPosition{X: 20, Y: 30}}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{
 		Action:     "mouse_move",
@@ -469,7 +523,7 @@ func TestSmoothMoveSkipsWhenPointerIsAlreadyThere(t *testing.T) {
 
 func TestRejectsInvalidCoordinatesBeforeCallingDesktop(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{Action: "left_click", Coordinate: []int{1}})
 	if err == nil {
@@ -482,7 +536,7 @@ func TestRejectsInvalidCoordinatesBeforeCallingDesktop(t *testing.T) {
 
 func TestKeyAliasesResolveToCanonicalKeysyms(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "key", Key: "ctrl+shift+t"})
 	if err != nil {
@@ -499,7 +553,7 @@ func TestKeyAliasesResolveToCanonicalKeysyms(t *testing.T) {
 
 func TestNaturalKeyNamesResolveThroughAliases(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	for _, input := range []struct {
 		sent string
@@ -525,7 +579,7 @@ func TestNaturalKeyNamesResolveThroughAliases(t *testing.T) {
 
 func TestChordFoldsUppercaseLettersToBaseKeys(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	for _, input := range []struct {
 		sent string
@@ -547,7 +601,7 @@ func TestChordFoldsUppercaseLettersToBaseKeys(t *testing.T) {
 
 func TestTypeLimitCountsCharactersNotBytes(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	// 2000 non-ASCII characters exceed 4096 bytes but fit the character cap.
 	if _, err := service.Execute(context.Background(), Input{Action: "type", Text: strings.Repeat("é", 2000)}); err != nil {
@@ -560,7 +614,7 @@ func TestTypeLimitCountsCharactersNotBytes(t *testing.T) {
 
 func TestMouseButtonHonoursCoordinateBeforePressing(t *testing.T) {
 	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{
 		Action:     "left_mouse_down",
@@ -589,7 +643,7 @@ func TestMouseButtonHonoursCoordinateBeforePressing(t *testing.T) {
 
 func TestTerminalSendDefaultsToPressingEnter(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	if _, err := service.Terminal(context.Background(), TerminalInput{
 		Action: "send", Name: "demo", Text: "ls",
@@ -612,7 +666,7 @@ func TestTerminalSendDefaultsToPressingEnter(t *testing.T) {
 
 func TestTerminalSendEmptyTextWithEnterPressesEnter(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	if _, err := service.Terminal(context.Background(), TerminalInput{
 		Action: "send", Name: "demo",
@@ -632,7 +686,7 @@ func TestTerminalSendEmptyTextWithEnterPressesEnter(t *testing.T) {
 
 func TestRejectsUnknownKeysymNames(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	// xdotool exits 0 for unknown key names; the service must reject them
 	// up front so agents cannot be told a keypress succeeded silently.
@@ -657,7 +711,7 @@ func TestScreenshotWithSavePathPersistsAndReturnsPath(t *testing.T) {
 		savedPNG:     []byte("\x89PNG\r\n\x1a\nimage"),
 		saveResponse: []byte(`{"path":"/tmp/shot.png","sizeBytes":42}`),
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{
 		Action:   "screenshot",
@@ -688,7 +742,7 @@ func TestScreenshotSavePathReturnsThePersistedFrame(t *testing.T) {
 		savedPNG:     []byte("\x89PNG\r\n\x1a\nsaved-frame"),
 		saveResponse: []byte(`{"path":"/tmp/shot.png","sizeBytes":22}`),
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{
 		Action:   "screenshot",
@@ -710,7 +764,7 @@ func TestScreenshotSavePathReturnsThePersistedFrame(t *testing.T) {
 
 func TestScreenshotWithoutSavePathDoesNotCallSave(t *testing.T) {
 	backend := &fakeRelay{png: []byte("\x89PNG\r\n\x1a\nimage")}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "screenshot"})
 	if err != nil {
@@ -731,7 +785,7 @@ func TestWaitForIdleReturnsImmediatelyWhenNoOwnerHoldsLease(t *testing.T) {
 	backend := &fakeRelay{
 		controlState: []byte(`{"status":"ok","control":{"owner":"none"}}`),
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "wait_for_idle"})
 	if err != nil {
@@ -744,9 +798,9 @@ func TestWaitForIdleReturnsImmediatelyWhenNoOwnerHoldsLease(t *testing.T) {
 
 func TestWaitForIdleTimesOutWhenOwnerHoldsLease(t *testing.T) {
 	backend := &fakeRelay{
-		controlState: []byte(`{"status":"ok","control":{"owner":"agent","ownerId":"coddy-session"}}`),
+		controlState: []byte(`{"status":"ok","control":{"owner":"agent","ownerId":"test-agent"}}`),
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "wait_for_idle", Duration: 0.1})
 	if err != nil {
@@ -776,7 +830,7 @@ func TestSaveRecordingPollsRenderUntilSaved(t *testing.T) {
 			[]byte(`{"active":false,"render":{"status":"saved","path":"/recordings/relay-20260101-120000.mp4","sizeBytes":2048,"durationMs":90000}}`),
 		},
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.RecordScreen(context.Background(), RecordInput{Mode: "SAVE_RECORDING"})
 	if err != nil {
@@ -799,7 +853,7 @@ func TestSaveRecordingReturnsPollableStatusWhenRenderOutlivesWait(t *testing.T) 
 			[]byte(`{"active":false,"render":{"status":"rendering","path":"/recordings/relay-20260101-120000.mp4"}}`),
 		},
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.RecordScreen(context.Background(), RecordInput{Mode: "SAVE_RECORDING"})
 	if err != nil {
@@ -818,7 +872,7 @@ func TestSaveRecordingReportsFailedRender(t *testing.T) {
 			[]byte(`{"active":false,"render":{"status":"failed","path":"/recordings/relay-20260101-120000.mp4","rawPath":"/recordings/.relay-20260101-120000.source.mp4","error":"zoompan blew up"}}`),
 		},
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.RecordScreen(context.Background(), RecordInput{Mode: "SAVE_RECORDING"})
 	if err != nil {
@@ -836,7 +890,7 @@ func TestSaveRecordingConflictReportsTrackedRender(t *testing.T) {
 			[]byte(`{"active":false,"render":{"status":"saved","path":"/recordings/relay-20260101-120000.mp4","sizeBytes":4096,"durationMs":1500}}`),
 		},
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.RecordScreen(context.Background(), RecordInput{Mode: "SAVE_RECORDING"})
 	if err != nil {
@@ -853,7 +907,7 @@ func TestRenderStatusReturnsRecorderState(t *testing.T) {
 			[]byte(`{"active":false,"render":{"status":"rendering","path":"/recordings/relay-20260101-120000.mp4"}}`),
 		},
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.RecordScreen(context.Background(), RecordInput{Mode: "RENDER_STATUS"})
 	if err != nil {
@@ -868,7 +922,7 @@ func TestRecordScreenRecoveryReturnsRawFileInfo(t *testing.T) {
 	backend := &fakeRelay{
 		recoveryResp: []byte(`{"rawPath":"/home/desktop/Downloads/recordings/.relay-20260101-120000.source.mp4","exists":true,"sizeBytes":1048576,"recordingActive":false}`),
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.RecordScreen(context.Background(), RecordInput{Mode: "RECOVERY"})
 	if err != nil {
@@ -887,7 +941,7 @@ func TestDesktopInfoCombinesStateAndCursor(t *testing.T) {
 		controlState: []byte(`{"status":"ok","display":{"width":1440,"height":900},"control":{"owner":"none"}}`),
 		cursor:       relay.CursorPosition{X: 720, Y: 450, Screen: 0, Window: 12345},
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	document, err := service.DesktopInfo(context.Background())
 	if err != nil {
@@ -910,7 +964,7 @@ func TestDesktopInfoCombinesStateAndCursor(t *testing.T) {
 
 func TestDesktopInfoCarriesWorkingRules(t *testing.T) {
 	backend := &fakeRelay{controlState: []byte(`{"status":"ok"}`)}
-	document, err := NewService(backend, "coddy-session").DesktopInfo(context.Background())
+	document, err := NewService(backend, "test-agent").DesktopInfo(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -933,7 +987,7 @@ func TestDesktopInfoForwardsBrowserStatusUnchanged(t *testing.T) {
 		controlState: []byte(`{"status":"ok","browser":{"status":"failed"},"control":{"owner":"none"}}`),
 		cursor:       relay.CursorPosition{X: 1, Y: 2},
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	document, err := service.DesktopInfo(context.Background())
 	if err != nil {
@@ -954,7 +1008,7 @@ func TestDesktopInfoForwardsBrowserStatusUnchanged(t *testing.T) {
 
 func TestOpenURLActionDelegatesToRelay(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{
 		Action: "open_url",
@@ -973,7 +1027,7 @@ func TestOpenURLActionDelegatesToRelay(t *testing.T) {
 
 func TestOpenURLActionRequiresURL(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	if _, err := service.Execute(context.Background(), Input{Action: "open_url"}); err == nil {
 		t.Fatal("expected an error when url is missing")
@@ -985,7 +1039,7 @@ func TestOpenURLActionRequiresURL(t *testing.T) {
 
 func TestSaveRecordingPassesKeepPauses(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	if _, err := service.RecordScreen(context.Background(), RecordInput{Mode: "SAVE_RECORDING", KeepPauses: true}); err != nil {
 		t.Fatal(err)
@@ -999,7 +1053,7 @@ func TestRenderAgainPassesNameAndKeepPauses(t *testing.T) {
 	backend := &fakeRelay{
 		renderResp: []byte(`{"status":"saved","path":"/recordings/relay-20261224-120000.mp4","sizeBytes":512}`),
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.RecordScreen(context.Background(), RecordInput{
 		Mode:       "RENDER_AGAIN",
@@ -1022,7 +1076,7 @@ func TestRenderAgainPassesNameAndKeepPauses(t *testing.T) {
 
 func TestReviewReturnsThePictureOfANamedRecording(t *testing.T) {
 	backend := &fakeRelay{}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.RecordScreen(context.Background(), RecordInput{
 		Mode: "REVIEW",
@@ -1047,7 +1101,7 @@ func TestRenderAgainFollowsRenderingStatus(t *testing.T) {
 			[]byte(`{"active":false,"render":{"status":"saved","path":"/recordings/relay-20261224-120000.mp4","sizeBytes":2048,"durationMs":90000,"videoDurationMs":80000,"skippedMs":10000}}`),
 		},
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	result, err := service.RecordScreen(context.Background(), RecordInput{Mode: "RENDER_AGAIN"})
 	if err != nil {
@@ -1062,7 +1116,7 @@ func TestRenderAgainNotFoundReachesCaller(t *testing.T) {
 	backend := &fakeRelay{
 		renderErr: &relay.APIError{Status: 404, Code: "NOT_FOUND", Message: "the source of this recording is no longer kept"},
 	}
-	service := NewService(backend, "coddy-session")
+	service := NewService(backend, "test-agent")
 
 	_, err := service.RecordScreen(context.Background(), RecordInput{Mode: "RENDER_AGAIN", Name: "missing.mp4"})
 	if err == nil {
@@ -1071,5 +1125,68 @@ func TestRenderAgainNotFoundReachesCaller(t *testing.T) {
 	var apiErr *relay.APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != 404 {
 		t.Fatalf("err = %v, want 404 APIError", err)
+	}
+}
+
+func TestRecordScreenListReturnsTheEvidence(t *testing.T) {
+	service := NewService(&fakeRelay{}, "test-agent")
+	result, err := service.RecordScreen(context.Background(), RecordInput{Mode: "LIST"})
+	if err != nil || !strings.Contains(result.Text, "relay-20261225-090000.mp4") {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+}
+
+func TestDesktopInfoStaysReadableWhileTheScreenIsPrivate(t *testing.T) {
+	service := NewService(&privateRelay{}, "test-agent")
+	data, err := service.DesktopInfo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "screenPrivate") || strings.Contains(string(data), `"cursor"`) {
+		t.Fatalf("info = %s", data)
+	}
+}
+
+type privateRelay struct{ fakeRelay }
+
+func (*privateRelay) Cursor(context.Context) (relay.CursorPosition, error) {
+	return relay.CursorPosition{}, &relay.APIError{Status: 409, Code: "OBSERVATION_PAUSED", Message: "private"}
+}
+
+func TestInputFollowsThePaceOfTheDesktop(t *testing.T) {
+	fast := relay.Pace{CharacterMS: 6, TextMaxMS: 60_000, TextChunk: 200, SettleMS: 50, MoveSteps: 4, MoveDelayMS: 8}
+	backend := &fakeRelay{pace: fast}
+	service := NewService(backend, "agent")
+	if _, err := service.Execute(context.Background(), Input{Action: "left_click", Coordinate: []int{1000, 600}}); err != nil {
+		t.Fatal(err)
+	}
+	moves := 0
+	for _, action := range backend.actions {
+		if action.Type == "move" {
+			moves++
+		}
+	}
+	if last := backend.actions[len(backend.actions)-1]; moves != 4 || last.DurationMS != 50 {
+		t.Fatalf("moves = %d, last = %+v; want 4 moves and a 50 ms wait", moves, last)
+	}
+
+	backend.batches = nil
+	if _, err := service.Execute(context.Background(), Input{Action: "type", Text: strings.Repeat("a", 1000)}); err != nil {
+		t.Fatal(err)
+	}
+	if len(backend.batches) != 5 || backend.batches[0][0].DelayMS != 6 {
+		t.Fatalf("requests = %d, first = %+v; want 5 with 6 ms", len(backend.batches), backend.batches[0])
+	}
+}
+
+func TestLongTextIsTypedFasterToEndInTime(t *testing.T) {
+	for length, want := range map[int]int{500: 110, 1000: 60, 4096: 14} {
+		backend := &fakeRelay{}
+		if _, err := NewService(backend, "agent").Execute(context.Background(), Input{Action: "type", Text: strings.Repeat("a", length)}); err != nil {
+			t.Fatal(err)
+		}
+		if got := backend.batches[0][0].DelayMS; got != want {
+			t.Errorf("%d characters: delay = %d ms, want %d", length, got, want)
+		}
 	}
 }

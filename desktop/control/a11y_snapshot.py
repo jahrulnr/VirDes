@@ -7,6 +7,11 @@ import argparse
 import json
 from typing import Any
 
+try:
+    from ui_snapshot import state_nicks
+except ImportError:  # repo-layout import in unit tests
+    from desktop.control.ui_snapshot import state_nicks
+
 
 def serialize_accessible(
     accessible: Any, budget: dict[str, int], *, desktop_coords: int
@@ -63,16 +68,9 @@ def serialize_accessible(
 
 
 def _state_names(accessible: Any) -> list[str]:
-    try:
-        raw_states = accessible.getState().getStates()
-    except Exception:
-        return []
     names: list[str] = []
-    for state in raw_states:
-        text = str(getattr(state, "name", state)).lower()
-        text = text.removeprefix("state_").replace("_", "-")
-        if text and text not in names:
-            names.append(text[:64])
+    for nick in state_nicks(accessible):
+        names.append(nick[:64])
         if len(names) >= 24:
             break
     return names

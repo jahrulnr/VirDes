@@ -12,17 +12,14 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
+# The control package lies next to the scripts, in the image and in the repository.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from control.profiles import display_size, startup_profile  # noqa: E402
+
 
 DEFAULT_START_PAGE = "http://127.0.0.1:8080/start-page/index.html"
-SHOWCASE_WINDOW_PLACEMENT = {
-    "left": 170,
-    "top": 60,
-    "right": 1270,
-    "bottom": 820,
-    "maximized": False,
-}
-SHOWCASE_MAX_WIDTH = 1120
-SHOWCASE_MAX_HEIGHT = 820
+# How much larger than the window of the profile a kept window may be.
+PLACEMENT_SLACK = (20, 60)
 
 
 def _update_preferences(path: Path, update: Callable[[dict[str, Any]], bool]) -> bool:
@@ -98,7 +95,12 @@ def _set_default_start_page(path: Path) -> bool:
     return _update_preferences(path, update)
 
 
-def _set_showcase_window_placement(path: Path) -> bool:
+def _set_window_placement(path: Path) -> bool:
+    display_width, display_height = display_size(os.environ)
+    window_left, window_top, window_width, window_height = startup_profile(
+        os.environ
+    ).browser_rect(display_width, display_height)
+
     def update(data: dict[str, Any]) -> bool:
         browser = data.get("browser")
         if not isinstance(browser, dict):
@@ -116,8 +118,6 @@ def _set_showcase_window_placement(path: Path) -> bool:
             bottom = int(placement["bottom"])
             width = right - left
             height = bottom - top
-            display_width = int(os.environ.get("WIDTH", "1440"))
-            display_height = int(os.environ.get("HEIGHT", "900"))
             is_safe = (
                 placement.get("maximized") is False
                 and left >= 0
@@ -125,9 +125,9 @@ def _set_showcase_window_placement(path: Path) -> bool:
                 and right <= display_width
                 and bottom <= display_height
                 and width > 0
-                and width <= SHOWCASE_MAX_WIDTH
+                and width <= window_width + PLACEMENT_SLACK[0]
                 and height > 0
-                and height <= SHOWCASE_MAX_HEIGHT
+                and height <= window_height + PLACEMENT_SLACK[1]
             )
         except (KeyError, TypeError, ValueError):
             is_safe = False
@@ -135,7 +135,13 @@ def _set_showcase_window_placement(path: Path) -> bool:
         if is_safe:
             return False
 
-        placement.update(SHOWCASE_WINDOW_PLACEMENT)
+        placement.update(
+            left=window_left,
+            top=window_top,
+            right=window_left + window_width,
+            bottom=window_top + window_height,
+            maximized=False,
+        )
         browser["window_placement"] = placement
         return True
 
@@ -148,7 +154,7 @@ def configure_profile(profile_preferences: Path, master_preferences: Path) -> in
     for path in (master_preferences, profile_preferences):
         _set_bookmark_bar_hidden(path)
         _set_default_start_page(path)
-        _set_showcase_window_placement(path)
+        _set_window_placement(path)
     return 0
 
 

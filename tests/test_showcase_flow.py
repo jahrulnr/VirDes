@@ -2,7 +2,6 @@ import time
 import unittest
 
 from desktop.control.showcase import (
-    SHOWCASE_ACTIVE_ZOOM,
     SHOWCASE_IDLE_ZOOM,
     ShowcaseCamera,
 )
@@ -17,13 +16,13 @@ from tools.relay_showcase_flow import (
 
 class ShowcaseFlowTests(unittest.TestCase):
     def test_showcase_camera_zooms_on_activity_and_returns_idle(self):
-        camera = ShowcaseCamera(width=1440, height=900, idle_timeout_seconds=0.02)
+        camera = ShowcaseCamera(width=1440, height=900, active_zoom=2.0, idle_timeout_seconds=0.02)
         events = []
         camera.subscribe(events.append)
 
         self.assertEqual(camera.state()["zoom"], SHOWCASE_IDLE_ZOOM)
         camera.follow(900, 420)
-        self.assertEqual(camera.state()["zoom"], SHOWCASE_ACTIVE_ZOOM)
+        self.assertEqual(camera.state()["zoom"], 2.0)
         deadline = time.monotonic() + 5
         while len(events) < 2 and time.monotonic() < deadline:
             time.sleep(0.01)

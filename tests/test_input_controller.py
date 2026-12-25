@@ -8,6 +8,7 @@ from desktop.control.input_controller import (
     InputController,
     SubprocessRunner,
 )
+from desktop.control.profiles import PROFILES
 
 
 class FakeClock:
@@ -87,8 +88,15 @@ class InputControllerTests(unittest.TestCase):
         # xdotool in the desktop image halves --delay across key-down and
         # key-up, so the wire value is doubled to keep the effective
         # inter-character delay at the user-facing target.
-        self.assertEqual(InputController.TEXT_DELAY_MS, 110)
-        self.assertEqual(InputController.XDOTOOL_TEXT_DELAY_MS, 220)
+        self.controller.pace = lambda: PROFILES["demo"].pace
+        self.controller.apply("agent-1", [{"type": "text", "text": "a"}])
+        self.controller.apply("agent-1", [{"type": "text", "text": "b", "delayMs": 14}])
+        self.assertEqual([command[4] for command in self.runner.commands], ["220", "28"])
+
+    def test_text_delay_is_bounded(self):
+        for delay in (0, 201, 1.5, True, "6"):
+            with self.assertRaises(ValidationError):
+                self.controller.apply("agent-1", [{"type": "text", "text": "a", "delayMs": delay}])
 
     def test_camera_failure_does_not_turn_a_completed_click_into_a_retryable_error(self):
         def broken_camera(_x, _y):
@@ -220,7 +228,7 @@ class InputControllerTests(unittest.TestCase):
                     "type",
                     "--clearmodifiers",
                     "--delay",
-                    "220",
+                    "12",
                     "--",
                     "hello; $(touch /tmp/nope)",
                 ],
@@ -358,15 +366,15 @@ class InputControllerTests(unittest.TestCase):
             self.runner.commands,
             [
                 [
-                    "xdotool", "type", "--clearmodifiers", "--delay", "220",
+                    "xdotool", "type", "--clearmodifiers", "--delay", "12",
                     "--", "caf",
                 ],
                 [
-                    "xdotool", "key", "--clearmodifiers", "--delay", "220",
+                    "xdotool", "key", "--clearmodifiers", "--delay", "12",
                     "U00E9", "U65E5",
                 ],
                 [
-                    "xdotool", "type", "--clearmodifiers", "--delay", "220",
+                    "xdotool", "type", "--clearmodifiers", "--delay", "12",
                     "--", "x",
                 ],
             ],
@@ -381,7 +389,7 @@ class InputControllerTests(unittest.TestCase):
             self.runner.commands,
             [
                 [
-                    "xdotool", "key", "--clearmodifiers", "--delay", "220",
+                    "xdotool", "key", "--clearmodifiers", "--delay", "12",
                     "U2713", "U2713", "U1F600",
                 ],
             ],

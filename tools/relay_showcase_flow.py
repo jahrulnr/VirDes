@@ -242,8 +242,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     token = os.environ.get(args.token_env)
-    if not token and ":8090/" not in args.url:
-        print(f"{args.token_env} is required for an external MCP endpoint", file=sys.stderr)
+    if not token:
+        print(f"{args.token_env} is required for the MCP endpoint", file=sys.stderr)
         return 2
 
     try:

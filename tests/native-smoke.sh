@@ -1,6 +1,6 @@
 #!/bin/sh
 # Live checks for the Docker-less native runtime (Xvfb :99).
-# Skips Coddy, AT-SPI, Chromium, the install broker, and Selkies.
+# Skips AT-SPI, Chromium, and the install broker.
 set -eu
 
 relay_base=${RELAY_BASE_URL:-http://127.0.0.1:8080}
