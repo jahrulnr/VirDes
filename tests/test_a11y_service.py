@@ -172,6 +172,10 @@ class OpenUrlTests(unittest.TestCase):
         patcher = patch.object(a11y_service, "CHROMIUM_LOG_PATH", self.chromium_log)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # The computer that runs the tests may be one that needs the hint.
+        hint = patch.object(a11y_service, "_sandbox_hint", return_value="")
+        hint.start()
+        self.addCleanup(hint.stop)
 
     def test_rejects_bad_url_before_launch(self):
         with self.assertRaises(ValueError), patch.object(
