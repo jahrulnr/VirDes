@@ -3,7 +3,9 @@
 A virtual desktop where AI agents work and humans can take over anytime, in one Docker
 container. Bring your own agent: anything that speaks MCP can drive it.
 
-![An agent draws a diagram in VirDes and asks for help. A person takes control, adds a box, and hands back. The agent finishes, and its recording shows the same moment.](docs/assets/virdes-showcase.gif)
+<p align="center">
+  <img src="docs/assets/virdes-showcase.gif" alt="An agent draws a diagram in VirDes and asks for help. A person takes control, adds a box, and hands back. The agent finishes, and its recording shows the same moment.">
+</p>
 
 *One session, two views: the page that you watch, and the recording that the agent makes.*
 
