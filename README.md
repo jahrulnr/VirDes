@@ -349,8 +349,8 @@ appear in the desktop like those of any other server. Limits for memory and CPU 
 > root. This stops mistakes, not a determined attacker. Use it only for projects that you
 > would also run directly on your computer.
 
-Tested with Docker Engine 26.1 on Linux, amd64. Not tested with Docker Desktop, WSL, or
-arm64.
+Tested with Docker Engine on Debian 13 (amd64) and Ubuntu 24.04 (amd64 and arm64). Not
+tested with Docker Desktop or WSL.
 
 ## Architecture at a glance
 

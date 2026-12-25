@@ -31,8 +31,8 @@ docker version --format '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}'
 | Memory | About 0.7 GB with one browser page open; plan 2 GB or more for work |
 | Download | About 770 MB for amd64, 740 MB for arm64 |
 | Disk | About 2.1 GB for the image, plus what the user installs and records |
-| Tested | Docker Engine 26.1 on Linux, amd64. The arm64 image so far only under emulation |
-| Not tested | A real arm64 machine, Docker Desktop on macOS and Windows, Docker in WSL, other versions |
+| Tested | Docker Engine 26.1 on Debian 13 (amd64), 28.0 on Ubuntu 24.04 (amd64 and arm64) |
+| Not tested | Docker Desktop on macOS and Windows, Docker in WSL, other versions |
 
 In WSL, run `docker` inside the distribution that has it.
 

@@ -157,8 +157,9 @@ address only.
 
 | Platform | Tested |
 | --- | --- |
-| Docker Engine 26.1 on Linux, amd64 | Yes |
-| Docker Desktop, Docker in WSL, macOS, Windows, arm64 | No. The program compiles for them |
+| Docker Engine on Linux: Debian 13 (amd64), Ubuntu 24.04 (amd64, arm64) | Yes |
+| Windows, macOS (Intel, Apple) | Only that the program starts, lists its tools, and says what is wrong with Docker. No desktop |
+| Docker Desktop, Docker in WSL | No |
 
 ## Who may do what
 
