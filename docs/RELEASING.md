@@ -4,7 +4,9 @@ A release is one version of the desktop image for `linux/amd64` and `linux/arm64
 same version of the [launcher](LAUNCHER.md). Only a maintainer releases, by pushing a tag. The workflow is
 [`.github/workflows/release.yml`](../.github/workflows/release.yml).
 
-No version is published yet. The registry in the workflow is GitHub's, `ghcr.io`.
+The published versions are on the
+[releases page](https://github.com/jahrulnr/virdes/releases). The images are on `ghcr.io`, and
+anybody can download them.
 
 ## Run a released version
 
@@ -32,8 +34,8 @@ as for a local build. Without `VIRDES_IMAGE`, Compose uses the image that you bu
    git push origin v0.2.0
    ```
 
-3. Only after the first release: open the package page on GitHub and set its visibility to
-   public. GitHub creates it private.
+3. Replace the version number in the commands of `docs/LAUNCHER.md`, `docs/INTEGRATION.md`,
+   and this page.
 4. Copy the digest from the run summary into the release notes. The summary also shows the
    compressed size of each architecture.
 

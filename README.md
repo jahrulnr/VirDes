@@ -97,8 +97,9 @@ rules. Any other MCP client can connect by hand:
 The local default for `MCP_AUTH_TOKEN` is in [`.env.example`](.env.example). Use a
 model that can read images: canvas and many Electron surfaces only show in screenshots.
 
-**Several agents at once?** Use the [launcher](docs/LAUNCHER.md) instead of steps 1 and 2.
-It starts a desktop of its own for each agent and stops it when nobody uses it.
+**No clone, or several agents at once?** Use the [launcher](docs/LAUNCHER.md) instead of steps 1
+and 2. It is one command with `npx` or `uvx`. It starts a desktop of its own for each agent and
+stops it when nobody uses it.
 
 **3. Give it a task**
 

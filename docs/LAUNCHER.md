@@ -10,39 +10,35 @@ yourself.
 
 ## Set it up
 
-It is not published yet; build it from this repository. You need Go 1.25 and the image:
+You need Docker, and Node.js 18 or later, or uv. Add the launcher to the agent application as
+a stdio MCP server:
 
 ```bash
-docker compose build
-make launcher          # writes dist/virdes
-dist/virdes setup      # checks Docker and the image
+URL=https://github.com/jahrulnr/virdes/releases/download/v0.2.0/virdes-0.2.0.tgz
+claude mcp add virdes -- npx -y "$URL"     # Claude Code
+codex mcp add virdes -- npx -y "$URL"      # Codex
+nusashell mcp add virdes -- npx -y "$URL"  # NusaShell
 ```
 
-Add it to the agent application as a stdio MCP server, with the full path and no arguments:
+In an application with a settings file:
 
 ```json
-{ "mcpServers": { "virdes": { "command": "/path/to/dist/virdes" } } }
+{ "mcpServers": { "virdes": { "command": "npx", "args": ["-y", "https://github.com/jahrulnr/virdes/releases/download/v0.2.0/virdes-0.2.0.tgz"] } } }
 ```
 
-```bash
-claude mcp add virdes -- /path/to/dist/virdes     # Claude Code
-codex mcp add virdes -- /path/to/dist/virdes      # Codex
-nusashell mcp add virdes -- /path/to/dist/virdes  # NusaShell
-```
+The launcher starts the desktop image of its own version. The first tool call downloads
+it, about 770 MB. To do that before, run `npx -y "$URL" setup`; it also checks Docker.
 
-After the first release, no build is necessary. Everything is on the
-[releases page](https://github.com/jahrulnr/virdes/releases); nothing is on npm or PyPI. **Do not
-shorten these commands to `npx virdes` or `uvx virdes`:** a package with that name there is
-not from this project.
+Everything is on the [releases page](https://github.com/jahrulnr/virdes/releases); nothing is
+on npm or PyPI. **Do not shorten the command to `npx virdes` or `uvx virdes`:** a package with
+that name there is not from this project.
 
-| You have | Use in place of `/path/to/dist/virdes` |
+| You have | Command |
 | --- | --- |
-| Node.js 18 or later | `npx -y https://github.com/jahrulnr/virdes/releases/download/v0.2.0/virdes-0.2.0.tgz` |
 | Node.js on Windows, when the application cannot start `npx` | The same with `cmd /c` before it |
 | uv | `uvx --no-index --find-links https://github.com/jahrulnr/virdes/releases/expanded_assets/v0.2.0 virdes` |
-| Neither | The program for your system from the releases page. Compare it with `SHA256SUMS` |
-
-The launcher starts the desktop image of its own version.
+| Neither | The full path of the program for your system from the releases page. Compare it with `SHA256SUMS` |
+| This repository and Go 1.25 | `docker compose build && make launcher`, then the full path of `dist/virdes` |
 
 On Linux and macOS, make a downloaded program executable with `chmod +x`. The programs are
 not signed. macOS and Windows can warn about one that you downloaded
