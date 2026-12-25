@@ -26,7 +26,7 @@ from urllib.parse import quote
 
 ROOTS = ("Downloads", "artifacts", "workspace")
 UPLOAD_FOLDER = "Downloads"
-PART_PREFIX = ".relay-upload-"
+PART_PREFIX = ".virdes-upload-"
 MAX_NAME_BYTES = 200
 MAX_LISTED = 500
 # An upload must not take the last space that the desktop itself needs.
@@ -47,13 +47,13 @@ class FileError(Exception):
 
 
 def upload_limit(environ: Mapping[str, str]) -> int:
-    """Largest file in bytes, from RELAY_UPLOAD_MAX_MB."""
-    raw = environ.get("RELAY_UPLOAD_MAX_MB", "").strip()
+    """Largest file in bytes, from VIRDES_UPLOAD_MAX_MB."""
+    raw = environ.get("VIRDES_UPLOAD_MAX_MB", "").strip()
     if raw.isascii() and raw.isdigit() and int(raw) > 0:
         return int(raw) * 1024 * 1024
     if raw:
         print(
-            "control-api: RELAY_UPLOAD_MAX_MB must be a whole number of MiB above 0; "
+            "control-api: VIRDES_UPLOAD_MAX_MB must be a whole number of MiB above 0; "
             f"using {DEFAULT_LIMIT_MB}",
             flush=True,
         )

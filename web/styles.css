@@ -53,7 +53,7 @@ summary:focus-visible,
   outline-offset: 3px;
 }
 
-.relay-shell {
+.virdes-shell {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
   width: 100%;
@@ -61,11 +61,11 @@ summary:focus-visible,
   overflow: hidden;
   background: var(--shell);
 }
-body[data-sidebar-open="false"] .relay-shell {
+body[data-sidebar-open="false"] .virdes-shell {
   grid-template-columns: minmax(0, 1fr) 64px;
 }
 
-.relay-stage {
+.virdes-stage {
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -285,17 +285,17 @@ body[data-takeover="click"]:is([data-owner="none"], [data-owner="agent"]) .obser
 .feed-placeholder p { margin: 0; }
 .feed-placeholder-sub { margin: 0; color: #666c66; font-size: 10px; }
 
-.relay-cube {
+.virdes-cube {
   position: relative;
   width: 30px;
   height: 30px;
   display: block;
   transform: rotate(30deg) skew(-4deg, -4deg);
 }
-.relay-cube i { position: absolute; width: 14px; height: 14px; background: #c6c8c2; }
-.relay-cube i:nth-child(1) { inset: 0 auto auto 8px; background: #eef0e9; }
-.relay-cube i:nth-child(2) { inset: 12px auto auto 1px; background: #949991; }
-.relay-cube i:nth-child(3) { inset: 12px 1px auto auto; background: #657169; }
+.virdes-cube i { position: absolute; width: 14px; height: 14px; background: #c6c8c2; }
+.virdes-cube i:nth-child(1) { inset: 0 auto auto 8px; background: #eef0e9; }
+.virdes-cube i:nth-child(2) { inset: 12px auto auto 1px; background: #949991; }
+.virdes-cube i:nth-child(3) { inset: 12px 1px auto auto; background: #657169; }
 
 .control-drawer {
   position: static;
@@ -592,7 +592,7 @@ code { font-family: "DejaVu Sans Mono", monospace; font-size: .9em; }
 
 /* Tablet portrait keeps the stage above the sidebar; desktop stays side by side. */
 @media (max-width: 860px) {
-  .relay-shell {
+  .virdes-shell {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
   }
@@ -610,7 +610,7 @@ code { font-family: "DejaVu Sans Mono", monospace; font-size: .9em; }
 }
 
 /* /embed: the screen and one bar below it, down to a panel of about 400 px. */
-[data-view="embed"] .relay-shell {
+[data-view="embed"] .virdes-shell {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
 }

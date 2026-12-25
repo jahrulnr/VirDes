@@ -1,1 +1,1 @@
-"""Relay AI Desktop services."""
+"""VirDes services."""

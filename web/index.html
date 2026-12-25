@@ -4,14 +4,14 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#111311">
-    <title>Relay Desktop</title>
+    <title>VirDes</title>
     <script src="/view.js"></script>
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body data-owner="none" data-sidebar-open="true">
     <a class="skip-link" href="#desktop-screen">Skip to desktop</a>
-    <div class="relay-shell">
-    <main class="relay-stage" id="relay-stage">
+    <div class="virdes-shell">
+    <main class="virdes-stage" id="virdes-stage">
       <div
         id="desktop-screen"
         class="desktop-screen"
@@ -20,7 +20,7 @@
       >
         <div class="desktop-viewport" id="desktop-viewport">
           <div class="feed-placeholder" id="feed-placeholder" role="status" aria-busy="true">
-            <span class="relay-cube" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="virdes-cube" aria-hidden="true"><i></i><i></i><i></i></span>
             <p id="feed-placeholder-label">Connecting to desktop</p>
             <p class="feed-placeholder-sub" id="feed-placeholder-sub">Waiting for VNC signal</p>
           </div>
@@ -97,7 +97,7 @@
       <header class="sidebar-session-heading">
         <div>
           <p class="eyebrow">Shared session</p>
-          <h1 id="sidebar-title">Relay Desktop</h1>
+          <h1 id="sidebar-title">VirDes</h1>
         </div>
         <div class="sidebar-session-actions">
           <button
@@ -253,10 +253,10 @@
 
     <dialog id="credentials-dialog" class="credentials-dialog">
       <form id="credentials-form" method="dialog">
-        <span class="relay-cube dialog-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="virdes-cube dialog-mark" aria-hidden="true"><i></i><i></i><i></i></span>
         <p class="eyebrow">Private desktop</p>
-        <h2>Connect to Relay</h2>
-        <p>Enter the VNC password configured in Compose. The local development default is <code>testtest</code>.</p>
+        <h2>Connect to VirDes</h2>
+        <p>Enter the VNC password configured in Compose. The local development default is <code>testtest</code>. If your agent started this desktop, run <code>virdes view</code> instead; it signs you in.</p>
         <label for="vnc-password">VNC password</label>
         <input id="vnc-password" type="password" autocomplete="current-password" required autofocus>
         <button class="dialog-action" value="connect">Open desktop</button>

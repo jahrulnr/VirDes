@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Small capability-safe client for Relay's operator API."""
+"""Small capability-safe client for VirDes's operator API."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 
-class RelayClient:
+class VirDesClient:
     def __init__(
         self,
         *,
@@ -39,7 +39,7 @@ class RelayClient:
         headers = {"Content-Type": "application/json"}
         if auth:
             if not self.token:
-                raise ValueError("RELAY_OPERATOR_TOKEN is required for this command")
+                raise ValueError("VIRDES_OPERATOR_TOKEN is required for this command")
             headers["Authorization"] = f"Bearer {self.token}"
         data = json.dumps(body, separators=(",", ":")).encode() if body is not None else None
         request = urllib.request.Request(
@@ -59,7 +59,7 @@ class RelayClient:
                 detail = json.loads(error.read()).get("error", {}).get("message")
             except (json.JSONDecodeError, AttributeError):
                 detail = None
-            raise RuntimeError(detail or f"Relay returned HTTP {error.code}") from None
+            raise RuntimeError(detail or f"VirDes returned HTTP {error.code}") from None
 
     def status(self) -> dict[str, object]:
         return self._request("GET", "/api/v1/control", auth=False)  # type: ignore[return-value]
@@ -112,10 +112,10 @@ def json_argument(value: str) -> object:
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(description="Operate a Relay desktop session")
+    root = argparse.ArgumentParser(description="Operate a VirDes desktop session")
     root.add_argument(
         "--base-url",
-        default=os.environ.get("RELAY_BASE_URL", "http://127.0.0.1:8080"),
+        default=os.environ.get("VIRDES_BASE_URL", "http://127.0.0.1:8080"),
     )
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("status")
@@ -136,9 +136,9 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
-    client = RelayClient(
+    client = VirDesClient(
         base_url=args.base_url,
-        token=os.environ.get("RELAY_OPERATOR_TOKEN"),
+        token=os.environ.get("VIRDES_OPERATOR_TOKEN"),
     )
     try:
         if args.command == "status":
@@ -161,7 +161,7 @@ def main() -> int:
         print(json.dumps(result, indent=2))
         return 0
     except (OSError, RuntimeError, ValueError) as error:
-        print(f"relayctl: {error}", file=sys.stderr)
+        print(f"virdesctl: {error}", file=sys.stderr)
         return 1
 
 

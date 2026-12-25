@@ -104,11 +104,11 @@ class TmuxBridge:
         home: Path | None = None,
         socket_dir: Path | None = None,
     ) -> None:
-        self.user = user or os.environ.get("RELAY_DESKTOP_USER", "desktop")
-        self.home = Path(home or os.environ.get("RELAY_DESKTOP_HOME", "/home/desktop"))
+        self.user = user or os.environ.get("VIRDES_DESKTOP_USER", "desktop")
+        self.home = Path(home or os.environ.get("VIRDES_DESKTOP_HOME", "/home/desktop"))
         runtime = os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000")
-        self.socket_dir = Path(socket_dir or os.environ.get("RELAY_TMUX_SOCKET_DIR", f"{runtime}/relay-tmux"))
-        self.socket_path = self.socket_dir / "relay.sock"
+        self.socket_dir = Path(socket_dir or os.environ.get("VIRDES_TMUX_SOCKET_DIR", f"{runtime}/virdes-tmux"))
+        self.socket_path = self.socket_dir / "virdes.sock"
 
     def _run(self, command: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
         env = {
@@ -161,7 +161,7 @@ class TmuxBridge:
                 "new-session",
                 "-d",
                 "-s",
-                "relay-bootstrap",
+                "virdes-bootstrap",
                 "-c",
                 str(self.home),
                 "bash",
@@ -171,7 +171,7 @@ class TmuxBridge:
             check=False,
         )
         self._run(
-            ["tmux", "-S", str(self.socket_path), "kill-session", "-t", "relay-bootstrap"],
+            ["tmux", "-S", str(self.socket_path), "kill-session", "-t", "virdes-bootstrap"],
             check=False,
         )
 

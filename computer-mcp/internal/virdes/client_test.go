@@ -1,4 +1,4 @@
-package relay
+package virdes
 
 import (
 	"context"
@@ -339,7 +339,7 @@ func TestClientRenderRecordingBodies(t *testing.T) {
 		keepPauses bool
 		wantBody   string
 	}{
-		{name: "with name and pauses", recName: "relay-20261224-120000.mp4", keepPauses: true, wantBody: `{"keepPauses":true,"name":"relay-20261224-120000.mp4"}`},
+		{name: "with name and pauses", recName: "virdes-20261224-120000.mp4", keepPauses: true, wantBody: `{"keepPauses":true,"name":"virdes-20261224-120000.mp4"}`},
 		{name: "without name", recName: "", keepPauses: false, wantBody: `{}`},
 	}
 	for _, tc := range cases {
@@ -376,7 +376,7 @@ func TestClientReviewRecordingReturnsImageBytes(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/recording/review" ||
-			strings.TrimSpace(string(body)) != `{"name":"relay-20261224-120000.mp4"}` {
+			strings.TrimSpace(string(body)) != `{"name":"virdes-20261224-120000.mp4"}` {
 			t.Errorf("request = %s %s %s", r.Method, r.URL.Path, body)
 		}
 		_, _ = w.Write([]byte("\xff\xd8jpeg"))
@@ -387,7 +387,7 @@ func TestClientReviewRecordingReturnsImageBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, err := client.ReviewRecording(context.Background(), "relay-20261224-120000.mp4")
+	image, err := client.ReviewRecording(context.Background(), "virdes-20261224-120000.mp4")
 	if err != nil || string(image) != "\xff\xd8jpeg" {
 		t.Fatalf("image = %q, err = %v", image, err)
 	}

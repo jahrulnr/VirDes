@@ -47,12 +47,12 @@ def main() -> int:
         for title, block in steps:
             lines += [f"echo; echo '=== {title}'\n", block]
         script.write_text("".join(lines), encoding="utf-8")
-        name = f"relay-{MARK}-{os.getpid()}"
+        name = f"virdes-{MARK}-{os.getpid()}"
         environ = {
             **os.environ,
-            "RELAY_IMAGE": sys.argv[1],
-            "RELAY_NAME": name,
-            "RELAY_SECRETS": str(Path(folder, "relay.env")),
+            "VIRDES_IMAGE": sys.argv[1],
+            "VIRDES_NAME": name,
+            "VIRDES_SECRETS": str(Path(folder, "virdes.env")),
         }
         result = subprocess.run(["bash", str(script)], cwd=folder, env=environ)
         if result.returncode:

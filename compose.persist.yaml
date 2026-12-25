@@ -6,7 +6,7 @@ services:
   desktop:
     volumes:
       - desktop-home:/home/desktop
-      - desktop-state:/var/lib/relay
+      - desktop-state:/var/lib/virdes
 
 volumes:
   desktop-home:

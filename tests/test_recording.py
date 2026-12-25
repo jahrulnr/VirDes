@@ -107,8 +107,8 @@ class ScreenRecorderTests(unittest.TestCase):
         self.assertIn("-framerate", command)
         self.assertEqual(command[command.index("-framerate") + 1], "30")
         self.assertEqual(command[command.index("-crf") + 1], "18")
-        self.assertTrue(command[-1].endswith("/.relay-test.source.mp4"))
-        self.assertTrue(state.outputPath.endswith("/relay-test.mp4"))
+        self.assertTrue(command[-1].endswith("/.virdes-test.source.mp4"))
+        self.assertTrue(state.outputPath.endswith("/virdes-test.mp4"))
 
     def test_a_pause_stops_the_capture_process_and_resume_continues_it(self):
         recorder = ScreenRecorder(width=800, height=600)
@@ -359,12 +359,12 @@ class ScreenRecorderTests(unittest.TestCase):
             recorder.render_again()
         self.assertIn("no longer kept", str(ctx.exception))
         with self.assertRaises(RecordingNotFoundError):
-            recorder.render_again("relay-19990101-000000.mp4")
+            recorder.render_again("virdes-19990101-000000.mp4")
 
         # A failed take (rendered: false) can still be rendered again.
-        raw = self.output_dir / ".relay-20200101-000000.source.mp4"
+        raw = self.output_dir / ".virdes-20200101-000000.source.mp4"
         raw.write_bytes(b"raw" * 16)
-        timeline = self.output_dir / ".relay-20200101-000000.timeline.json"
+        timeline = self.output_dir / ".virdes-20200101-000000.timeline.json"
         timeline.write_text(json.dumps({
             "version": 1, "width": 800, "height": 600,
             "durationSeconds": 3.0, "rendered": False,
@@ -374,9 +374,9 @@ class ScreenRecorderTests(unittest.TestCase):
             patch("desktop.control.recording.subprocess.run", side_effect=self.run_for()),
             patch("desktop.control.recording.plan_camera", side_effect=camera_plan.plan),
         ):
-            result = recorder.render_again("relay-20200101-000000.mp4")
+            result = recorder.render_again("virdes-20200101-000000.mp4")
         self.assertEqual(result["status"], "saved")
-        self.assertTrue((self.output_dir / "relay-20200101-000000.mp4").exists())
+        self.assertTrue((self.output_dir / "virdes-20200101-000000.mp4").exists())
 
     def test_render_again_conflicts_with_capture_and_render(self):
         recorder = ScreenRecorder(width=800, height=600)
@@ -615,9 +615,9 @@ class ScreenRecorderTests(unittest.TestCase):
         now = time.time()
 
         def make_take(stamp, rendered, age_seconds):
-            raw = self.output_dir / f".relay-{stamp}.source.mp4"
+            raw = self.output_dir / f".virdes-{stamp}.source.mp4"
             raw.write_bytes(b"raw" * 4)
-            timeline = self.output_dir / f".relay-{stamp}.timeline.json"
+            timeline = self.output_dir / f".virdes-{stamp}.timeline.json"
             timeline.write_text(json.dumps({
                 "version": 1, "width": 800, "height": 600,
                 "durationSeconds": 1.0, "rendered": rendered,
@@ -630,9 +630,9 @@ class ScreenRecorderTests(unittest.TestCase):
 
         old_rendered, old_timeline = make_take("20200101-000000", True, 25 * 3600)
         failed_raw, _ = make_take("20200102-000000", False, 25 * 3600)
-        orphan_raw = self.output_dir / ".relay-20200103-000000.source.mp4"
+        orphan_raw = self.output_dir / ".virdes-20200103-000000.source.mp4"
         orphan_raw.write_bytes(b"raw" * 4)
-        output_mp4 = self.output_dir / "relay-20200104-000000.mp4"
+        output_mp4 = self.output_dir / "virdes-20200104-000000.mp4"
         output_mp4.write_bytes(b"out" * 4)
         kept = [make_take(f"2020011{i}-000000", True, i * 60) for i in range(4)]
 
@@ -652,7 +652,7 @@ class ScreenRecorderTests(unittest.TestCase):
     def test_recovery_info_reports_raw_path_and_download_path(self):
         recorder = ScreenRecorder(width=800, height=600)
         recorder.output_dir = self.output_dir
-        raw_path = self.output_dir / ".relay-20260908-123456.source.mp4"
+        raw_path = self.output_dir / ".virdes-20260908-123456.source.mp4"
         raw_path.write_bytes(b"raw-capture" * 16)
         recorder._raw_path = raw_path
         recorder._process = MagicMock()
@@ -664,7 +664,7 @@ class ScreenRecorderTests(unittest.TestCase):
         self.assertEqual(info["rawPath"], str(raw_path))
         self.assertEqual(
             info["downloadPath"],
-            "/api/v1/recordings/.relay-20260908-123456.source.mp4",
+            "/api/v1/recordings/.virdes-20260908-123456.source.mp4",
         )
 
         recorder._process.poll.return_value = 0
@@ -806,7 +806,7 @@ class RealFfmpegRenderTests(unittest.TestCase):
             ):
                 subprocess.run(
                     ["ffmpeg", "-v", "error", "-y", "-filter_complex", clip,
-                     "-pix_fmt", "yuv420p", str(Path(temp_dir) / f"relay-{stamp}.mp4")],
+                     "-pix_fmt", "yuv420p", str(Path(temp_dir) / f"virdes-{stamp}.mp4")],
                     check=True, timeout=60,
                 )
             sheet = Path(temp_dir) / "sheet.jpg"
@@ -857,8 +857,8 @@ class RealFfmpegRenderTests(unittest.TestCase):
     def test_long_move_path_renders_with_real_ffmpeg(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             directory = Path(temp_dir)
-            raw_path = directory / ".relay-ff.source.mp4"
-            output_path = directory / "relay-ff.mp4"
+            raw_path = directory / ".virdes-ff.source.mp4"
+            output_path = directory / "virdes-ff.mp4"
             subprocess.run(
                 [
                     "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",

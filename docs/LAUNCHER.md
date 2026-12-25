@@ -1,0 +1,165 @@
+# The launcher: one desktop for each agent
+
+`virdes` is a small program for the user's computer, outside Docker. An agent
+application starts it as an MCP server. It finds Docker, starts a desktop when the agent
+needs one, and passes the tool calls on. Several agents can work at the same time, each on
+its own screen.
+
+Use `compose.yaml` instead when you want one desktop with fixed ports that you start
+yourself.
+
+## Set it up
+
+It is not published yet; build it from this repository. You need Go 1.25 and the image:
+
+```bash
+docker compose build
+make launcher          # writes dist/virdes
+dist/virdes setup      # checks Docker and the image
+```
+
+Add it to the agent application as a stdio MCP server, with the full path and no arguments:
+
+```json
+{ "mcpServers": { "virdes": { "command": "/path/to/dist/virdes" } } }
+```
+
+```bash
+claude mcp add virdes -- /path/to/dist/virdes     # Claude Code
+codex mcp add virdes -- /path/to/dist/virdes      # Codex
+nusashell mcp add virdes -- /path/to/dist/virdes  # NusaShell
+```
+
+After the first release, no build is necessary. Use one of these in place of
+`/path/to/dist/virdes`, always with a version, because the launcher starts the desktop
+image of its own version:
+
+| You have | Command |
+| --- | --- |
+| Node.js 18 or later | `npx -y virdes@0.2.0` |
+| Node.js on Windows, when the application cannot start `npx` | `cmd /c npx -y virdes@0.2.0` |
+| uv | `uvx virdes@0.2.0` |
+| Neither | The program for your system from the [releases](https://github.com/jahrulnr/virdes/releases). Compare it with `SHA256SUMS` |
+
+On Linux and macOS, make a downloaded program executable with `chmod +x`. The programs are
+not signed. macOS and Windows can warn about one that you downloaded
+with a browser.
+
+Do not combine it with the plugin's own MCP servers, or the agent sees two desktops.
+
+## What happens
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant L as virdes
+    participant D as Docker
+    participant V as Desktop
+    actor U as User
+    A->>L: list the tools
+    L-->>A: tools, without starting anything
+    A->>L: first tool call
+    L->>D: which Docker? a desktop of this session?
+    L->>D: start the old one, or create a new one
+    D->>V: run
+    L->>V: tool call
+    V-->>A: result
+    A->>L: desktop_manage show
+    L->>U: open the page, signed in
+    Note over V: nobody uses it for 15 minutes
+    V->>V: stops itself, files stay
+    A->>L: next tool call
+    L->>D: start it again
+```
+
+- **Which desktop.** A session that is resumed gets its own desktop back. The launcher
+  recognizes it by `VIRDES_SESSION`, or by the session id that Claude Code provides. Other
+  applications give no id. When there are already desktops from the same folder, the
+  launcher then asks the agent to choose one or to start a new one. It never takes one by
+  itself, because two agents can work in the same folder.
+- **Automatic stop.** The desktop counts the time since its last use and stops itself. In
+  use means: a tool call, an agent or a person in control, a visible desktop page, an open
+  request for a person, a previewed web app, and a recording that runs or renders. A
+  command that only runs in a terminal does not count. It also works when the agent or the
+  launcher was killed.
+- **Files stay** in a stopped desktop. Only `virdes remove` deletes one. Nothing is mounted
+  from the host, unless you set `VIRDES_PROJECT`.
+- **First start.** The image is downloaded in the background. Tool calls answer with the
+  progress meanwhile. `virdes setup` does it in advance.
+- **Only its own containers.** They have the label `virdes.desktop`. All others are never
+  listed, stopped, or removed.
+
+## Commands
+
+| Command | |
+| --- | --- |
+| `virdes setup` | Check Docker and download the image |
+| `virdes list` | Show the desktops |
+| `virdes view [NAME]` | Open a desktop in the browser, signed in. Starts it when necessary |
+| `virdes stop NAME` | Stop it and keep its files |
+| `virdes remove NAME` | Delete it with everything in it, after a question |
+
+## Settings
+
+Environment variables of the MCP server:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `VIRDES_IDLE_STOP_SECONDS` | `900` | Stop an unused desktop after this time |
+| `VIRDES_MAX_DESKTOPS` | `3` | How many may run at once. Each needs about 600 MB of memory with a browser open |
+| `VIRDES_DOCKER` | search | How to run Docker, see below |
+| `VIRDES_IMAGE` | the launcher's own version | Another image |
+| `VIRDES_PROJECT` | `off` | `read` or `write` shows the project folder in new desktops, see below |
+| `VIRDES_CONTAINERS` | `false` | `true` gives new desktops their own Docker. Read [Docker inside the desktop](../README.md#docker-inside-the-desktop) first |
+| `VIRDES_SESSION` | | For host applications: a fixed id for each conversation |
+
+`VIRDES_WIDTH`, `VIRDES_HEIGHT`, `VIRDES_PROFILE`, `VIRDES_TAKEOVER`,
+`VIRDES_CONTROL_IDLE_SECONDS`, `VIRDES_EMBED_ORIGINS`, `VIRDES_UPLOAD_MAX_MB`, and
+`VIRDES_EVIDENCE_MAX_MB` go to every new desktop with the meaning they have in
+`compose.yaml`.
+
+## The project folder in the desktop
+
+By default a desktop sees no folder of your computer. With `VIRDES_PROJECT`, a new desktop
+shows the folder in which the agent application started the launcher, normally the open
+project, as `~/workspace/host-project`:
+
+- `read`: the desktop can read it and not change it.
+- `write`: it is the same folder. **Everything that runs in the desktop can change and
+  delete your files there.** Use it for projects under version control.
+
+The home folder, folders of the system, and personal folders such as `~/Downloads` or
+`~/.config` are never mounted, also not through a symbolic link. The desktop then starts
+without the folder and tells the agent why. Docker cannot add a folder to a desktop that
+exists: after a change of the setting, ask the agent for a new desktop.
+
+On Linux, files that the desktop writes belong to you. On the other systems, this and the
+sharing of folders are up to Docker Desktop, and it is not tested there.
+
+## Finding Docker
+
+The launcher runs the `docker` program, so contexts and registry logins work as usual. It
+looks in `PATH` and in the usual folders of Docker Desktop. On Windows it also tries
+`docker` in the default WSL distribution. When Docker cannot be used, the first tool call
+tells the agent what the user can do.
+
+| Situation | Setting |
+| --- | --- |
+| Docker needs `sudo` | `VIRDES_DOCKER="sudo -n docker"`. Works only when sudo asks for no password. Membership in the `docker` group is simpler |
+| Docker in another WSL distribution | `VIRDES_DOCKER="wsl.exe -d Ubuntu docker"` |
+
+Docker on another computer does not work: the desktops listen on that computer's loopback
+address only.
+
+| Platform | Tested |
+| --- | --- |
+| Docker Engine 26.1 on Linux, amd64 | Yes |
+| Docker Desktop, Docker in WSL, macOS, Windows, arm64 | No. The program compiles for them |
+
+## Who may do what
+
+Every desktop has its own random secrets. The launcher keeps no copy; it reads them from
+Docker. `desktop_manage show` opens the page in the user's browser with a ticket that works
+once, and never shows it to the agent. This keeps an agent from taking control as the
+person by accident. It is no wall against a program that already runs commands as the user
+on the host: such a program can ask Docker for everything.

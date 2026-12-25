@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-RECORDING_NAME = re.compile(r"^relay-\d{8}-\d{6}\.mp4$")
+RECORDING_NAME = re.compile(r"^virdes-\d{8}-\d{6}\.mp4$")
 SCREENSHOT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.png$")
 
 MAX_LISTED = 50
@@ -21,12 +21,12 @@ DEFAULT_LIMIT_MB = 4096
 
 def limit_bytes(env: Mapping[str, str]) -> int:
     """Size limit for saved evidence; 0 means no limit."""
-    raw = env.get("RELAY_EVIDENCE_MAX_MB", "").strip()
+    raw = env.get("VIRDES_EVIDENCE_MAX_MB", "").strip()
     if raw and raw.isascii() and raw.isdigit():
         return int(raw) * 1024 * 1024
     if raw:
         print(
-            "control-api: RELAY_EVIDENCE_MAX_MB must be a whole number of MiB; "
+            "control-api: VIRDES_EVIDENCE_MAX_MB must be a whole number of MiB; "
             f"using {DEFAULT_LIMIT_MB}",
             flush=True,
         )

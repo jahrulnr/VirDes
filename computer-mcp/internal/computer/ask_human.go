@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
 // askDefaultWait stays below the one-minute limit that some MCP clients put
@@ -35,12 +35,12 @@ func (s *Service) AskHuman(ctx context.Context, input AskHumanInput) (Result, er
 	}
 	deadline := time.Now().Add(wait)
 
-	var state relay.Handoff
+	var state virdes.Handoff
 	var err error
 	if strings.TrimSpace(input.Reason) != "" {
-		state, err = s.relay.AskHuman(ctx, s.agentID, input.Reason)
+		state, err = s.virdes.AskHuman(ctx, s.agentID, input.Reason)
 	} else {
-		state, err = s.relay.Handoff(ctx)
+		state, err = s.virdes.Handoff(ctx)
 	}
 	for {
 		if err != nil {
@@ -54,11 +54,11 @@ func (s *Service) AskHuman(ctx context.Context, input AskHumanInput) (Result, er
 			return Result{}, ctx.Err()
 		case <-time.After(min(askPollInterval, time.Until(deadline))):
 		}
-		state, err = s.relay.Handoff(ctx)
+		state, err = s.virdes.Handoff(ctx)
 	}
 }
 
-func handoffResult(state relay.Handoff) (Result, error) {
+func handoffResult(state virdes.Handoff) (Result, error) {
 	switch state.Status {
 	case "none":
 		return Result{}, errors.New("there is no request yet; pass a reason")

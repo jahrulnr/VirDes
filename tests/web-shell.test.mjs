@@ -67,7 +67,7 @@ test("sidebar exposes matching collapse and expand controls", () => {
   assert.doesNotMatch(markup, /id="close-sidebar"/);
   assert.match(app, /collapseSidebar\.addEventListener\("click", \(\) => toggleSidebar\(false\)\)/);
   assert.match(app, /collapseSidebar\.setAttribute\("aria-expanded", String\(next\)\)/);
-  assert.match(app, /localStorage\.setItem\("relay\.sidebar"/);
+  assert.match(app, /localStorage\.setItem\("virdes\.sidebar"/);
 });
 
 test("desktop controls use one recording switch and hide discard until recording starts", () => {

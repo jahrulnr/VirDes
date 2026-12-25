@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,6 +44,7 @@ from .evidence import (
 from .files import LINK_SECONDS, FileError, FileTransfer, upload_limit
 from .handoff import NOTE_LIMIT, TAKEOVER_MODES, HandoffRequest
 from .events import EventLog
+from .idle import IdleClock, stop_after_seconds
 from . import install_feed
 from .input_controller import InputController, SubprocessRunner
 from .metrics import MetricsRegistry
@@ -142,13 +143,13 @@ DEFAULT_IDLE_LIMIT_SECONDS = 300
 
 def idle_limit_seconds(env: Mapping[str, str]) -> int:
     """How long a viewer keeps human control without input; 0 means no limit."""
-    raw = env.get("RELAY_CONTROL_IDLE_SECONDS", "").strip()
+    raw = env.get("VIRDES_CONTROL_IDLE_SECONDS", "").strip()
     if not raw:
         return DEFAULT_IDLE_LIMIT_SECONDS
     if raw.isascii() and raw.isdigit() and (int(raw) == 0 or int(raw) >= 10):
         return int(raw)
     print(
-        "control-api: RELAY_CONTROL_IDLE_SECONDS must be 0 or at least 10; "
+        "control-api: VIRDES_CONTROL_IDLE_SECONDS must be 0 or at least 10; "
         f"using {DEFAULT_IDLE_LIMIT_SECONDS}",
         flush=True,
     )
@@ -157,7 +158,7 @@ def idle_limit_seconds(env: Mapping[str, str]) -> int:
 
 class ScrotScreenshot:
     def capture(self) -> bytes:
-        descriptor, raw_path = tempfile.mkstemp(prefix="relay-shot-", suffix=".png")
+        descriptor, raw_path = tempfile.mkstemp(prefix="virdes-shot-", suffix=".png")
         os.close(descriptor)
         path = Path(raw_path)
         try:
@@ -301,7 +302,7 @@ class SocketTerminals:
 
     def __init__(self, path: str, *, home: Path | None = None) -> None:
         self.path = path
-        self.home = home or Path(os.environ.get("RELAY_DESKTOP_HOME", "/home/desktop"))
+        self.home = home or Path(os.environ.get("VIRDES_DESKTOP_HOME", "/home/desktop"))
 
     def _request(self, document: dict[str, object]) -> dict[str, object]:
         payload = json.dumps(document).encode("utf-8") + b"\n"
@@ -465,6 +466,57 @@ class XdotoolCursor:
         return values
 
 
+class DesktopDrawn:
+    """Whether the first picture of the desktop is there.
+
+    The screen exists about a second before its panel, and the wallpaper comes last,
+    later on a busy computer. An agent that looks in between sees a black screen.
+    """
+
+    WINDOWS = ("xfdesktop", "xfce4-panel")
+    # An almost black screen makes a very small PNG file. A person may have chosen
+    # a plain background, so the wait for more has an end.
+    PICTURE_BYTES = 100_000
+    LONGEST_WAIT_SECONDS = 5.0
+
+    def __init__(
+        self, capture: Callable[[], bytes], clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._capture = capture
+        self._clock = clock
+        self._since: float | None = None
+        self._ready = False
+
+    def ready(self) -> bool:
+        if self._ready:
+            return True
+        if self._since is None:
+            if not all(map(self._visible, self.WINDOWS)):
+                return False
+            self._since = self._clock()
+        self._ready = (
+            self._clock() - self._since >= self.LONGEST_WAIT_SECONDS or self._has_picture()
+        )
+        return self._ready
+
+    def _has_picture(self) -> bool:
+        try:
+            return len(self._capture()) >= self.PICTURE_BYTES
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    @staticmethod
+    def _visible(name: str) -> bool:
+        try:
+            found = subprocess.run(
+                ["xdotool", "search", "--onlyvisible", "--class", name],
+                capture_output=True, timeout=1, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return bool(found.stdout.strip())
+
+
 @dataclass(frozen=True)
 class Response:
     status: int
@@ -479,12 +531,12 @@ def json_response(status: int, value: object) -> Response:
     return Response(status, json.dumps(value, separators=(",", ":")).encode("utf-8"))
 
 
-RAW_RECORDING_NAME = re.compile(r"^\.relay-\d{8}-\d{6}\.source\.mp4$")
+RAW_RECORDING_NAME = re.compile(r"^\.virdes-\d{8}-\d{6}\.source\.mp4$")
 UI_REF_PATTERN = re.compile(r"^s\d{1,9}e\d{1,5}$")
 SCREENSHOT_DIR = Path(
-    os.environ.get("RELAY_SCREENSHOT_DIR", "/home/desktop/Downloads/screenshots")
+    os.environ.get("VIRDES_SCREENSHOT_DIR", "/home/desktop/Downloads/screenshots")
 )
-# Mirrors maxResponseBytes in computer-mcp/internal/relay/client.go: the whole
+# Mirrors maxResponseBytes in computer-mcp/internal/virdes/client.go: the whole
 # JSON envelope — including base64's 4/3 inflation of the saved PNG — must fit
 # inside it, or the client drops the response after the file was written.
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -527,6 +579,7 @@ class ControlApplication:
         evidence: EvidenceStore | None = None,
         files: FileTransfer | None = None,
         previews: Previews | None = None,
+        is_drawn: Callable[[], bool] = lambda: True,
         profile: str = DEFAULT_PROFILE,
         takeover: str = TAKEOVER_MODES[0],
         embed_origins: Sequence[str] = (),
@@ -554,22 +607,24 @@ class ControlApplication:
             self.recorder.on_render_finished = self._recording_render_finished
         except AttributeError:
             pass
-        self.terminals = terminals or SocketTerminals("/run/relay-access/a11y.sock")
-        self.launcher = launcher or SocketLauncher("/run/relay-access/a11y.sock")
-        self.storage = storage or SocketStorage("/run/relay-access/a11y.sock")
+        self.terminals = terminals or SocketTerminals("/run/virdes-access/a11y.sock")
+        self.launcher = launcher or SocketLauncher("/run/virdes-access/a11y.sock")
+        self.storage = storage or SocketStorage("/run/virdes-access/a11y.sock")
         self.evidence = evidence or EvidenceStore(
             Path(getattr(self.recorder, "output_dir", None) or ScreenRecorder.OUTPUT_DIR),
             SCREENSHOT_DIR,
             max_bytes=limit_bytes(os.environ),
         )
-        self.files = files or FileTransfer("/run/relay-access/a11y.sock")
+        self.files = files or FileTransfer("/run/virdes-access/a11y.sock")
         self.upload_limit = upload_limit(os.environ)
         self.previews = previews or Previews(None)
+        self._is_drawn = is_drawn
         self._takeover_lock = threading.Lock()
         self._mode_lock = threading.Lock()
         self._clipboard_lock = threading.Lock()
         self._clipboard_watched = False
         self.handoff = HandoffRequest(lease)
+        self.idle = IdleClock(stop_after_seconds(os.environ), self._idle_busy)
         self.embed_origins = list(embed_origins)
         self.embed_tickets = embed_tickets or EmbedTickets()
         self.profile = PROFILES[profile]
@@ -595,6 +650,18 @@ class ControlApplication:
         if self.recorder.state().active:
             return PROFILES["demo"].pace
         return self.profile.pace
+
+    def _idle_busy(self) -> bool:
+        """Work in flight counts as use even when nobody sends requests."""
+        if self.lease.state().get("owner") != "none":
+            return True
+        recording = self.recorder.state().as_dict()
+        if recording.get("active"):
+            return True
+        render = recording.get("render")
+        if isinstance(render, dict) and render.get("status") == "rendering":
+            return True
+        return self.handoff.state().get("status") == "pending"
 
     def _profile_state(self) -> dict[str, object]:
         return {
@@ -642,11 +709,11 @@ class ControlApplication:
             or not isinstance(free, int)
             or not isinstance(total, int)
         ):
-            self.metrics.unset("relay_storage_free_bytes")
-            self.metrics.unset("relay_storage_total_bytes")
+            self.metrics.unset("virdes_storage_free_bytes")
+            self.metrics.unset("virdes_storage_total_bytes")
             return
-        self.metrics.set("relay_storage_free_bytes", free)
-        self.metrics.set("relay_storage_total_bytes", total)
+        self.metrics.set("virdes_storage_free_bytes", free)
+        self.metrics.set("virdes_storage_total_bytes", total)
 
     def _browser_status(self) -> dict[str, object]:
         """Last observed browser launch state for the public health document.
@@ -703,6 +770,7 @@ class ControlApplication:
         self, method: str, path: str, headers: object, body: object | None
     ) -> Response:
         try:
+            self._touch_idle(headers)
             return self._dispatch(method, urlsplit(path).path, headers, body)
         except ValidationError as error:
             return self._error(422, "VALIDATION_ERROR", str(error))
@@ -715,10 +783,10 @@ class ControlApplication:
         except ControlLockedError as error:
             return self._error(409, "CONTROL_LOCKED", str(error))
         except ConflictError as error:
-            self.metrics.inc("relay_control_conflicts_total")
+            self.metrics.inc("virdes_control_conflicts_total")
             return self._error(409, "CONTROL_CONFLICT", str(error))
         except RecordingConflictError as error:
-            self.metrics.inc("relay_control_conflicts_total")
+            self.metrics.inc("virdes_control_conflicts_total")
             return self._error(409, "CONTROL_CONFLICT", str(error))
         except RecordingNotFoundError as error:
             return self._error(404, "NOT_FOUND", str(error))
@@ -745,15 +813,20 @@ class ControlApplication:
                 200,
                 {
                     "status": "ok",
-                    "version": os.environ.get("RELAY_VERSION") or "dev",
-                    "revision": os.environ.get("RELAY_REVISION") or None,
+                    "version": os.environ.get("VIRDES_VERSION") or "dev",
+                    "revision": os.environ.get("VIRDES_REVISION") or None,
                     "uptimeMs": self.events.uptime_ms(),
-                    "display": {"width": self.width, "height": self.height},
+                    "display": {
+                        "width": self.width,
+                        "height": self.height,
+                        "ready": self._is_drawn(),
+                    },
                     "control": self.lease.state(),
                     "handoff": {
                         "idleLimitSeconds": self.idle_limit_seconds,
                         "request": self.handoff.state()["status"],
                     },
+                    "idle": self.idle.state(),
                     "recording": self.recorder.state().as_dict(),
                     "streaming": {"backend": "vnc"},
                     "browser": self._browser_status(),
@@ -807,7 +880,7 @@ class ControlApplication:
                 return self._error(
                     422,
                     "VALIDATION_ERROR",
-                    "recording name must match relay-YYYYMMDD-HHMMSS.mp4 or .relay-YYYYMMDD-HHMMSS.source.mp4",
+                    "recording name must match virdes-YYYYMMDD-HHMMSS.mp4 or .virdes-YYYYMMDD-HHMMSS.source.mp4",
                 )
             directory = Path(getattr(self.recorder, "output_dir", None) or self.recorder.OUTPUT_DIR)
             target = (directory / name).resolve()
@@ -960,7 +1033,7 @@ class ControlApplication:
             state = self.recorder.start(
                 through_takeover=self.lease.state()["owner"] == "human"
             )
-            self.metrics.inc("relay_recording_actions_total")
+            self.metrics.inc("virdes_recording_actions_total")
             self._emit("recording.started", "Screen recording started", state.as_dict())
             return json_response(200, state.as_dict())
         if path == "/api/v1/recording/stop":
@@ -968,7 +1041,7 @@ class ControlApplication:
                 return self._unauthorized()
             keep_pauses = self._keep_pauses(body)
             result = self.recorder.stop(save=True, keep_pauses=keep_pauses)
-            self.metrics.inc("relay_recording_actions_total")
+            self.metrics.inc("virdes_recording_actions_total")
             if result.get("status") == "rendering":
                 self._emit(
                     "recording.rendering",
@@ -983,7 +1056,7 @@ class ControlApplication:
             result = self.recorder.render_again(
                 self._recording_name(body), keep_pauses=keep_pauses
             )
-            self.metrics.inc("relay_recording_actions_total")
+            self.metrics.inc("virdes_recording_actions_total")
             if result.get("status") == "rendering":
                 self._emit(
                     "recording.rendering",
@@ -1006,7 +1079,7 @@ class ControlApplication:
             if not self._operator_request(headers):
                 return self._unauthorized()
             result = self.recorder.stop(save=False)
-            self.metrics.inc("relay_recording_actions_total")
+            self.metrics.inc("virdes_recording_actions_total")
             self._emit("recording.discarded", "Screen recording discarded", result)
             return json_response(200, result)
         if path == "/api/v1/recording/recovery":
@@ -1067,7 +1140,7 @@ class ControlApplication:
                 url, self.profile.browser_rect(self.width, self.height)
             )
             self.recorder.log_action("other", started, time.monotonic())
-            self.metrics.inc("relay_app_launches_total")
+            self.metrics.inc("virdes_app_launches_total")
             self._emit("app.opened", "Desktop application window opened", result)
             return json_response(200, result)
         if path == "/api/v1/handoff":
@@ -1086,7 +1159,7 @@ class ControlApplication:
         if path == "/api/v1/input":
             agent_id = self._identifier(body.get("agentId"), "agentId")
             self.input.apply(agent_id, body.get("actions"))
-            self.metrics.inc("relay_input_batches_total")
+            self.metrics.inc("virdes_input_batches_total")
             return Response(204)
         if path == "/api/v1/terminals":
             self.lease.assert_no_human()
@@ -1098,7 +1171,7 @@ class ControlApplication:
                 name,
                 cwd=cwd if isinstance(cwd, str) else None,
             )
-            self.metrics.inc("relay_terminal_commands_total")
+            self.metrics.inc("virdes_terminal_commands_total")
             self._emit("terminal.created", f"Terminal session {name} created", result)
             return json_response(201, result)
         if path.startswith("/api/v1/terminals/") and path.endswith("/input"):
@@ -1113,12 +1186,12 @@ class ControlApplication:
             started = time.monotonic()
             result = self.terminals.send(name, text, enter=enter)
             self.recorder.log_action("other", started, time.monotonic())
-            self.metrics.inc("relay_terminal_commands_total")
+            self.metrics.inc("virdes_terminal_commands_total")
             return json_response(200, result)
         if path.startswith("/api/v1/terminals/") and path.endswith("/destroy"):
             name = path.split("/")[4]
             result = self.terminals.destroy(name)
-            self.metrics.inc("relay_terminal_commands_total")
+            self.metrics.inc("virdes_terminal_commands_total")
             self._emit("terminal.destroyed", f"Terminal session {name} destroyed", result)
             return json_response(200, result)
         if path == "/api/v1/installs":
@@ -1154,13 +1227,13 @@ class ControlApplication:
                 SCREENSHOT_DIR.resolve(),
                 Path("/home/desktop").resolve(),
                 Path("/tmp").resolve(),
-                Path("/var/lib/relay").resolve(),
+                Path("/var/lib/virdes").resolve(),
                 Path(str(recording_root)).resolve(),
             ]
             if not any(resolved.is_relative_to(root) for root in allowed_roots):
                 raise ValidationError(
-                    "path must live under the relay screenshots, downloads, "
-                    "/tmp, /home/desktop, or /var/lib/relay directories"
+                    "path must live under the VirDes screenshots, downloads, "
+                    "/tmp, /home/desktop, or /var/lib/virdes directories"
                 )
             path = resolved
         else:
@@ -1201,7 +1274,7 @@ class ControlApplication:
                 )
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-        self.metrics.inc("relay_screenshot_saves_total")
+        self.metrics.inc("virdes_screenshot_saves_total")
         if "downloadPath" in result:
             self._emit("screenshot.saved", f"Screenshot {path.name} saved")
             self._prune_evidence()
@@ -1243,12 +1316,12 @@ class ControlApplication:
         if name is None:
             return None
         if not isinstance(name, str) or not RECORDING_NAME.fullmatch(name):
-            raise ValidationError("name must match relay-YYYYMMDD-HHMMSS.mp4")
+            raise ValidationError("name must match virdes-YYYYMMDD-HHMMSS.mp4")
         return name
 
     def _recording_render_finished(self, result: dict[str, object]) -> None:
         """Emit the terminal event for a background showcase render."""
-        self.metrics.inc("relay_recording_renders_total")
+        self.metrics.inc("virdes_recording_renders_total")
         if result.get("status") == "saved":
             self._prune_evidence()
             self._emit("recording.saved", "Screen recording saved", result)
@@ -1261,7 +1334,7 @@ class ControlApplication:
             "Showcase camera followed the AI pointer",
             state,
         )
-        self.metrics.inc("relay_showcase_camera_updates_total")
+        self.metrics.inc("virdes_showcase_camera_updates_total")
 
     @staticmethod
     def _cursor_coordinate(position: dict[str, object], name: str) -> int:
@@ -1277,7 +1350,7 @@ class ControlApplication:
                 return
         self._emit("recording.paused", "Recording paused while a person has control")
         threading.Thread(
-            target=self._resume_recording, name="relay-recording-pause", daemon=True
+            target=self._resume_recording, name="virdes-recording-pause", daemon=True
         ).start()
 
     def _resume_recording(self) -> None:
@@ -1298,7 +1371,7 @@ class ControlApplication:
                 return
             self._clipboard_watched = True
         threading.Thread(
-            target=self._forget_clipboard, name="relay-clipboard", daemon=True
+            target=self._forget_clipboard, name="virdes-clipboard", daemon=True
         ).start()
 
     def _forget_clipboard(self) -> None:
@@ -1329,7 +1402,7 @@ class ControlApplication:
                     {"previousOwnerId": previous.get("ownerId")},
                 )
             self._emit("control.claimed", "Human claimed control", {"ownerId": owner_id})
-            self.metrics.inc("relay_lease_transitions_total")
+            self.metrics.inc("virdes_lease_transitions_total")
             return state
         if action == "heartbeat":
             return self.lease.heartbeat("human", owner_id)
@@ -1340,7 +1413,7 @@ class ControlApplication:
             state = self.lease.release("human", owner_id)
             self.handoff.released(note)
             self._emit("control.released", "Human released control", {"ownerId": owner_id})
-            self.metrics.inc("relay_lease_transitions_total")
+            self.metrics.inc("virdes_lease_transitions_total")
             return state
         raise ValidationError("unsupported human control action")
 
@@ -1349,7 +1422,7 @@ class ControlApplication:
         if action == "claim":
             state = self.lease.claim_agent(owner_id)
             self._emit("control.claimed", "Agent claimed control", {"ownerId": owner_id})
-            self.metrics.inc("relay_lease_transitions_total")
+            self.metrics.inc("virdes_lease_transitions_total")
             return state
         if action == "heartbeat":
             return self.lease.heartbeat("agent", owner_id)
@@ -1357,7 +1430,7 @@ class ControlApplication:
             state = self.lease.release("agent", owner_id)
             self.input.preempt()
             self._emit("control.released", "Agent released control", {"ownerId": owner_id})
-            self.metrics.inc("relay_lease_transitions_total")
+            self.metrics.inc("virdes_lease_transitions_total")
             return state
         raise ValidationError("unsupported agent control action")
 
@@ -1366,6 +1439,14 @@ class ControlApplication:
         if not isinstance(value, str) or not 1 <= len(value) <= 128:
             raise ValidationError(f"{name} must contain 1 to 128 characters")
         return value
+
+    def _touch_idle(self, headers: object) -> None:
+        """A request that proves an operator or human credential is use."""
+        try:
+            if self._operator_request(headers):
+                self.idle.touch()
+        except Exception:
+            pass
 
     def _authorized(self, headers: object) -> bool:
         supplied = headers.get("Authorization", "")  # type: ignore[attr-defined]
@@ -1380,11 +1461,13 @@ class ControlApplication:
 
     def _preview(self, path: str, headers: object) -> Response:
         """Questions of nginx about an address like 5173.localhost; not reachable from outside."""
-        port = headers.get("X-Relay-Preview-Port")  # type: ignore[attr-defined]
+        port = headers.get("X-VirDes-Preview-Port")  # type: ignore[attr-defined]
         if path == "/internal/preview/check":
             cookies = headers.get("Cookie")  # type: ignore[attr-defined]
             status, app = self.previews.allowed_app(port, cookies)
-            return Response(status, headers=(("X-Relay-App", app),) if app else ())
+            if status < 400:
+                self.idle.touch()
+            return Response(status, headers=(("X-VirDes-App", app),) if app else ())
         cookie = self.previews.redeem(path.rsplit("/", 1)[1], port)
         if cookie is None:
             return Response(401)
@@ -1399,26 +1482,30 @@ class ControlApplication:
         """
         if not self._human_request(headers):
             return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
-        length = headers.get("Content-Length", "")  # type: ignore[attr-defined]
-        if not (length.isascii() and length.isdigit()):
-            return self._error(400, "BAD_REQUEST", "the upload needs a Content-Length")
-        if int(length) > self.upload_limit:
-            return self._error(
-                413, "PAYLOAD_TOO_LARGE", f"the limit is {self.upload_limit // 1024**2} MiB"
-            )
+        self.idle.touch()
         try:
-            name = unquote(headers.get("X-File-Name", ""), errors="strict")  # type: ignore[attr-defined]
-            saved = self.files.upload(name, int(length), stream)
-        except UnicodeDecodeError:
-            return self._error(422, "VALIDATION_ERROR", "X-File-Name must be percent-encoded UTF-8")
-        except FileError as error:
-            return self._file_error(error)
-        except OSError as error:
-            print(f"control-api: upload failed: {error}", flush=True)
-            return self._error(503, "DEPENDENCY_UNAVAILABLE", "desktop dependency failed")
-        # Events are public, so they do not name the file.
-        self._emit("file.uploaded", "A file was added to Downloads", {"sizeBytes": saved["sizeBytes"]})
-        return json_response(201, saved)
+            length = headers.get("Content-Length", "")  # type: ignore[attr-defined]
+            if not (length.isascii() and length.isdigit()):
+                return self._error(400, "BAD_REQUEST", "the upload needs a Content-Length")
+            if int(length) > self.upload_limit:
+                return self._error(
+                    413, "PAYLOAD_TOO_LARGE", f"the limit is {self.upload_limit // 1024**2} MiB"
+                )
+            try:
+                name = unquote(headers.get("X-File-Name", ""), errors="strict")  # type: ignore[attr-defined]
+                saved = self.files.upload(name, int(length), stream)
+            except UnicodeDecodeError:
+                return self._error(422, "VALIDATION_ERROR", "X-File-Name must be percent-encoded UTF-8")
+            except FileError as error:
+                return self._file_error(error)
+            except OSError as error:
+                print(f"control-api: upload failed: {error}", flush=True)
+                return self._error(503, "DEPENDENCY_UNAVAILABLE", "desktop dependency failed")
+            # Events are public, so they do not name the file.
+            self._emit("file.uploaded", "A file was added to Downloads", {"sizeBytes": saved["sizeBytes"]})
+            return json_response(201, saved)
+        finally:
+            self.idle.touch()
 
     @classmethod
     def _file_error(cls, error: FileError) -> Response:
@@ -1439,7 +1526,7 @@ class ControlApplication:
 
 
 class ControlRequestHandler(BaseHTTPRequestHandler):
-    server_version = "RelayControl/1"
+    server_version = "VirDesControl/1"
 
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
@@ -1610,12 +1697,12 @@ class ControlHTTPServer(ThreadingHTTPServer):
 def select_terminals(socket_path: str) -> TmuxBridge | SocketTerminals:
     """Pick the terminal backend for this process.
 
-    RELAY_NATIVE=1 runs on the same host user with no session adapter, so it
-    keeps the local TmuxBridge. The container control API runs as relayapi
+    VIRDES_NATIVE=1 runs on the same host user with no session adapter, so it
+    keeps the local TmuxBridge. The container control API runs as virdesapi
     and must reach tmux through the desktop-user adapter instead; there is
     no local fallback when the adapter is unavailable.
     """
-    if os.environ.get("RELAY_NATIVE") == "1":
+    if os.environ.get("VIRDES_NATIVE") == "1":
         bridge = TmuxBridge()
         bridge.ensure_server()
         return bridge
@@ -1630,8 +1717,8 @@ def main() -> None:
     parser.add_argument("--height", type=int, default=int(os.environ.get("HEIGHT", "900")))
     parser.add_argument("--token-file", default="/run/ai-desktop/operator-token")
     parser.add_argument("--human-token-file", default="/run/ai-desktop/human-token")
-    parser.add_argument("--broker-socket", default="/run/relay-install/installer.sock")
-    parser.add_argument("--accessibility-socket", default="/run/relay-access/a11y.sock")
+    parser.add_argument("--broker-socket", default="/run/virdes-install/installer.sock")
+    parser.add_argument("--accessibility-socket", default="/run/virdes-access/a11y.sock")
     args = parser.parse_args()
     token = Path(args.token_file).read_text(encoding="utf-8").strip()
     human_token = Path(args.human_token_file).read_text(encoding="utf-8").strip()
@@ -1645,18 +1732,19 @@ def main() -> None:
         runner=SubprocessRunner(),
         lease=lease,
     )
-    # Without a container Relay and the apps share one user, so nothing tells them apart.
+    # Without a container VirDes and the apps share one user, so nothing tells them apart.
     previews = None
-    if os.environ.get("RELAY_NATIVE") != "1":
+    if os.environ.get("VIRDES_NATIVE") != "1":
         desktop_uid = pwd.getpwnam("desktop").pw_uid
         previews = Previews(lambda: listening(desktop_uid))
+    screenshotter = ScrotScreenshot()
     app = ControlApplication(
         token=token,
         human_token=human_token,
         lease=lease,
         input_controller=input_controller,
         broker=BrokerClient(args.broker_socket),
-        screenshotter=ScrotScreenshot(),
+        screenshotter=screenshotter,
         accessibility=SocketAccessibility(args.accessibility_socket),
         cursor=XdotoolCursor(),
         width=args.width,
@@ -1666,12 +1754,14 @@ def main() -> None:
         terminals=terminals,
         launcher=SocketLauncher(args.accessibility_socket),
         previews=previews,
+        # Without a container there is no XFCE to wait for.
+        is_drawn=(lambda: True) if os.environ.get("VIRDES_NATIVE") == "1" else DesktopDrawn(screenshotter.capture).ready,
         storage=SocketStorage(args.accessibility_socket),
         profile=startup_profile(os.environ).name,
-        takeover=os.environ.get("RELAY_TAKEOVER") or TAKEOVER_MODES[0],
+        takeover=os.environ.get("VIRDES_TAKEOVER") or TAKEOVER_MODES[0],
         embed_origins=allowed_origins(os.environ),
     )
-    if os.environ.get("RELAY_NATIVE") != "1":
+    if os.environ.get("VIRDES_NATIVE") != "1":
         install_feed.start(args.broker_socket, events)
     ControlHTTPServer((args.host, args.port), app).serve_forever()
 

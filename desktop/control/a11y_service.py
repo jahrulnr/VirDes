@@ -107,7 +107,7 @@ WINDOW_POLL_SECONDS = 0.25
 # down the normal reuse path.
 REUSE_GRACE_SECONDS = 2.0
 
-CHROMIUM_LOG_PATH = Path("/tmp/relay-chromium.log")
+CHROMIUM_LOG_PATH = Path("/tmp/virdes-chromium.log")
 # Launch-failure diagnostics read only the tail of newly appended browser
 # output and cap the reported line, so verbose Chromium logs cannot balloon
 # the error response.
@@ -349,21 +349,21 @@ _terminal_lock = threading.Lock()
 _terminal_bridge: TmuxBridge | None = None
 
 _clipboard = Clipboard()
-_files = DesktopFiles(Path(os.environ.get("RELAY_DESKTOP_HOME", "/home/desktop")))
+_files = DesktopFiles(Path(os.environ.get("VIRDES_DESKTOP_HOME", "/home/desktop")))
 
 
 def _terminals() -> TmuxBridge:
     """TmuxBridge bound to a desktop-owned socket directory.
 
     The default socket dir under XDG_RUNTIME_DIR is provisioned for the
-    relayapi control API and is not writable by this desktop-uid process,
+    virdesapi control API and is not writable by this desktop-uid process,
     so the adapter uses its own sibling directory on first use.
     """
     global _terminal_bridge
     if _terminal_bridge is None:
         runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000")
         _terminal_bridge = TmuxBridge(
-            socket_dir=Path(runtime_dir) / "relay-tmux-desktop"
+            socket_dir=Path(runtime_dir) / "virdes-tmux-desktop"
         )
     return _terminal_bridge
 
@@ -667,8 +667,8 @@ class SessionAdapterServer(socketserver.ThreadingMixIn, socketserver.UnixStreamS
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--socket", default="/run/relay-access/a11y.sock")
-    parser.add_argument("--group", default="relayaccess")
+    parser.add_argument("--socket", default="/run/virdes-access/a11y.sock")
+    parser.add_argument("--group", default="virdesaccess")
     args = parser.parse_args()
     storage_logger()
     storage = StorageService(CleanupConfig.from_env())

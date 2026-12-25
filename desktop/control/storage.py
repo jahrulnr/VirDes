@@ -33,7 +33,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-LOG_DIR = Path("/var/log/relay-storage")
+LOG_DIR = Path("/var/log/virdes-storage")
 LOG_NAME = "cleanup.log"
 LOG_MAX_BYTES = 1 << 20
 LOG_BACKUPS = 3
@@ -162,7 +162,7 @@ class CleanupConfig:
             return value
 
         enabled = True
-        enabled_raw = env.get("RELAY_CLEANUP_ENABLED")
+        enabled_raw = env.get("VIRDES_CLEANUP_ENABLED")
         if enabled_raw is not None and enabled_raw != "":
             normalized = enabled_raw.strip().lower()
             if normalized in {"true", "1", "yes", "on"}:
@@ -170,41 +170,41 @@ class CleanupConfig:
             elif normalized in {"false", "0", "no", "off"}:
                 enabled = False
             else:
-                invalid.append("RELAY_CLEANUP_ENABLED")
+                invalid.append("VIRDES_CLEANUP_ENABLED")
 
         config = cls(
             enabled=enabled,
             interval_seconds=number(
-                "RELAY_CLEANUP_INTERVAL_SECONDS", 3600.0, minimum=0.001
+                "VIRDES_CLEANUP_INTERVAL_SECONDS", 3600.0, minimum=0.001
             ),
             scratch_age_seconds=number(
-                "RELAY_CLEANUP_SCRATCH_AGE_SECONDS", 604800.0, minimum=0.001
+                "VIRDES_CLEANUP_SCRATCH_AGE_SECONDS", 604800.0, minimum=0.001
             ),
             temp_age_seconds=number(
-                "RELAY_CLEANUP_TEMP_AGE_SECONDS", 86400.0, minimum=0.001
+                "VIRDES_CLEANUP_TEMP_AGE_SECONDS", 86400.0, minimum=0.001
             ),
             cache_limit_bytes=int(
                 number(
-                    "RELAY_CLEANUP_CACHE_LIMIT_BYTES",
+                    "VIRDES_CLEANUP_CACHE_LIMIT_BYTES",
                     2 * 2**30,
                     minimum=0,
                     integer=True,
                 )
             ),
             low_free_bytes=int(
-                number("RELAY_CLEANUP_LOW_FREE_BYTES", 2**30, minimum=0, integer=True)
+                number("VIRDES_CLEANUP_LOW_FREE_BYTES", 2**30, minimum=0, integer=True)
             ),
             kept_warn_bytes=int(
                 number(
-                    "RELAY_CLEANUP_KEPT_WARN_BYTES", 2**30, minimum=0, integer=True
+                    "VIRDES_CLEANUP_KEPT_WARN_BYTES", 2**30, minimum=0, integer=True
                 )
             ),
             recent_seconds=number(
-                "RELAY_CLEANUP_RECENT_SECONDS", 900.0, minimum=0.0
+                "VIRDES_CLEANUP_RECENT_SECONDS", 900.0, minimum=0.0
             ),
         )
         if invalid:
-            logging.getLogger("relay.storage").warning(
+            logging.getLogger("virdes.storage").warning(
                 "invalid cleanup environment values, using defaults: %s",
                 ", ".join(sorted(invalid)),
             )
@@ -229,10 +229,10 @@ def storage_logger(
     """Rotating file logger for cleanup activity.
 
     Falls back to a NullHandler when the log directory is unavailable so a
-    read-only or absent /var/log/relay-storage never breaks the adapter or
+    read-only or absent /var/log/virdes-storage never breaks the adapter or
     spams stdout on ENOSPC.
     """
-    logger = logging.getLogger("relay.storage")
+    logger = logging.getLogger("virdes.storage")
     if logger.handlers:
         return logger
     try:
@@ -416,13 +416,13 @@ class StorageService:
         self._processes = processes or self._read_processes
         self._statvfs = statvfs or os.statvfs
         self._runner = runner or self._default_runner
-        self._logger = logger or logging.getLogger("relay.storage")
+        self._logger = logger or logging.getLogger("virdes.storage")
         self.screenshot_dir = (
             Path(screenshot_dir)
             if screenshot_dir is not None
             else Path(
                 os.environ.get(
-                    "RELAY_SCREENSHOT_DIR",
+                    "VIRDES_SCREENSHOT_DIR",
                     str(self.home / "Downloads" / "screenshots"),
                 )
             )
@@ -432,7 +432,7 @@ class StorageService:
             if recording_dir is not None
             else Path(
                 os.environ.get(
-                    "RELAY_RECORDING_DIR",
+                    "VIRDES_RECORDING_DIR",
                     str(self.home / "Downloads" / "recordings"),
                 )
             )
@@ -473,7 +473,7 @@ class StorageService:
         if self._thread is not None:
             return
         self._thread = threading.Thread(
-            target=self._worker, name="relay-storage", daemon=True
+            target=self._worker, name="virdes-storage", daemon=True
         )
         self._thread.start()
 
@@ -618,7 +618,7 @@ class StorageService:
             thread = threading.Thread(
                 target=self._job_thread,
                 args=(dict(job),),
-                name=f"relay-storage-{action}",
+                name=f"virdes-storage-{action}",
                 daemon=True,
             )
             thread.start()
@@ -2248,7 +2248,7 @@ class StorageService:
                 "--cache",
                 str(path),
                 "--userconfig=/dev/null",
-                "--globalconfig=/etc/relay/cleanup-npmrc",
+                "--globalconfig=/etc/virdes/cleanup-npmrc",
                 "--logs-max=0",
                 "--no-update-notifier",
             ]

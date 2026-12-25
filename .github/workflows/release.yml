@@ -14,7 +14,7 @@ concurrency:
   group: release-${{ github.ref }}
 
 env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/relay-ai-desktop
+  IMAGE: ghcr.io/${{ github.repository_owner }}/virdes
 
 jobs:
   test:
@@ -41,6 +41,54 @@ jobs:
             exit 1
           fi
 
+  # The launcher packages: six programs, an npm tarball, six wheels.
+  # A manual run builds version 0.0.0; a tag builds its own version.
+  packages:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: computer-mcp/go.mod
+          cache-dependency-path: computer-mcp/go.sum
+      - name: Version
+        run: |
+          version=0.0.0
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version=${GITHUB_REF_NAME#v}; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: make packages VERSION="$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: dist/packages
+
+  # Runs the packages on real Linux, macOS, and Windows machines.
+  package-check:
+    needs: packages
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, python: python3 }
+          - { runner: ubuntu-24.04-arm, python: python3 }
+          - { runner: windows-latest, python: python }
+          - { runner: macos-latest, python: python3 }
+          - { runner: macos-15-intel, python: python3 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist/packages
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v10
+      - run: ${{ matrix.python }} tests/package-check.py dist/packages
+
   image:
     needs: test
     strategy:
@@ -61,9 +109,9 @@ jobs:
           version=dev
           if [ "$GITHUB_REF_TYPE" = tag ]; then version=${GITHUB_REF_NAME#v}; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "RELAY_IMAGE=$IMAGE:$version-${{ matrix.arch }}" >> "$GITHUB_ENV"
-          docker build --build-arg "RELAY_VERSION=$version" \
-            --build-arg "RELAY_REVISION=$GITHUB_SHA" \
+          echo "VIRDES_IMAGE=$IMAGE:$version-${{ matrix.arch }}" >> "$GITHUB_ENV"
+          docker build --build-arg "VIRDES_VERSION=$version" \
+            --build-arg "VIRDES_REVISION=$GITHUB_SHA" \
             -t "$IMAGE:$version-${{ matrix.arch }}" .
       - name: Smoke test
         run: make smoke
@@ -72,7 +120,7 @@ jobs:
         if: github.ref_type == 'tag'
         run: |
           echo '${{ github.token }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
-          docker push "$RELAY_IMAGE"
+          docker push "$VIRDES_IMAGE"
 
   publish:
     if: github.ref_type == 'tag'
@@ -123,3 +171,82 @@ jobs:
       - run: echo '${{ github.token }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
       - run: sh tests/pull-check.sh "$IMAGE:${GITHUB_REF_NAME#v}"
       - run: python3 tests/integration-check.py "$IMAGE:${GITHUB_REF_NAME#v}"
+
+  # Everything below publishes only on a tag, and only after the image was
+  # pulled and the packages ran on every operating system.
+  publish-github:
+    if: github.ref_type == 'tag'
+    needs: [pull, package-check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist/packages
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        working-directory: dist/packages
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          prerelease=
+          case "$version" in *-*) prerelease=--prerelease;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag $prerelease \
+            --title "VirDes $version" --generate-notes \
+            virdes-linux-amd64 virdes-linux-arm64 \
+            virdes-darwin-amd64 virdes-darwin-arm64 \
+            virdes-windows-amd64.exe virdes-windows-arm64.exe \
+            SHA256SUMS THIRD_PARTY_LICENSES.txt
+
+  # npm and PyPI publish only when the matching repository variable is 'true',
+  # so the first image release works before those accounts exist.
+  publish-npm:
+    if: github.ref_type == 'tag' && vars.PUBLISH_NPM == 'true'
+    needs: [pull, package-check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist/packages
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: npm new enough for trusted publishing
+        run: npm install -g npm@11
+      - name: Publish to npm
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          tag=
+          case "$version" in *-*) tag="--tag next";; esac
+          npm publish "./dist/packages/virdes-$version.tgz" --access public $tag
+
+  publish-pypi:
+    if: github.ref_type == 'tag' && vars.PUBLISH_PYPI == 'true'
+    needs: [pull, package-check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist/packages
+      - name: Collect the wheels
+        run: |
+          mkdir -p dist/wheels
+          cp dist/packages/*.whl dist/wheels/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/wheels

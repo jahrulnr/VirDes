@@ -8,7 +8,7 @@
 3. Check that it did what you expected. A list returns a screenshot; after a single
    action, observe again.
 
-Aim with the `ref` of an element, such as `s412e7`, whenever the target has one. Relay
+Aim with the `ref` of an element, such as `s412e7`, whenever the target has one. VirDes
 looks up where it is at that moment and refuses when it is gone, hidden, disabled, or
 covered. The answer then says what to do; do not fall back to a coordinate to get around
 it. Refs work until the next `ui_inspect`.
@@ -29,8 +29,8 @@ screenshot instead of clicking around.
 - `open_url` opens a page in the desktop browser and puts the window in its usual
   place, so earlier coordinates stay valid.
 - `screenshot` with `save_path: "name.png"` also keeps the picture and returns a
-  `downloadPath`. Fetch it from the same address with the same token when your client
-  cannot show images.
+  `downloadPath`. When your client cannot show images, fetch it as in
+  [recording.md](recording.md), step 5.
 - `wait` pauses while keeping control. `wait_for_idle` waits until nobody has
   control. `release_control` hands it back.
 

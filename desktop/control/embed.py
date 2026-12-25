@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Showing the desktop inside another application: who may, and how it signs in.
 
-RELAY_EMBED_ORIGINS lists the origins whose pages may frame /embed. nginx gets
+VIRDES_EMBED_ORIGINS lists the origins whose pages may frame /embed. nginx gets
 them from the command line of this file, the page from GET /api/v1/embed.
 """
 
@@ -31,13 +31,13 @@ DEFAULT_PORTS = {"http": "80", "https": "443"}
 def allowed_origins(environ: Mapping[str, str]) -> tuple[str, ...]:
     """The configured origins, written the way a browser reports them."""
     origins: list[str] = []
-    for value in re.split(r"[\s,]+", environ.get("RELAY_EMBED_ORIGINS", "").strip()):
+    for value in re.split(r"[\s,]+", environ.get("VIRDES_EMBED_ORIGINS", "").strip()):
         if not value:
             continue
         match = ORIGIN.fullmatch(value.lower())
         if match is None or int(match.group(3) or 1) > 65535:
             raise ValueError(
-                f"RELAY_EMBED_ORIGINS has {value!r}; use exact origins such as "
+                f"VIRDES_EMBED_ORIGINS has {value!r}; use exact origins such as "
                 "https://app.example.com or http://127.0.0.1:5173, without a path or wildcard"
             )
         scheme, host, port = match.groups()
@@ -47,7 +47,7 @@ def allowed_origins(environ: Mapping[str, str]) -> tuple[str, ...]:
         if origin not in origins:
             origins.append(origin)
     if len(origins) > MAX_ORIGINS:
-        raise ValueError(f"RELAY_EMBED_ORIGINS accepts at most {MAX_ORIGINS} origins")
+        raise ValueError(f"VIRDES_EMBED_ORIGINS accepts at most {MAX_ORIGINS} origins")
     return tuple(origins)
 
 
@@ -87,9 +87,9 @@ def nginx_maps(origins: tuple[str, ...]) -> str:
     ancestors = f'\n  {page} "{" ".join((chr(39) + "self" + chr(39), *origins))}";' if origins else ""
     options = f'\n  {page} "";' if origins else ""
     return (
-        f"map $request_uri $relay_frame_ancestors {{\n  default \"'self'\";{ancestors}\n}}\n"
+        f"map $request_uri $virdes_frame_ancestors {{\n  default \"'self'\";{ancestors}\n}}\n"
         # X-Frame-Options cannot list origins. nginx leaves out an empty header.
-        f"map $request_uri $relay_frame_options {{\n  default SAMEORIGIN;{options}\n}}\n"
+        f"map $request_uri $virdes_frame_options {{\n  default SAMEORIGIN;{options}\n}}\n"
     )
 
 

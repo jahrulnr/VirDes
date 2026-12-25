@@ -1,11 +1,16 @@
 # Host integration contract
 
 For an application that installs, starts, shows, and stops the desktop for its user. It
-needs this document and a published image, not the source of Relay. The commands use the
+needs this document and a published image, not the source of VirDes. The commands use the
 `docker` program; the Docker API works the same way.
 
 `tests/integration-check.py` runs every `bash` block below in order, in one shell, on a
 real Docker.
+
+The [launcher](LAUNCHER.md) already does most of this for agents that can start a stdio MCP
+server: it finds Docker, starts one desktop for each session, and stops unused ones. Give it
+a fixed id for each conversation in `VIRDES_SESSION`. Follow this document when your
+application shows the screen itself or needs its own rules.
 
 ## 1. Is Docker usable?
 
@@ -37,8 +42,8 @@ Choose one exact version and keep it in your settings. Never use a floating tag.
 how you find your container again, so make it your own.
 
 ```bash
-IMAGE=${RELAY_IMAGE:-ghcr.io/jahrulnr/relay-ai-desktop:0.2.0}
-NAME=${RELAY_NAME:-myapp-relay-desktop}
+IMAGE=${VIRDES_IMAGE:-ghcr.io/jahrulnr/virdes:0.2.0}
+NAME=${VIRDES_NAME:-myapp-virdes}
 docker pull "$IMAGE"
 ```
 
@@ -47,10 +52,10 @@ keeps passwords. Never use the examples from `compose.yaml` or `.env.example`; t
 public.
 
 ```bash
-SECRETS=${RELAY_SECRETS:-$HOME/.config/myapp/relay.env}
+SECRETS=${VIRDES_SECRETS:-$HOME/.config/myapp/virdes.env}
 mkdir -p "$(dirname "$SECRETS")"
 if [ ! -e "$SECRETS" ]; then
-  (umask 077; for key in VNC_PASSWORD CONTROL_TOKEN RELAY_MCP_TOKEN; do
+  (umask 077; for key in VNC_PASSWORD CONTROL_TOKEN VIRDES_MCP_TOKEN; do
     echo "$key=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
   done > "$SECRETS")
 fi
@@ -61,7 +66,7 @@ fi
 | --- | --- | --- |
 | `VNC_PASSWORD` | Your server only | Tickets for the embedded screen, and everything that needs a person |
 | `CONTROL_TOKEN` | Your server only | `/api/v1` as an operator |
-| `RELAY_MCP_TOKEN` | The agent's MCP client | The tools |
+| `VIRDES_MCP_TOKEN` | The agent's MCP client | The tools |
 
 VNC itself only compares the first eight characters of its password. The port is on
 loopback, so this matters only when you forward it.
@@ -77,8 +82,8 @@ else
   docker run --detach --name "$NAME" --init --restart unless-stopped \
     --publish 127.0.0.1::8080 --publish 127.0.0.1::8091 \
     --env-file "$SECRETS" \
-    --env RELAY_EMBED_ORIGINS="${RELAY_EMBED_ORIGINS:-}" \
-    --volume "$NAME-home:/home/desktop" --volume "$NAME-state:/var/lib/relay" \
+    --env VIRDES_EMBED_ORIGINS="${VIRDES_EMBED_ORIGINS:-}" \
+    --volume "$NAME-home:/home/desktop" --volume "$NAME-state:/var/lib/virdes" \
     --shm-size 1g \
     --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
     --cap-drop AUDIT_WRITE --cap-drop MKNOD --cap-drop NET_RAW \
@@ -93,8 +98,8 @@ fi
   Leave both out for a disposable desktop; then removing the container deletes everything.
 - **`seccomp` and `apparmor`** are needed for Chromium's own sandbox. See
   [container isolation](ARCHITECTURE.md#container-isolation) for what this gives up.
-- **`RELAY_EMBED_ORIGINS`** lists the origins of your own pages that show the screen.
-- Other settings, such as the screen size and `RELAY_PROFILE`, are in `compose.yaml`.
+- **`VIRDES_EMBED_ORIGINS`** lists the origins of your own pages that show the screen.
+- Other settings, such as the screen size and `VIRDES_PROFILE`, are in `compose.yaml`.
   All settings are fixed when the container is created. To change one, remove the container
   and create it again; the volumes keep the data.
 - A project folder is an extra mount, with its own rules; see
@@ -105,7 +110,7 @@ fi
 ```bash
 SCREEN=http://$(docker port "$NAME" 8080/tcp)
 TOOLS=http://$(docker port "$NAME" 8091/tcp)
-for attempt in $(seq "${RELAY_WAIT_SECONDS:-120}"); do
+for attempt in $(seq "${VIRDES_WAIT_SECONDS:-120}"); do
   [ "$(docker inspect --format '{{.State.Health.Status}}' "$NAME")" = healthy ] && break
   sleep 1
 done
@@ -123,12 +128,12 @@ that keeps `restarting` with exit code 64 has a wrong setting, and the log says 
   number does not. From 1.0 on, only a new first number may.
 - New fields, events, tools, and error codes can appear at any time; ignore what you do
   not know.
-- The messages of the embedded screen have their own number, `relay`, in
+- The messages of the embedded screen have their own number, `virdes`, in
   [`GET /api/v1/embed`](API.md#embedding-the-screen).
 
 ## 5. Connect the agent
 
-Two Streamable HTTP servers with the header `Authorization: Bearer <RELAY_MCP_TOKEN>`:
+Two Streamable HTTP servers with the header `Authorization: Bearer <VIRDES_MCP_TOKEN>`:
 
 | Server | URL |
 | --- | --- |
@@ -137,7 +142,7 @@ Two Streamable HTTP servers with the header `Authorization: Bearer <RELAY_MCP_TO
 
 ```bash
 curl --fail --silent "$TOOLS/mcp" \
-  --header "Authorization: Bearer $RELAY_MCP_TOKEN" \
+  --header "Authorization: Bearer $VIRDES_MCP_TOKEN" \
   --header 'Content-Type: application/json' \
   --header 'Accept: application/json, text/event-stream' \
   --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_info","arguments":{}}}'
@@ -203,6 +208,10 @@ Stop. `--restart unless-stopped` keeps it stopped, also after a reboot:
 ```bash
 docker stop "$NAME"
 ```
+
+To stop an unused desktop automatically, create it with
+`--env VIRDES_IDLE_STOP_SECONDS=900` and with `--restart no`. Your own polling must read
+`/api/v1/health` without a token, because every request with a token counts as use.
 
 Update: pull the new version, remove the old container, and run step 3 again with the new
 `IMAGE`. Do this only when no one has control and no recording runs (`control.owner` and

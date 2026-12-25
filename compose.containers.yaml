@@ -1,0 +1,23 @@
+# Optional: Docker inside the desktop, so that an agent can build and run projects
+# that need `docker` or `docker compose`. It is a separate, rootless Docker; the
+# Docker of this computer is not reachable from the desktop.
+#
+# This weakens the wall between the desktop and this computer. Read "Docker inside
+# the desktop" in README.md first. Layers on top of compose.yaml and the other
+# compose.*.yaml files.
+services:
+  desktop:
+    environment:
+      VIRDES_CONTAINERS: "true"
+    security_opt:
+      # A container inside the desktop needs its own /proc. The kernel allows that
+      # only when no part of the desktop's /proc is hidden.
+      - systempaths=unconfined
+    devices:
+      - /dev/net/tun
+    volumes:
+      # Images and containers of the inner Docker. `docker compose down -v` deletes them.
+      - desktop-docker:/var/lib/virdes-docker
+
+volumes:
+  desktop-docker:

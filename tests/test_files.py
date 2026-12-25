@@ -46,8 +46,8 @@ class NameTests(unittest.TestCase):
 
     def test_limit_comes_from_the_environment(self):
         self.assertEqual(upload_limit({}), 2048 * 1024 * 1024)
-        self.assertEqual(upload_limit({"RELAY_UPLOAD_MAX_MB": "5"}), 5 * 1024 * 1024)
-        self.assertEqual(upload_limit({"RELAY_UPLOAD_MAX_MB": "0"}), 2048 * 1024 * 1024)
+        self.assertEqual(upload_limit({"VIRDES_UPLOAD_MAX_MB": "5"}), 5 * 1024 * 1024)
+        self.assertEqual(upload_limit({"VIRDES_UPLOAD_MAX_MB": "0"}), 2048 * 1024 * 1024)
 
 
 class TransferTests(AppTestCase):

@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from desktop.broker import relay_install
+from desktop.broker import virdes_install
 
 
 FAKE_MISE = r"""#!/usr/bin/env bash
@@ -119,7 +119,7 @@ class FakeBroker:
                 "versions": versions,
                 "diskUsed": disk,
                 "seconds": 0.5,
-                "log": "/var/log/relay-install/apt.log",
+                "log": "/var/log/virdes-install/apt.log",
             },
         }
 
@@ -156,8 +156,8 @@ class CliTests(unittest.TestCase):
 
         self.env = {
             "PATH": f"{bindir}:{os.environ['PATH']}",
-            "RELAY_INSTALL_SOCKET": self.broker.path,
-            "RELAY_INSTALL_LOG_DIR": str(self.root / "install-logs"),
+            "VIRDES_INSTALL_SOCKET": self.broker.path,
+            "VIRDES_INSTALL_LOG_DIR": str(self.root / "install-logs"),
             "FAKE_MISE_LOG": str(self.mise_log),
             "FAKE_MISE_DATA": str(self.mise_data),
             "FAKE_MISE_REGISTRY": str(self.registry),
@@ -175,9 +175,9 @@ class CliTests(unittest.TestCase):
         ), contextlib.redirect_stderr(err):
             if cwd is not None:
                 with mock.patch.object(Path, "cwd", return_value=Path(cwd)):
-                    code = relay_install.run(argv, home=home or self.home, **kwargs)
+                    code = virdes_install.run(argv, home=home or self.home, **kwargs)
             else:
-                code = relay_install.run(argv, home=home or self.home, **kwargs)
+                code = virdes_install.run(argv, home=home or self.home, **kwargs)
         return code, out.getvalue(), err.getvalue()
 
     def mountinfo_file(self, *mount_points):
@@ -290,7 +290,7 @@ class CliTests(unittest.TestCase):
         broker = FakeBroker(self._unknown_responder(["weirdtool"]))
         self.addCleanup(broker.close)
         code, out, err = self.run_cli(
-            ["apt:weirdtool"], env_extra={"RELAY_INSTALL_SOCKET": broker.path}
+            ["apt:weirdtool"], env_extra={"VIRDES_INSTALL_SOCKET": broker.path}
         )
         self.assertEqual(code, 1)
         self.assertIn('no package, language, or tool named "weirdtool"', err)
@@ -302,7 +302,7 @@ class CliTests(unittest.TestCase):
         broker = FakeBroker(self._unknown_responder(["jq"]))
         self.addCleanup(broker.close)
         code, out, err = self.run_cli(
-            ["jq"], env_extra={"RELAY_INSTALL_SOCKET": broker.path}
+            ["jq"], env_extra={"VIRDES_INSTALL_SOCKET": broker.path}
         )
         self.assertEqual(code, 0, err)
         specs = [c["args"][-1] for c in self.mise_calls() if c["args"][0] == "use"]
@@ -324,7 +324,7 @@ class CliTests(unittest.TestCase):
         broker = FakeBroker(respond)
         self.addCleanup(broker.close)
         code, out, err = self.run_cli(
-            ["postgresql-client-16"], env_extra={"RELAY_INSTALL_SOCKET": broker.path}
+            ["postgresql-client-16"], env_extra={"VIRDES_INSTALL_SOCKET": broker.path}
         )
         self.assertEqual(code, 1)
         self.assertIn('no package, language, or tool named "postgresql-client-16"', err)
@@ -437,14 +437,14 @@ class CliTests(unittest.TestCase):
         broker = FakeBroker(respond)
         self.addCleanup(broker.close)
         code, out, _ = self.run_cli(
-            ["jq"], env_extra={"RELAY_INSTALL_SOCKET": broker.path}
+            ["jq"], env_extra={"VIRDES_INSTALL_SOCKET": broker.path}
         )
         self.assertEqual(code, 0)
         self.assertIn("unchanged  jq 1.6-2.1", out)
 
     def test_missing_socket_reports_unavailable(self):
         code, out, err = self.run_cli(
-            ["jq"], env_extra={"RELAY_INSTALL_SOCKET": "/nonexistent/installer.sock"}
+            ["jq"], env_extra={"VIRDES_INSTALL_SOCKET": "/nonexistent/installer.sock"}
         )
         self.assertEqual(code, 1)
         self.assertIn("install service is not running", err)
@@ -461,7 +461,7 @@ class CliTests(unittest.TestCase):
         broker = FakeBroker(respond)
         self.addCleanup(broker.close)
         code, out, err = self.run_cli(
-            ["jq"], env_extra={"RELAY_INSTALL_SOCKET": broker.path}
+            ["jq"], env_extra={"VIRDES_INSTALL_SOCKET": broker.path}
         )
         self.assertEqual(code, 1)
         self.assertIn("E: boom", err)
@@ -495,7 +495,7 @@ class CliTests(unittest.TestCase):
         err = io.StringIO()
 
         def worker():
-            relay_install.run(["go"], home=self.home)
+            virdes_install.run(["go"], home=self.home)
 
         with mock.patch.dict(os.environ, self.env), contextlib.redirect_stdout(
             out
@@ -541,7 +541,7 @@ class CliTests(unittest.TestCase):
         broker = FakeBroker(respond)
         self.addCleanup(broker.close)
         code, out, _ = self.run_cli(
-            ["jq"], env_extra={"RELAY_INSTALL_SOCKET": broker.path}
+            ["jq"], env_extra={"VIRDES_INSTALL_SOCKET": broker.path}
         )
         self.assertEqual(code, 0)
         self.assertIn("installed  jq 1.6-2.1  apt  0.5s", out)
@@ -551,10 +551,10 @@ class CliTests(unittest.TestCase):
         broker = FakeBroker(self._unknown_responder(["jq"]))
         self.addCleanup(broker.close)
         code, _, _ = self.run_cli(
-            ["jq"], env_extra={"RELAY_INSTALL_SOCKET": broker.path}
+            ["jq"], env_extra={"VIRDES_INSTALL_SOCKET": broker.path}
         )
         self.assertEqual(code, 0)
-        log = Path(self.env["RELAY_INSTALL_LOG_DIR"]) / "mise" / "mise.log"
+        log = Path(self.env["VIRDES_INSTALL_LOG_DIR"]) / "mise" / "mise.log"
         text = log.read_text()
         self.assertIn("use", text)
         self.assertNotIn("ls --json", text)

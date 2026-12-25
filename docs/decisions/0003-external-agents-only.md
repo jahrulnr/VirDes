@@ -15,7 +15,7 @@ credentials, a gateway, stored conversations, and an MCP listener without a toke
 
 ## Decision
 
-Remove Coddy and everything that exists only for it. Relay provides the desktop, the
+Remove Coddy and everything that exists only for it. VirDes provides the desktop, the
 handoff between human and agent, and the MCP tools. The agent, its model, and its
 conversations belong to the client.
 
@@ -24,10 +24,10 @@ container loopback answers only the health check.
 
 ## Consequences
 
-- Relay needs an external agent to be useful. The quick start says so.
+- VirDes needs an external agent to be useful. The quick start says so.
 - Starting needs no model key, and the image and its build are smaller.
 - Taking control no longer cancels the agent's turn. The lease stops its input at once
   with HTTP 409; the client decides what the agent does next.
 - Programs inside the desktop can no longer reach the MCP tools without the token.
-- The volume `coddy-state` from older installs is left alone. Relay neither mounts nor
+- The volume `coddy-state` from older installs is left alone. VirDes neither mounts nor
   deletes it; the owner may remove it.

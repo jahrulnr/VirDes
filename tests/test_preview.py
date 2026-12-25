@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from desktop.control import preview
-from desktop.control.preview import RELAY_PORTS, Previews, listening, web_ports
+from desktop.control.preview import VIRDES_PORTS, Previews, listening, web_ports
 from tests.test_profiles import AGENT, HUMAN, AppTestCase
 
 ROOT = Path(__file__).parents[1]
@@ -44,14 +44,14 @@ class ListeningTests(unittest.TestCase):
             + line("0100007F", 5174, state="01")
         ), {})
 
-    def test_relay_itself_is_never_listed(self):
-        self.assertEqual(self.ports("".join(line("0100007F", port) for port in RELAY_PORTS)), {})
+    def test_virdes_itself_is_never_listed(self):
+        self.assertEqual(self.ports("".join(line("0100007F", port) for port in VIRDES_PORTS)), {})
 
     def test_every_port_in_the_configuration_is_reserved(self):
-        for name in ("supervisord.conf", "nginx.conf", "chromium-relay"):
+        for name in ("supervisord.conf", "nginx.conf", "chromium-virdes"):
             text = (ROOT / "desktop/config" / name).read_text()
             for port in re.findall(r"(?:127\.0\.0\.1:|listen |-port[= ])(\d+)", text):
-                self.assertIn(int(port), RELAY_PORTS, name)
+                self.assertIn(int(port), VIRDES_PORTS, name)
 
     def test_the_real_tables_and_the_name_of_the_program(self):
         with socket.create_server(("127.0.0.1", 0)) as server:
@@ -73,7 +73,7 @@ class PreviewTests(AppTestCase):
         return self.call(self.application, "POST", "/api/v1/previews/open", {"port": port}, headers)
 
     def ask(self, path, port, cookie=None):
-        headers = {"X-Relay-Preview-Port": port, **({"Cookie": cookie} if cookie else {})}
+        headers = {"X-VirDes-Preview-Port": port, **({"Cookie": cookie} if cookie else {})}
         response = self.application.handle("GET", f"/internal/preview/{path}", headers, None)
         return response.status, dict(response.headers)
 
@@ -88,7 +88,7 @@ class PreviewTests(AppTestCase):
         self.assertEqual((status, body["ports"][0]["program"]), (200, "node"))
 
     def test_internal_ports_are_refused(self):
-        for port in RELAY_PORTS:
+        for port in VIRDES_PORTS:
             self.running[port] = (f"127.0.0.1:{port}", "8")
             status, body = self.open(port)
             self.assertEqual((status, body["error"]["code"]), (403, "PORT_RESERVED"))
@@ -101,26 +101,26 @@ class PreviewTests(AppTestCase):
     def test_a_ticket_works_once_soon_and_for_its_port(self):
         status, body = self.open()
         self.assertEqual((status, body["host"]), (200, "5173.localhost"))
-        path = body["path"].removeprefix("/.relay-preview/")
+        path = body["path"].removeprefix("/.virdes-preview/")
         status, headers = self.ask(path, "5173")
         self.assertEqual((status, headers["Location"]), (302, "/"))
         self.assertIn("; HttpOnly; SameSite=Lax", headers["Set-Cookie"])
         self.assertEqual(self.ask(path, "5173")[0], 401)
-        path = self.open()[1]["path"].removeprefix("/.relay-preview/")
+        path = self.open()[1]["path"].removeprefix("/.virdes-preview/")
         self.assertEqual(self.ask(path, "4000")[0], 401)
-        path = self.open()[1]["path"].removeprefix("/.relay-preview/")
+        path = self.open()[1]["path"].removeprefix("/.virdes-preview/")
         self.now = preview.TICKET_SECONDS
         self.assertEqual(self.ask(path, "5173")[0], 401)
 
     def test_a_browser_sees_only_the_port_it_opened(self):
         cookie = self.enter()
         self.assertEqual(self.ask("check", "5173", f'odd={{"a":1}}; {cookie}; b=2'),
-                         (204, {"X-Relay-App": "127.0.0.1:5173"}))
+                         (204, {"X-VirDes-App": "127.0.0.1:5173"}))
         self.running[4000] = ("127.0.0.1:4000", "9")
         self.assertEqual(self.ask("check", "4000", cookie)[0], 401)
         self.assertEqual(self.ask("check", "05173", cookie)[0], 401)
         self.assertEqual(self.ask("check", "5173")[0], 401)
-        self.assertEqual(self.ask("check", "5173", "relay_preview=guess")[0], 401)
+        self.assertEqual(self.ask("check", "5173", "virdes_preview=guess")[0], 401)
         self.running.clear()
         self.assertEqual(self.ask("check", "5173", cookie), (403, {}))
 

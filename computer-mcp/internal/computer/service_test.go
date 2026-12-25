@@ -10,21 +10,21 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
 // demoPace has the values of the demo profile in desktop/control/profiles.py.
-var demoPace = relay.Pace{CharacterMS: 110, TextMaxMS: 60_000, TextChunk: 12, SettleMS: 180, MoveSteps: 24, MoveDelayMS: 24}
+var demoPace = virdes.Pace{CharacterMS: 110, TextMaxMS: 60_000, TextChunk: 12, SettleMS: 180, MoveSteps: 24, MoveDelayMS: 24}
 
-type fakeRelay struct {
-	pace             relay.Pace
-	actions          []relay.Action
-	batches          [][]relay.Action
+type fakeVirDes struct {
+	pace             virdes.Pace
+	actions          []virdes.Action
+	batches          [][]virdes.Action
 	claims           int
 	png              []byte
 	pngErr           error
 	screenshots      int
-	cursor           relay.CursorPosition
+	cursor           virdes.CursorPosition
 	savePath         string
 	saveResponse     []byte
 	savedPNG         []byte
@@ -47,39 +47,39 @@ type fakeRelay struct {
 	observeErr       error
 	observeCalls     int
 	observeWindow    string
-	resolveElement   relay.UIElement
+	resolveElement   virdes.UIElement
 	resolveErr       error
 	resolveCalls     int
 	resolveRefs      []string
 }
 
-func (f *fakeRelay) Apply(_ context.Context, _ string, actions []relay.Action) error {
+func (f *fakeVirDes) Apply(_ context.Context, _ string, actions []virdes.Action) error {
 	f.claims++
 	f.actions = append(f.actions, actions...)
-	f.batches = append(f.batches, append([]relay.Action(nil), actions...))
+	f.batches = append(f.batches, append([]virdes.Action(nil), actions...))
 	return nil
 }
-func (f *fakeRelay) Continue(_ context.Context, _ string, actions []relay.Action) error {
+func (f *fakeVirDes) Continue(_ context.Context, _ string, actions []virdes.Action) error {
 	f.actions = append(f.actions, actions...)
-	f.batches = append(f.batches, append([]relay.Action(nil), actions...))
+	f.batches = append(f.batches, append([]virdes.Action(nil), actions...))
 	return nil
 }
-func (f *fakeRelay) Heartbeat(context.Context, string) error { return nil }
-func (f *fakeRelay) Screenshot(context.Context) ([]byte, error) {
+func (f *fakeVirDes) Heartbeat(context.Context, string) error { return nil }
+func (f *fakeVirDes) Screenshot(context.Context) ([]byte, error) {
 	f.screenshots++
 	if f.pngErr != nil {
 		return nil, f.pngErr
 	}
 	return f.png, nil
 }
-func (f *fakeRelay) SaveScreenshot(_ context.Context, path string) ([]byte, []byte, error) {
+func (f *fakeVirDes) SaveScreenshot(_ context.Context, path string) ([]byte, []byte, error) {
 	f.savePath = path
 	if f.saveResponse != nil {
 		return f.saveResponse, f.savedPNG, nil
 	}
 	return []byte(`{"path":"` + path + `","sizeBytes":100}`), f.savedPNG, nil
 }
-func (f *fakeRelay) ObserveUI(_ context.Context, window string) ([]byte, error) {
+func (f *fakeVirDes) ObserveUI(_ context.Context, window string) ([]byte, error) {
 	f.observeCalls++
 	f.observeWindow = window
 	if f.observeErr != nil {
@@ -90,35 +90,35 @@ func (f *fakeRelay) ObserveUI(_ context.Context, window string) ([]byte, error) 
 	}
 	return []byte(`{"snapshot":412,"windows":[],"truncated":false}`), nil
 }
-func (f *fakeRelay) ResolveUI(_ context.Context, ref string) (relay.UIElement, error) {
+func (f *fakeVirDes) ResolveUI(_ context.Context, ref string) (virdes.UIElement, error) {
 	f.resolveCalls++
 	f.resolveRefs = append(f.resolveRefs, ref)
 	if f.resolveErr != nil {
-		return relay.UIElement{}, f.resolveErr
+		return virdes.UIElement{}, f.resolveErr
 	}
 	if f.resolveElement.Ref != "" || f.resolveElement.Role != "" {
 		return f.resolveElement, nil
 	}
-	return relay.UIElement{Ref: ref, Role: "push button", Name: "Save", X: 420, Y: 310}, nil
+	return virdes.UIElement{Ref: ref, Role: "push button", Name: "Save", X: 420, Y: 310}, nil
 }
-func (f *fakeRelay) Pace(context.Context) (relay.Pace, error) {
-	if f.pace != (relay.Pace{}) {
+func (f *fakeVirDes) Pace(context.Context) (virdes.Pace, error) {
+	if f.pace != (virdes.Pace{}) {
 		return f.pace, nil
 	}
 	return demoPace, nil
 }
-func (f *fakeRelay) Cursor(context.Context) (relay.CursorPosition, error) { return f.cursor, nil }
-func (f *fakeRelay) Release(context.Context, string) error                { return nil }
-func (f *fakeRelay) ControlState(context.Context) ([]byte, error) {
+func (f *fakeVirDes) Cursor(context.Context) (virdes.CursorPosition, error) { return f.cursor, nil }
+func (f *fakeVirDes) Release(context.Context, string) error                 { return nil }
+func (f *fakeVirDes) ControlState(context.Context) ([]byte, error) {
 	if f.controlState != nil {
 		return f.controlState, nil
 	}
 	return []byte(`{"status":"ok","control":{"owner":"none"}}`), nil
 }
-func (f *fakeRelay) StartRecording(context.Context) ([]byte, error) {
+func (f *fakeVirDes) StartRecording(context.Context) ([]byte, error) {
 	return []byte(`{"active":true}`), nil
 }
-func (f *fakeRelay) StopRecording(_ context.Context, _ bool, keepPauses bool) ([]byte, error) {
+func (f *fakeVirDes) StopRecording(_ context.Context, _ bool, keepPauses bool) ([]byte, error) {
 	f.stopKeepPauses = keepPauses
 	if f.stopErr != nil {
 		return nil, f.stopErr
@@ -128,7 +128,7 @@ func (f *fakeRelay) StopRecording(_ context.Context, _ bool, keepPauses bool) ([
 	}
 	return []byte(`{"status":"saved"}`), nil
 }
-func (f *fakeRelay) RenderRecording(_ context.Context, name string, keepPauses bool) ([]byte, error) {
+func (f *fakeVirDes) RenderRecording(_ context.Context, name string, keepPauses bool) ([]byte, error) {
 	f.renderCalls++
 	f.renderName = name
 	f.renderKeepPauses = keepPauses
@@ -140,11 +140,11 @@ func (f *fakeRelay) RenderRecording(_ context.Context, name string, keepPauses b
 	}
 	return []byte(`{"status":"saved","path":"/recordings/` + name + `"}`), nil
 }
-func (f *fakeRelay) ReviewRecording(_ context.Context, name string) ([]byte, error) {
+func (f *fakeVirDes) ReviewRecording(_ context.Context, name string) ([]byte, error) {
 	f.renderName = name
 	return []byte("jpeg"), f.renderErr
 }
-func (f *fakeRelay) RecordingState(context.Context) ([]byte, error) {
+func (f *fakeVirDes) RecordingState(context.Context) ([]byte, error) {
 	if len(f.recordStates) > 0 {
 		state := f.recordStates[0]
 		f.recordStates = f.recordStates[1:]
@@ -152,50 +152,50 @@ func (f *fakeRelay) RecordingState(context.Context) ([]byte, error) {
 	}
 	return []byte(`{"active":false}`), nil
 }
-func (f *fakeRelay) AskHuman(context.Context, string, string) (relay.Handoff, error) {
-	return relay.Handoff{Status: "pending"}, nil
+func (f *fakeVirDes) AskHuman(context.Context, string, string) (virdes.Handoff, error) {
+	return virdes.Handoff{Status: "pending"}, nil
 }
 
-func (f *fakeRelay) Handoff(context.Context) (relay.Handoff, error) {
-	return relay.Handoff{Status: "none"}, nil
+func (f *fakeVirDes) Handoff(context.Context) (virdes.Handoff, error) {
+	return virdes.Handoff{Status: "none"}, nil
 }
 
-func (f *fakeRelay) Evidence(context.Context) ([]byte, error) {
-	return []byte(`{"files":[{"name":"relay-20261225-090000.mp4"}]}`), nil
+func (f *fakeVirDes) Evidence(context.Context) ([]byte, error) {
+	return []byte(`{"files":[{"name":"virdes-20261225-090000.mp4"}]}`), nil
 }
-func (f *fakeRelay) RecordingRecovery(context.Context) ([]byte, error) {
+func (f *fakeVirDes) RecordingRecovery(context.Context) ([]byte, error) {
 	if f.recoveryResp != nil {
 		return f.recoveryResp, nil
 	}
 	return []byte(`{"rawPath":null,"exists":false,"sizeBytes":0,"recordingActive":false}`), nil
 }
-func (f *fakeRelay) ListTerminals(context.Context) ([]byte, error) {
+func (f *fakeVirDes) ListTerminals(context.Context) ([]byte, error) {
 	return []byte(`{"sessions":[]}`), nil
 }
-func (f *fakeRelay) CreateTerminal(context.Context, string, string) ([]byte, error) {
+func (f *fakeVirDes) CreateTerminal(context.Context, string, string) ([]byte, error) {
 	return []byte(`{"name":"demo"}`), nil
 }
-func (f *fakeRelay) TerminalCapture(context.Context, string) ([]byte, error) {
+func (f *fakeVirDes) TerminalCapture(context.Context, string) ([]byte, error) {
 	return []byte(`{"output":"demo"}`), nil
 }
-func (f *fakeRelay) TerminalSend(_ context.Context, _ string, text string, enter bool) ([]byte, error) {
+func (f *fakeVirDes) TerminalSend(_ context.Context, _ string, text string, enter bool) ([]byte, error) {
 	f.sentText = text
 	f.sentEnter = enter
 	return []byte(`{"bytesSent":1}`), nil
 }
-func (f *fakeRelay) DestroyTerminal(context.Context, string) ([]byte, error) {
+func (f *fakeVirDes) DestroyTerminal(context.Context, string) ([]byte, error) {
 	return []byte(`{"status":"destroyed"}`), nil
 }
-func (f *fakeRelay) OpenURL(_ context.Context, target string) ([]byte, error) {
+func (f *fakeVirDes) OpenURL(_ context.Context, target string) ([]byte, error) {
 	f.openedURL = target
 	return []byte(`{"url":"` + target + `","windowId":9,"focused":true}`), nil
 }
-func (f *fakeRelay) Storage(_ context.Context, action string) ([]byte, error) {
+func (f *fakeVirDes) Storage(_ context.Context, action string) ([]byte, error) {
 	f.storageAction = action
 	return []byte(`{"action":"` + action + `","freeBytes":1024}`), nil
 }
 func TestSmoothMouseMoveInterpolatesFromRealCursor(t *testing.T) {
-	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
+	backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 0, Y: 0}}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{
@@ -218,7 +218,7 @@ func TestSmoothMouseMoveInterpolatesFromRealCursor(t *testing.T) {
 }
 
 func TestSmoothMouseMoveUsesPacedBlockingSteps(t *testing.T) {
-	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
+	backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 0, Y: 0}}
 	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{
@@ -280,7 +280,7 @@ func TestPacedMoveUsesFrictionLikeAccelerationCurve(t *testing.T) {
 }
 
 func TestClickMovesThenClicksAndUsesOneLeaseClaim(t *testing.T) {
-	backend := &fakeRelay{cursor: relay.CursorPosition{X: 10, Y: 10}}
+	backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 10, Y: 10}}
 	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{
@@ -304,7 +304,7 @@ func TestClickMovesThenClicksAndUsesOneLeaseClaim(t *testing.T) {
 }
 
 func TestInteractiveActionsLeaveAReadableSettlePause(t *testing.T) {
-	backend := &fakeRelay{cursor: relay.CursorPosition{X: 10, Y: 10}}
+	backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 10, Y: 10}}
 	service := NewService(backend, "test-agent")
 
 	if _, err := service.Execute(context.Background(), Input{Action: "left_click"}); err != nil {
@@ -330,15 +330,15 @@ func TestInteractiveActionsLeaveAReadableSettlePause(t *testing.T) {
 }
 
 func TestTypeStreamsHumanVisibleDeltas(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
-	text := strings.Repeat("Relay types this delta. ", 8)
+	text := strings.Repeat("VirDes types this delta. ", 8)
 
 	result, err := service.Execute(context.Background(), Input{Action: "type", Text: text})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Text != "Typed 192 characters." {
+	if result.Text != "Typed 200 characters." {
 		t.Fatalf("text = %q", result.Text)
 	}
 	if len(backend.batches) < 2 {
@@ -360,7 +360,7 @@ func TestTypeStreamsHumanVisibleDeltas(t *testing.T) {
 }
 
 func TestTypeKeepsDeltasShortEnoughToReadAsTyping(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 	text := strings.Repeat("typing visibly per word ", 4)
 
@@ -383,7 +383,7 @@ func TestTypeKeepsDeltasShortEnoughToReadAsTyping(t *testing.T) {
 }
 
 func TestTypePrefersWordBoundariesForDeltas(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 	text := strings.Repeat("smooth human timing ", 8)
 
@@ -409,7 +409,7 @@ func TestTypePrefersWordBoundariesForDeltas(t *testing.T) {
 }
 
 func TestDragUsesPacedPathAndButtonTransitions(t *testing.T) {
-	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
+	backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 0, Y: 0}}
 	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{
@@ -441,7 +441,7 @@ func TestDragUsesPacedPathAndButtonTransitions(t *testing.T) {
 }
 
 func TestLongDragStaysWithinInputBatchLimit(t *testing.T) {
-	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
+	backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 0, Y: 0}}
 	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{
@@ -458,7 +458,7 @@ func TestLongDragStaysWithinInputBatchLimit(t *testing.T) {
 }
 
 func TestScreenshotIsReturnedAsImageObservation(t *testing.T) {
-	backend := &fakeRelay{png: []byte("\x89PNG\r\n\x1a\nimage")}
+	backend := &fakeVirDes{png: []byte("\x89PNG\r\n\x1a\nimage")}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "screenshot"})
@@ -470,8 +470,8 @@ func TestScreenshotIsReturnedAsImageObservation(t *testing.T) {
 	}
 }
 
-func TestWaitGoesThroughRelaySoHumanPreemptionCanCancelIt(t *testing.T) {
-	backend := &fakeRelay{}
+func TestWaitGoesThroughVirDesSoHumanPreemptionCanCancelIt(t *testing.T) {
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "wait", Duration: 0.25})
@@ -487,7 +487,7 @@ func TestWaitGoesThroughRelaySoHumanPreemptionCanCancelIt(t *testing.T) {
 }
 
 func TestClickWithoutCoordinateActsAtCurrentPointer(t *testing.T) {
-	backend := &fakeRelay{cursor: relay.CursorPosition{X: 40, Y: 50}}
+	backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 40, Y: 50}}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "left_click"})
@@ -503,7 +503,7 @@ func TestClickWithoutCoordinateActsAtCurrentPointer(t *testing.T) {
 }
 
 func TestSmoothMoveSkipsWhenPointerIsAlreadyThere(t *testing.T) {
-	backend := &fakeRelay{cursor: relay.CursorPosition{X: 20, Y: 30}}
+	backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 20, Y: 30}}
 	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{
@@ -522,7 +522,7 @@ func TestSmoothMoveSkipsWhenPointerIsAlreadyThere(t *testing.T) {
 }
 
 func TestRejectsInvalidCoordinatesBeforeCallingDesktop(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	_, err := service.Execute(context.Background(), Input{Action: "left_click", Coordinate: []int{1}})
@@ -535,7 +535,7 @@ func TestRejectsInvalidCoordinatesBeforeCallingDesktop(t *testing.T) {
 }
 
 func TestKeyAliasesResolveToCanonicalKeysyms(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "key", Key: "ctrl+shift+t"})
@@ -552,7 +552,7 @@ func TestKeyAliasesResolveToCanonicalKeysyms(t *testing.T) {
 }
 
 func TestNaturalKeyNamesResolveThroughAliases(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	for _, input := range []struct {
@@ -578,7 +578,7 @@ func TestNaturalKeyNamesResolveThroughAliases(t *testing.T) {
 }
 
 func TestChordFoldsUppercaseLettersToBaseKeys(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	for _, input := range []struct {
@@ -600,7 +600,7 @@ func TestChordFoldsUppercaseLettersToBaseKeys(t *testing.T) {
 }
 
 func TestTypeLimitCountsCharactersNotBytes(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	// 2000 non-ASCII characters exceed 4096 bytes but fit the character cap.
@@ -613,7 +613,7 @@ func TestTypeLimitCountsCharactersNotBytes(t *testing.T) {
 }
 
 func TestMouseButtonHonoursCoordinateBeforePressing(t *testing.T) {
-	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
+	backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 0, Y: 0}}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{
@@ -642,7 +642,7 @@ func TestMouseButtonHonoursCoordinateBeforePressing(t *testing.T) {
 }
 
 func TestTerminalSendDefaultsToPressingEnter(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	if _, err := service.Terminal(context.Background(), TerminalInput{
@@ -665,7 +665,7 @@ func TestTerminalSendDefaultsToPressingEnter(t *testing.T) {
 }
 
 func TestTerminalSendEmptyTextWithEnterPressesEnter(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	if _, err := service.Terminal(context.Background(), TerminalInput{
@@ -685,7 +685,7 @@ func TestTerminalSendEmptyTextWithEnterPressesEnter(t *testing.T) {
 }
 
 func TestRejectsUnknownKeysymNames(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	// xdotool exits 0 for unknown key names; the service must reject them
@@ -706,7 +706,7 @@ func TestRejectsUnknownKeysymNames(t *testing.T) {
 }
 
 func TestScreenshotWithSavePathPersistsAndReturnsPath(t *testing.T) {
-	backend := &fakeRelay{
+	backend := &fakeVirDes{
 		png:          []byte("\x89PNG\r\n\x1a\nimage"),
 		savedPNG:     []byte("\x89PNG\r\n\x1a\nimage"),
 		saveResponse: []byte(`{"path":"/tmp/shot.png","sizeBytes":42}`),
@@ -737,7 +737,7 @@ func TestScreenshotWithSavePathPersistsAndReturnsPath(t *testing.T) {
 func TestScreenshotSavePathReturnsThePersistedFrame(t *testing.T) {
 	// A second framebuffer capture races the save and could differ; the MCP
 	// image must be the exact bytes the desktop wrote to disk.
-	backend := &fakeRelay{
+	backend := &fakeVirDes{
 		png:          []byte("\x89PNG\r\n\x1a\nlive-frame"),
 		savedPNG:     []byte("\x89PNG\r\n\x1a\nsaved-frame"),
 		saveResponse: []byte(`{"path":"/tmp/shot.png","sizeBytes":22}`),
@@ -763,7 +763,7 @@ func TestScreenshotSavePathReturnsThePersistedFrame(t *testing.T) {
 }
 
 func TestScreenshotWithoutSavePathDoesNotCallSave(t *testing.T) {
-	backend := &fakeRelay{png: []byte("\x89PNG\r\n\x1a\nimage")}
+	backend := &fakeVirDes{png: []byte("\x89PNG\r\n\x1a\nimage")}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "screenshot"})
@@ -782,7 +782,7 @@ func TestScreenshotWithoutSavePathDoesNotCallSave(t *testing.T) {
 }
 
 func TestWaitForIdleReturnsImmediatelyWhenNoOwnerHoldsLease(t *testing.T) {
-	backend := &fakeRelay{
+	backend := &fakeVirDes{
 		controlState: []byte(`{"status":"ok","control":{"owner":"none"}}`),
 	}
 	service := NewService(backend, "test-agent")
@@ -797,7 +797,7 @@ func TestWaitForIdleReturnsImmediatelyWhenNoOwnerHoldsLease(t *testing.T) {
 }
 
 func TestWaitForIdleTimesOutWhenOwnerHoldsLease(t *testing.T) {
-	backend := &fakeRelay{
+	backend := &fakeVirDes{
 		controlState: []byte(`{"status":"ok","control":{"owner":"agent","ownerId":"test-agent"}}`),
 	}
 	service := NewService(backend, "test-agent")
@@ -823,11 +823,11 @@ func withRenderPoll(t *testing.T, wait, interval time.Duration) {
 
 func TestSaveRecordingPollsRenderUntilSaved(t *testing.T) {
 	withRenderPoll(t, 5*time.Second, time.Millisecond)
-	backend := &fakeRelay{
-		stopResp: []byte(`{"status":"rendering","path":"/recordings/relay-20260101-120000.mp4","rawPath":"/recordings/.relay-20260101-120000.source.mp4","durationMs":90000}`),
+	backend := &fakeVirDes{
+		stopResp: []byte(`{"status":"rendering","path":"/recordings/virdes-20260101-120000.mp4","rawPath":"/recordings/.virdes-20260101-120000.source.mp4","durationMs":90000}`),
 		recordStates: [][]byte{
-			[]byte(`{"active":false,"render":{"status":"rendering","path":"/recordings/relay-20260101-120000.mp4"}}`),
-			[]byte(`{"active":false,"render":{"status":"saved","path":"/recordings/relay-20260101-120000.mp4","sizeBytes":2048,"durationMs":90000}}`),
+			[]byte(`{"active":false,"render":{"status":"rendering","path":"/recordings/virdes-20260101-120000.mp4"}}`),
+			[]byte(`{"active":false,"render":{"status":"saved","path":"/recordings/virdes-20260101-120000.mp4","sizeBytes":2048,"durationMs":90000}}`),
 		},
 	}
 	service := NewService(backend, "test-agent")
@@ -846,11 +846,11 @@ func TestSaveRecordingPollsRenderUntilSaved(t *testing.T) {
 
 func TestSaveRecordingReturnsPollableStatusWhenRenderOutlivesWait(t *testing.T) {
 	withRenderPoll(t, 5*time.Millisecond, time.Millisecond)
-	backend := &fakeRelay{
-		stopResp: []byte(`{"status":"rendering","path":"/recordings/relay-20260101-120000.mp4","durationMs":600000}`),
+	backend := &fakeVirDes{
+		stopResp: []byte(`{"status":"rendering","path":"/recordings/virdes-20260101-120000.mp4","durationMs":600000}`),
 		recordStates: [][]byte{
-			[]byte(`{"active":false,"render":{"status":"rendering","path":"/recordings/relay-20260101-120000.mp4"}}`),
-			[]byte(`{"active":false,"render":{"status":"rendering","path":"/recordings/relay-20260101-120000.mp4"}}`),
+			[]byte(`{"active":false,"render":{"status":"rendering","path":"/recordings/virdes-20260101-120000.mp4"}}`),
+			[]byte(`{"active":false,"render":{"status":"rendering","path":"/recordings/virdes-20260101-120000.mp4"}}`),
 		},
 	}
 	service := NewService(backend, "test-agent")
@@ -866,10 +866,10 @@ func TestSaveRecordingReturnsPollableStatusWhenRenderOutlivesWait(t *testing.T) 
 
 func TestSaveRecordingReportsFailedRender(t *testing.T) {
 	withRenderPoll(t, 5*time.Second, time.Millisecond)
-	backend := &fakeRelay{
-		stopResp: []byte(`{"status":"rendering","path":"/recordings/relay-20260101-120000.mp4"}`),
+	backend := &fakeVirDes{
+		stopResp: []byte(`{"status":"rendering","path":"/recordings/virdes-20260101-120000.mp4"}`),
 		recordStates: [][]byte{
-			[]byte(`{"active":false,"render":{"status":"failed","path":"/recordings/relay-20260101-120000.mp4","rawPath":"/recordings/.relay-20260101-120000.source.mp4","error":"zoompan blew up"}}`),
+			[]byte(`{"active":false,"render":{"status":"failed","path":"/recordings/virdes-20260101-120000.mp4","rawPath":"/recordings/.virdes-20260101-120000.source.mp4","error":"zoompan blew up"}}`),
 		},
 	}
 	service := NewService(backend, "test-agent")
@@ -884,10 +884,10 @@ func TestSaveRecordingReportsFailedRender(t *testing.T) {
 }
 
 func TestSaveRecordingConflictReportsTrackedRender(t *testing.T) {
-	backend := &fakeRelay{
-		stopErr: &relay.APIError{Status: 409, Code: "CONFLICT", Message: "no recording is active"},
+	backend := &fakeVirDes{
+		stopErr: &virdes.APIError{Status: 409, Code: "CONFLICT", Message: "no recording is active"},
 		recordStates: [][]byte{
-			[]byte(`{"active":false,"render":{"status":"saved","path":"/recordings/relay-20260101-120000.mp4","sizeBytes":4096,"durationMs":1500}}`),
+			[]byte(`{"active":false,"render":{"status":"saved","path":"/recordings/virdes-20260101-120000.mp4","sizeBytes":4096,"durationMs":1500}}`),
 		},
 	}
 	service := NewService(backend, "test-agent")
@@ -896,15 +896,15 @@ func TestSaveRecordingConflictReportsTrackedRender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(result.Text, "Screen recording saved") || !strings.Contains(result.Text, "relay-20260101-120000.mp4") {
+	if !strings.Contains(result.Text, "Screen recording saved") || !strings.Contains(result.Text, "virdes-20260101-120000.mp4") {
 		t.Fatalf("text = %q, want tracked saved render", result.Text)
 	}
 }
 
 func TestRenderStatusReturnsRecorderState(t *testing.T) {
-	backend := &fakeRelay{
+	backend := &fakeVirDes{
 		recordStates: [][]byte{
-			[]byte(`{"active":false,"render":{"status":"rendering","path":"/recordings/relay-20260101-120000.mp4"}}`),
+			[]byte(`{"active":false,"render":{"status":"rendering","path":"/recordings/virdes-20260101-120000.mp4"}}`),
 		},
 	}
 	service := NewService(backend, "test-agent")
@@ -919,8 +919,8 @@ func TestRenderStatusReturnsRecorderState(t *testing.T) {
 }
 
 func TestRecordScreenRecoveryReturnsRawFileInfo(t *testing.T) {
-	backend := &fakeRelay{
-		recoveryResp: []byte(`{"rawPath":"/home/desktop/Downloads/recordings/.relay-20260101-120000.source.mp4","exists":true,"sizeBytes":1048576,"recordingActive":false}`),
+	backend := &fakeVirDes{
+		recoveryResp: []byte(`{"rawPath":"/home/desktop/Downloads/recordings/.virdes-20260101-120000.source.mp4","exists":true,"sizeBytes":1048576,"recordingActive":false}`),
 	}
 	service := NewService(backend, "test-agent")
 
@@ -937,9 +937,9 @@ func TestRecordScreenRecoveryReturnsRawFileInfo(t *testing.T) {
 }
 
 func TestDesktopInfoCombinesStateAndCursor(t *testing.T) {
-	backend := &fakeRelay{
+	backend := &fakeVirDes{
 		controlState: []byte(`{"status":"ok","display":{"width":1440,"height":900},"control":{"owner":"none"}}`),
-		cursor:       relay.CursorPosition{X: 720, Y: 450, Screen: 0, Window: 12345},
+		cursor:       virdes.CursorPosition{X: 720, Y: 450, Screen: 0, Window: 12345},
 	}
 	service := NewService(backend, "test-agent")
 
@@ -963,7 +963,7 @@ func TestDesktopInfoCombinesStateAndCursor(t *testing.T) {
 }
 
 func TestDesktopInfoCarriesWorkingRules(t *testing.T) {
-	backend := &fakeRelay{controlState: []byte(`{"status":"ok"}`)}
+	backend := &fakeVirDes{controlState: []byte(`{"status":"ok"}`)}
 	document, err := NewService(backend, "test-agent").DesktopInfo(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -983,9 +983,9 @@ func TestDesktopInfoCarriesWorkingRules(t *testing.T) {
 }
 
 func TestDesktopInfoForwardsBrowserStatusUnchanged(t *testing.T) {
-	backend := &fakeRelay{
+	backend := &fakeVirDes{
 		controlState: []byte(`{"status":"ok","browser":{"status":"failed"},"control":{"owner":"none"}}`),
-		cursor:       relay.CursorPosition{X: 1, Y: 2},
+		cursor:       virdes.CursorPosition{X: 1, Y: 2},
 	}
 	service := NewService(backend, "test-agent")
 
@@ -1006,8 +1006,8 @@ func TestDesktopInfoForwardsBrowserStatusUnchanged(t *testing.T) {
 	}
 }
 
-func TestOpenURLActionDelegatesToRelay(t *testing.T) {
-	backend := &fakeRelay{}
+func TestOpenURLActionDelegatesToVirDes(t *testing.T) {
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{
@@ -1026,7 +1026,7 @@ func TestOpenURLActionDelegatesToRelay(t *testing.T) {
 }
 
 func TestOpenURLActionRequiresURL(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	if _, err := service.Execute(context.Background(), Input{Action: "open_url"}); err == nil {
@@ -1038,7 +1038,7 @@ func TestOpenURLActionRequiresURL(t *testing.T) {
 }
 
 func TestSaveRecordingPassesKeepPauses(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	if _, err := service.RecordScreen(context.Background(), RecordInput{Mode: "SAVE_RECORDING", KeepPauses: true}); err != nil {
@@ -1050,20 +1050,20 @@ func TestSaveRecordingPassesKeepPauses(t *testing.T) {
 }
 
 func TestRenderAgainPassesNameAndKeepPauses(t *testing.T) {
-	backend := &fakeRelay{
-		renderResp: []byte(`{"status":"saved","path":"/recordings/relay-20261224-120000.mp4","sizeBytes":512}`),
+	backend := &fakeVirDes{
+		renderResp: []byte(`{"status":"saved","path":"/recordings/virdes-20261224-120000.mp4","sizeBytes":512}`),
 	}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.RecordScreen(context.Background(), RecordInput{
 		Mode:       "RENDER_AGAIN",
-		Name:       "/recordings/sub/dir/relay-20261224-120000.mp4",
+		Name:       "/recordings/sub/dir/virdes-20261224-120000.mp4",
 		KeepPauses: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if backend.renderName != "relay-20261224-120000.mp4" {
+	if backend.renderName != "virdes-20261224-120000.mp4" {
 		t.Fatalf("renderName = %q, want last path element", backend.renderName)
 	}
 	if !backend.renderKeepPauses {
@@ -1075,17 +1075,17 @@ func TestRenderAgainPassesNameAndKeepPauses(t *testing.T) {
 }
 
 func TestReviewReturnsThePictureOfANamedRecording(t *testing.T) {
-	backend := &fakeRelay{}
+	backend := &fakeVirDes{}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.RecordScreen(context.Background(), RecordInput{
 		Mode: "REVIEW",
-		Name: "/recordings/relay-20261224-120000.mp4",
+		Name: "/recordings/virdes-20261224-120000.mp4",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if backend.renderName != "relay-20261224-120000.mp4" {
+	if backend.renderName != "virdes-20261224-120000.mp4" {
 		t.Fatalf("name = %q, want last path element", backend.renderName)
 	}
 	if string(result.Image) != "jpeg" || result.MIMEType != "image/jpeg" {
@@ -1095,10 +1095,10 @@ func TestReviewReturnsThePictureOfANamedRecording(t *testing.T) {
 
 func TestRenderAgainFollowsRenderingStatus(t *testing.T) {
 	withRenderPoll(t, 5*time.Second, time.Millisecond)
-	backend := &fakeRelay{
-		renderResp: []byte(`{"status":"rendering","path":"/recordings/relay-20261224-120000.mp4"}`),
+	backend := &fakeVirDes{
+		renderResp: []byte(`{"status":"rendering","path":"/recordings/virdes-20261224-120000.mp4"}`),
 		recordStates: [][]byte{
-			[]byte(`{"active":false,"render":{"status":"saved","path":"/recordings/relay-20261224-120000.mp4","sizeBytes":2048,"durationMs":90000,"videoDurationMs":80000,"skippedMs":10000}}`),
+			[]byte(`{"active":false,"render":{"status":"saved","path":"/recordings/virdes-20261224-120000.mp4","sizeBytes":2048,"durationMs":90000,"videoDurationMs":80000,"skippedMs":10000}}`),
 		},
 	}
 	service := NewService(backend, "test-agent")
@@ -1113,8 +1113,8 @@ func TestRenderAgainFollowsRenderingStatus(t *testing.T) {
 }
 
 func TestRenderAgainNotFoundReachesCaller(t *testing.T) {
-	backend := &fakeRelay{
-		renderErr: &relay.APIError{Status: 404, Code: "NOT_FOUND", Message: "the source of this recording is no longer kept"},
+	backend := &fakeVirDes{
+		renderErr: &virdes.APIError{Status: 404, Code: "NOT_FOUND", Message: "the source of this recording is no longer kept"},
 	}
 	service := NewService(backend, "test-agent")
 
@@ -1122,22 +1122,22 @@ func TestRenderAgainNotFoundReachesCaller(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	var apiErr *relay.APIError
+	var apiErr *virdes.APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != 404 {
 		t.Fatalf("err = %v, want 404 APIError", err)
 	}
 }
 
 func TestRecordScreenListReturnsTheEvidence(t *testing.T) {
-	service := NewService(&fakeRelay{}, "test-agent")
+	service := NewService(&fakeVirDes{}, "test-agent")
 	result, err := service.RecordScreen(context.Background(), RecordInput{Mode: "LIST"})
-	if err != nil || !strings.Contains(result.Text, "relay-20261225-090000.mp4") {
+	if err != nil || !strings.Contains(result.Text, "virdes-20261225-090000.mp4") {
 		t.Fatalf("result = %+v, err = %v", result, err)
 	}
 }
 
 func TestDesktopInfoStaysReadableWhileTheScreenIsPrivate(t *testing.T) {
-	service := NewService(&privateRelay{}, "test-agent")
+	service := NewService(&privateVirDes{}, "test-agent")
 	data, err := service.DesktopInfo(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -1147,15 +1147,15 @@ func TestDesktopInfoStaysReadableWhileTheScreenIsPrivate(t *testing.T) {
 	}
 }
 
-type privateRelay struct{ fakeRelay }
+type privateVirDes struct{ fakeVirDes }
 
-func (*privateRelay) Cursor(context.Context) (relay.CursorPosition, error) {
-	return relay.CursorPosition{}, &relay.APIError{Status: 409, Code: "OBSERVATION_PAUSED", Message: "private"}
+func (*privateVirDes) Cursor(context.Context) (virdes.CursorPosition, error) {
+	return virdes.CursorPosition{}, &virdes.APIError{Status: 409, Code: "OBSERVATION_PAUSED", Message: "private"}
 }
 
 func TestInputFollowsThePaceOfTheDesktop(t *testing.T) {
-	fast := relay.Pace{CharacterMS: 6, TextMaxMS: 60_000, TextChunk: 200, SettleMS: 50, MoveSteps: 4, MoveDelayMS: 8}
-	backend := &fakeRelay{pace: fast}
+	fast := virdes.Pace{CharacterMS: 6, TextMaxMS: 60_000, TextChunk: 200, SettleMS: 50, MoveSteps: 4, MoveDelayMS: 8}
+	backend := &fakeVirDes{pace: fast}
 	service := NewService(backend, "agent")
 	if _, err := service.Execute(context.Background(), Input{Action: "left_click", Coordinate: []int{1000, 600}}); err != nil {
 		t.Fatal(err)
@@ -1181,7 +1181,7 @@ func TestInputFollowsThePaceOfTheDesktop(t *testing.T) {
 
 func TestLongTextIsTypedFasterToEndInTime(t *testing.T) {
 	for length, want := range map[int]int{500: 110, 1000: 60, 4096: 14} {
-		backend := &fakeRelay{}
+		backend := &fakeVirDes{}
 		if _, err := NewService(backend, "agent").Execute(context.Background(), Input{Action: "type", Text: strings.Repeat("a", length)}); err != nil {
 			t.Fatal(err)
 		}

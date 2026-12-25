@@ -10,7 +10,7 @@ COPY computer-mcp/go.mod computer-mcp/go.sum ./
 RUN go mod download
 COPY computer-mcp/ ./
 RUN CGO_ENABLED=0 go test ./... \
-    && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/relay-computer-mcp ./cmd/server
+    && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/virdes-computer-mcp ./cmd/server
 
 FROM node:22-bookworm-slim AS playwright-mcp-build
 
@@ -89,7 +89,7 @@ RUN apt-get update \
         xvfb \
     && rm -rf /var/lib/apt/lists/*
 
-# extrepo gets its own layer: it is only needed for `relay-install repo:NAME`
+# extrepo gets its own layer: it is only needed for `virdes-install repo:NAME`
 # and must not invalidate the big cached apt layer above.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends extrepo \
@@ -97,63 +97,65 @@ RUN apt-get update \
     && grep -qx -- '- non-free' /etc/extrepo/config.yaml \
     && rm -rf /var/lib/apt/lists/*
 
+# The two services have system ids: the desktop user can get the id of any person on
+# the host, see desktop/scripts/project-setup.sh.
 RUN groupadd --gid 1000 desktop \
-    && groupadd --gid 1001 relayapi \
-    && groupadd --gid 1002 relayaccess \
-    && useradd --uid 1000 --gid desktop --groups relayaccess --create-home --shell /bin/bash desktop \
-    && useradd --uid 1001 --gid relayapi --groups relayaccess --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin relayapi \
+    && groupadd --gid 911 virdesapi \
+    && groupadd --gid 912 virdesaccess \
+    && useradd --uid 1000 --gid desktop --groups virdesaccess --create-home --shell /bin/bash desktop \
+    && useradd --uid 911 --gid virdesapi --groups virdesaccess --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin virdesapi \
     && install -d -o desktop -g desktop /home/desktop/Downloads /home/desktop/Desktop /home/desktop/workspace \
-    && install -d /etc/relay /etc/mise /opt/relay/control /opt/relay/broker /opt/relay/web
+    && install -d /etc/virdes /etc/mise /opt/virdes/control /opt/virdes/broker /opt/virdes/web
 
-COPY --from=computer-mcp-build /out/relay-computer-mcp /usr/local/bin/relay-computer-mcp
+COPY --from=computer-mcp-build /out/virdes-computer-mcp /usr/local/bin/virdes-computer-mcp
 COPY --from=playwright-mcp-build /usr/local/bin/node /usr/local/bin/node
 COPY --from=playwright-mcp-build /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=playwright-mcp-build /opt/playwright-mcp /opt/playwright-mcp
 COPY --from=novnc /out/usr/share/novnc /usr/share/novnc
 COPY --from=novnc /out/usr/share/doc/novnc /usr/share/doc/novnc
 COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
-COPY desktop/control/ /opt/relay/control/
-COPY desktop/broker/ /opt/relay/broker/
+COPY desktop/control/ /opt/virdes/control/
+COPY desktop/broker/ /opt/virdes/broker/
 COPY desktop/config/supervisord.conf /etc/supervisor/supervisord.conf
 COPY desktop/config/nginx.conf /etc/nginx/nginx.conf
-COPY desktop/config/playwright.json /etc/relay/playwright.json
-COPY desktop/config/playwright-init.ts /etc/relay/playwright-init.ts
-COPY desktop/config/cleanup-npmrc /etc/relay/cleanup-npmrc
-COPY desktop/config/chromium-relay /etc/chromium.d/relay
+COPY desktop/config/playwright.json /etc/virdes/playwright.json
+COPY desktop/config/playwright-init.ts /etc/virdes/playwright-init.ts
+COPY desktop/config/cleanup-npmrc /etc/virdes/cleanup-npmrc
+COPY desktop/config/chromium-virdes /etc/chromium.d/virdes
 # A default that the user can change: the agent uses the same browser, so it
 # should not offer to save the passwords a person types.
-COPY desktop/config/chromium-policy.json /etc/chromium/policies/recommended/relay.json
-COPY desktop/config/desktop-profile.sh /etc/profile.d/relay-desktop.sh
+COPY desktop/config/chromium-policy.json /etc/chromium/policies/recommended/virdes.json
+COPY desktop/config/desktop-profile.sh /etc/profile.d/virdes-desktop.sh
 COPY desktop/config/mise.toml /etc/mise/config.toml
-COPY desktop/scripts/ /opt/relay/scripts/
-COPY desktop/home/ /opt/relay/home-template/
-COPY web/ /opt/relay/web/
-COPY plugin/skills/ /opt/relay/home-template/.agents/skills/
+COPY desktop/scripts/ /opt/virdes/scripts/
+COPY desktop/home/ /opt/virdes/home-template/
+COPY web/ /opt/virdes/web/
+COPY plugin/skills/ /opt/virdes/home-template/.agents/skills/
 
-RUN chmod 0755 /opt/relay/scripts/*.sh /opt/relay/scripts/relayctl.py \
-    /opt/relay/control/*.py /opt/relay/broker/*.py \
-    && chown -R desktop:desktop /opt/relay/web \
+RUN chmod 0755 /opt/virdes/scripts/*.sh /opt/virdes/scripts/virdesctl.py \
+    /opt/virdes/control/*.py /opt/virdes/broker/*.py \
+    && chown -R desktop:desktop /opt/virdes/web \
     && ln -sfn ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -sfn ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
-    && ln -sfn /opt/relay/broker/relay_install.py /usr/local/bin/relay-install \
-    && ln -sfn /opt/relay/scripts/relayctl.py /usr/local/bin/relayctl \
+    && ln -sfn /opt/virdes/broker/virdes_install.py /usr/local/bin/virdes-install \
+    && ln -sfn /opt/virdes/scripts/virdesctl.py /usr/local/bin/virdesctl \
     && rm -rf /etc/supervisor/conf.d \
     && rm -f /etc/nginx/sites-enabled/default
 
 # Last, so that a new version reuses every layer above. A build from source is "dev".
-ARG RELAY_VERSION=dev
-ARG RELAY_REVISION=
-ENV RELAY_VERSION=$RELAY_VERSION \
-    RELAY_REVISION=$RELAY_REVISION
-LABEL org.opencontainers.image.title="Relay AI Desktop" \
+ARG VIRDES_VERSION=dev
+ARG VIRDES_REVISION=
+ENV VIRDES_VERSION=$VIRDES_VERSION \
+    VIRDES_REVISION=$VIRDES_REVISION
+LABEL org.opencontainers.image.title="VirDes" \
       org.opencontainers.image.description="A Linux desktop that a person and an AI agent share" \
-      org.opencontainers.image.source="https://github.com/jahrulnr/virtual-desktop" \
+      org.opencontainers.image.source="https://github.com/jahrulnr/virdes" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="$RELAY_VERSION" \
-      org.opencontainers.image.revision="$RELAY_REVISION"
+      org.opencontainers.image.version="$VIRDES_VERSION" \
+      org.opencontainers.image.revision="$VIRDES_REVISION"
 
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=6 \
-  CMD /opt/relay/scripts/healthcheck.sh
+  CMD /opt/virdes/scripts/healthcheck.sh
 
-ENTRYPOINT ["/opt/relay/scripts/entrypoint.sh"]
+ENTRYPOINT ["/opt/virdes/scripts/entrypoint.sh"]

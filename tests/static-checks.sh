@@ -15,10 +15,12 @@ assert set(config["services"]) == {"desktop"}, "community build must use one con
 environment = config["services"]["desktop"]["environment"]
 assert len(environment["VNC_PASSWORD"]) >= 8, "default VNC_PASSWORD must be at least 8 characters"
 assert len(environment["CONTROL_TOKEN"]) >= 12, "default CONTROL_TOKEN must be at least 12 characters"
-assert len(environment["RELAY_MCP_TOKEN"]) >= 16, "default MCP token must be at least 16 characters"
+assert len(environment["VIRDES_MCP_TOKEN"]) >= 16, "default MCP token must be at least 16 characters"
 desktop = config["services"]["desktop"]
 assert not desktop.get("volumes"), "default compose must not mount volumes"
 assert not config.get("volumes"), "default compose must not declare volumes"
+assert not desktop.get("devices"), "default compose must not pass devices"
+assert not any("systempaths" in option for option in desktop["security_opt"]), "default compose must keep /proc protected"
 '
   docker compose -f compose.yaml -f compose.persist.yaml config --format json | python3 -c '
 import json
@@ -29,15 +31,29 @@ mounts = config["services"]["desktop"].get("volumes") or []
 pairs = sorted((m.get("source"), m.get("target")) for m in mounts)
 assert pairs == [
     ("desktop-home", "/home/desktop"),
-    ("desktop-state", "/var/lib/relay"),
+    ("desktop-state", "/var/lib/virdes"),
 ], pairs
 assert set(config.get("volumes") or {}) == {"desktop-home", "desktop-state"}
 '
-  relay_project_dir=$(mktemp -d)
-  relay_empty_env="$relay_project_dir/empty.env"
-  : > "$relay_empty_env"
-  RELAY_PROJECT_PATH="$relay_project_dir" RELAY_DESKTOP_UID=1000 RELAY_DESKTOP_GID=1000 \
-    docker compose --env-file "$relay_empty_env" -f compose.yaml -f compose.project.yaml config --format json | python3 -c '
+  docker compose -f compose.yaml -f compose.persist.yaml -f compose.containers.yaml config --format json | python3 -c '
+import json
+import sys
+
+config = json.load(sys.stdin)
+desktop = config["services"]["desktop"]
+assert desktop["environment"]["VIRDES_CONTAINERS"] == "true"
+assert sorted(desktop["security_opt"]) == [
+    "apparmor=unconfined", "seccomp=unconfined", "systempaths=unconfined",
+], desktop["security_opt"]
+assert not desktop.get("privileged")
+assert not any(mount["type"] == "bind" for mount in desktop["volumes"]), "no host folder or Docker socket"
+assert set(config["volumes"]) == {"desktop-home", "desktop-state", "desktop-docker"}
+'
+  virdes_project_dir=$(mktemp -d)
+  virdes_empty_env="$virdes_project_dir/empty.env"
+  : > "$virdes_empty_env"
+  VIRDES_PROJECT_PATH="$virdes_project_dir" VIRDES_DESKTOP_UID=1000 VIRDES_DESKTOP_GID=1000 \
+    docker compose --env-file "$virdes_empty_env" -f compose.yaml -f compose.project.yaml config --format json | python3 -c '
 import json
 import sys
 
@@ -50,12 +66,12 @@ assert mount["source"] == sys.argv[1], mount
 assert mount["target"] == "/home/desktop/workspace/host-project", mount
 assert mount["bind"].get("create_host_path") is not True, mount
 env = config["services"]["desktop"]["environment"]
-assert env["RELAY_PROJECT_MOUNT"] == "true"
-assert env["RELAY_DESKTOP_UID"] == "1000"
-assert env["RELAY_DESKTOP_GID"] == "1000"
-' "$relay_project_dir"
-  RELAY_PROJECT_PATH="$relay_project_dir" \
-    docker compose --env-file "$relay_empty_env" -f compose.yaml -f compose.persist.yaml -f compose.project.yaml config --format json | python3 -c '
+assert env["VIRDES_PROJECT_MOUNT"] == "true"
+assert env["VIRDES_DESKTOP_UID"] == "1000"
+assert env["VIRDES_DESKTOP_GID"] == "1000"
+' "$virdes_project_dir"
+  VIRDES_PROJECT_PATH="$virdes_project_dir" \
+    docker compose --env-file "$virdes_empty_env" -f compose.yaml -f compose.persist.yaml -f compose.project.yaml config --format json | python3 -c '
 import json
 import os
 import sys
@@ -66,24 +82,24 @@ pairs = sorted((m.get("type"), m.get("source"), m.get("target")) for m in mounts
 assert pairs == [
     ("bind", sys.argv[1], "/home/desktop/workspace/host-project"),
     ("volume", "desktop-home", "/home/desktop"),
-    ("volume", "desktop-state", "/var/lib/relay"),
+    ("volume", "desktop-state", "/var/lib/virdes"),
 ], pairs
 assert set(config.get("volumes") or {}) == {"desktop-home", "desktop-state"}
-' "$relay_project_dir"
-  RELAY_PROJECT_PATH="$relay_project_dir" RELAY_DESKTOP_UID=12345 RELAY_DESKTOP_GID=12346 \
-    docker compose --env-file "$relay_empty_env" -f compose.yaml -f compose.project.yaml config --format json | python3 -c '
+' "$virdes_project_dir"
+  VIRDES_PROJECT_PATH="$virdes_project_dir" VIRDES_DESKTOP_UID=12345 VIRDES_DESKTOP_GID=12346 \
+    docker compose --env-file "$virdes_empty_env" -f compose.yaml -f compose.project.yaml config --format json | python3 -c '
 import json
 import sys
 
 env = json.load(sys.stdin)["services"]["desktop"]["environment"]
-assert env["RELAY_DESKTOP_UID"] == "12345"
-assert env["RELAY_DESKTOP_GID"] == "12346"
+assert env["VIRDES_DESKTOP_UID"] == "12345"
+assert env["VIRDES_DESKTOP_GID"] == "12346"
 '
-  if env -u RELAY_PROJECT_PATH docker compose --env-file "$relay_empty_env" -f compose.yaml -f compose.project.yaml config -q >/dev/null 2>&1; then
-    echo "compose.project.yaml must require RELAY_PROJECT_PATH" >&2
+  if env -u VIRDES_PROJECT_PATH docker compose --env-file "$virdes_empty_env" -f compose.yaml -f compose.project.yaml config -q >/dev/null 2>&1; then
+    echo "compose.project.yaml must require VIRDES_PROJECT_PATH" >&2
     exit 1
   fi
-  rm -rf "$relay_project_dir"
+  rm -rf "$virdes_project_dir"
 else
   python3 -c '
 import pathlib
@@ -97,9 +113,9 @@ print("compose.yaml fixtures checked without docker")
 '
 fi
 sh -n tests/pull-check.sh
-python3 -m py_compile tests/integration-check.py
-rg -q 'org.opencontainers.image.version="\$RELAY_VERSION"' Dockerfile
-rg -q 'RELAY_IMAGE:-relay-ai-desktop:local' compose.yaml
+python3 -m py_compile tests/integration-check.py tools/build_packages.py tests/package-check.py tests/test_packages.py
+rg -q 'org.opencontainers.image.version="\$VIRDES_VERSION"' Dockerfile
+rg -q 'VIRDES_IMAGE:-virdes:local' compose.yaml
 if rg -n 'VNC_PASSWORD|_TOKEN' Dockerfile; then
   echo "no password or token belongs in the image" >&2
   exit 1
@@ -113,19 +129,19 @@ if rg -n '^\s*(#\s*)?volumes:' compose.yaml; then
   exit 1
 fi
 rg -q 'desktop-home:/home/desktop' compose.persist.yaml
-rg -q 'desktop-state:/var/lib/relay' compose.persist.yaml
+rg -q 'desktop-state:/var/lib/virdes' compose.persist.yaml
 rg -q '^volumes:' compose.persist.yaml
 rg -q '^  desktop-home:' compose.persist.yaml
 rg -q '^  desktop-state:' compose.persist.yaml
 rg -q 'host-project' compose.project.yaml
 rg -q 'create_host_path: false' compose.project.yaml
-rg -q 'RELAY_PROJECT_MOUNT' compose.project.yaml
-rg -q 'RELAY_DESKTOP_UID' compose.project.yaml
-rg -q 'RELAY_DESKTOP_GID' compose.project.yaml
-rg -q 'RELAY_PROJECT_PATH:?' compose.project.yaml
+rg -q 'VIRDES_PROJECT_MOUNT' compose.project.yaml
+rg -q 'VIRDES_DESKTOP_UID' compose.project.yaml
+rg -q 'VIRDES_DESKTOP_GID' compose.project.yaml
+rg -q 'VIRDES_PROJECT_PATH:?' compose.project.yaml
 rg -q 'project-setup.sh' desktop/scripts/entrypoint.sh
 rg -q 'home-ownership.sh' desktop/scripts/entrypoint.sh
-rg -q 'RELAY_PROJECT_MOUNT' desktop/scripts/project-setup.sh
+rg -q 'VIRDES_PROJECT_MOUNT' desktop/scripts/project-setup.sh
 rg -q 'mountpoint -q' desktop/scripts/project-setup.sh
 rg -q 'runuser -u desktop' desktop/scripts/project-setup.sh
 rg -q 'invalid desktop UID or GID' desktop/scripts/project-setup.sh
@@ -152,8 +168,8 @@ VNC_PASSWORD=testtest CONTROL_TOKEN=test \
 VNC_PASSWORD=testtest CONTROL_TOKEN=test-control-token \
   desktop/scripts/validate-config.sh
 
-for relay_script in desktop/scripts/*.sh tests/*.sh; do
-  sh -n "$relay_script"
+for virdes_script in desktop/scripts/*.sh tests/*.sh; do
+  sh -n "$virdes_script"
 done
 
 if rg -n -- '--privileged|pid: host|network_mode: host|/var/run/docker.sock|cap_add:' compose.yaml; then
@@ -163,26 +179,26 @@ fi
 
 rg -q '127.0.0.1:3000:8080' compose.yaml
 rg -q '127.0.0.1:8091:8091' compose.yaml
-rg -q 'RELAY_MCP_EXTERNAL_LISTEN:-0.0.0.0:8091' desktop/scripts/entrypoint.sh
+rg -q 'VIRDES_MCP_EXTERNAL_LISTEN:-0.0.0.0:8091' desktop/scripts/entrypoint.sh
 rg -q 'MCP_AUTH_TOKEN' compose.yaml .env.example
 rg -q 'NewExternalHTTPHandler' computer-mcp/internal/mcpserver/server.go
-rg -q 'RELAY_MCP_EXTERNAL_LISTEN requires RELAY_MCP_TOKEN' computer-mcp/cmd/server/main.go
-rg -q 'RELAY_MCP_EXTERNAL_LISTEN requires RELAY_MCP_TOKEN' desktop/scripts/validate-config.sh
+rg -q 'VIRDES_MCP_EXTERNAL_LISTEN requires VIRDES_MCP_TOKEN' computer-mcp/cmd/server/main.go
+rg -q 'VIRDES_MCP_EXTERNAL_LISTEN requires VIRDES_MCP_TOKEN' desktop/scripts/validate-config.sh
 rg -q 'Content-Security-Policy' desktop/config/nginx.conf
 rg -q 'X-Content-Type-Options' desktop/config/nginx.conf
-for relay_nginx in desktop/config/nginx.conf desktop/config/nginx-native.conf; do
-  rg -qF 'frame-ancestors $relay_frame_ancestors;' "$relay_nginx"
-  rg -qF 'X-Frame-Options $relay_frame_options always' "$relay_nginx"
+for virdes_nginx in desktop/config/nginx.conf desktop/config/nginx-native.conf; do
+  rg -qF 'frame-ancestors $virdes_frame_ancestors;' "$virdes_nginx"
+  rg -qF 'X-Frame-Options $virdes_frame_options always' "$virdes_nginx"
 done
 rg -Uq 'location ~ \\.mjs\$ \{[^}]*default_type application/javascript;' desktop/config/nginx.conf
-rg -q '^user=relayapi$' desktop/config/supervisord.conf
-rg -q '^COPY desktop/home/ /opt/relay/home-template/$' Dockerfile
-rg -q '/opt/relay/home-template' desktop/scripts/entrypoint.sh
+rg -q '^user=virdesapi$' desktop/config/supervisord.conf
+rg -q '^COPY desktop/home/ /opt/virdes/home-template/$' Dockerfile
+rg -q '/opt/virdes/home-template' desktop/scripts/entrypoint.sh
 rg -q 'class="control-pill take-control"' web/index.html
 rg -q 'class="observer-shield"' web/index.html
 rg -qF 'Control+Enter Meta+Enter' web/index.html
 rg -q '/home/desktop/workspace' desktop/scripts/entrypoint.sh Dockerfile
-rg -q 'relay-tmux' desktop/scripts/entrypoint.sh
+rg -q 'virdes-tmux' desktop/scripts/entrypoint.sh
 rg -q '/home/desktop/\.cache/tmp' desktop/scripts/entrypoint.sh
 rg -q '/home/desktop/scratch' desktop/scripts/entrypoint.sh
 rg -q '/home/desktop/artifacts' desktop/scripts/entrypoint.sh
@@ -215,10 +231,10 @@ if rg -n 'nodejs' Dockerfile; then
 fi
 test "$(rg -c 'expires -1;' desktop/config/nginx.conf)" = 2
 rg -q 'Downloads/recordings' desktop/scripts/entrypoint.sh
-rg -q 'chown desktop:relayaccess /home/desktop/Downloads/recordings' desktop/scripts/entrypoint.sh
+rg -q 'chown desktop:virdesaccess /home/desktop/Downloads/recordings' desktop/scripts/entrypoint.sh
 rg -q 'chmod 2770 /home/desktop/Downloads/recordings' desktop/scripts/entrypoint.sh
 rg -q 'Downloads/screenshots' desktop/scripts/entrypoint.sh
-rg -q 'chgrp relayaccess /home/desktop/Downloads' desktop/scripts/entrypoint.sh
+rg -q 'chgrp virdesaccess /home/desktop/Downloads' desktop/scripts/entrypoint.sh
 rg -q '0751' desktop/scripts/entrypoint.sh
 rg -q -- '-dpi 80' desktop/config/supervisord.conf desktop/scripts/run-native.sh
 if rg -n -- '-dpi 96' desktop/config/supervisord.conf desktop/scripts/run-native.sh; then
@@ -237,6 +253,11 @@ rg -q 'func mcpMux' computer-mcp/cmd/server/main.go
 rg -q '"mcp-agent"' computer-mcp/cmd/server/main.go
 rg -q '^\[program:computer-mcp\]$' desktop/config/supervisord.conf
 rg -q '^\[program:playwright-mcp\]$' desktop/config/supervisord.conf
+rg -q '^\[program:idle-stop\]$' desktop/config/supervisord.conf
+rg -q 'idle-stop.py' desktop/config/supervisord.conf
+rg -q 'VIRDES_IDLE_STOP_SECONDS' compose.yaml
+rg -q 'control/idle.py' desktop/scripts/validate-config.sh
+rg -q 'VIRDES_IDLE_STOP_SECONDS must be 0 or a whole number' desktop/control/idle.py
 rg -q 'PLAYWRIGHT_MCP_VERSION' Dockerfile compose.yaml
 rg -q '127.0.0.1' desktop/scripts/start-playwright.sh
 rg -q 'cdpEndpoint.*127.0.0.1:9222' desktop/config/playwright.json
@@ -245,17 +266,17 @@ if rg -n 'userDataDir|launchOptions|executablePath|contextOptions' desktop/confi
   echo "playwright.json must attach to the shared Chromium over CDP, not launch its own browser" >&2
   exit 1
 fi
-rg -q 'COPY desktop/config/chromium-relay /etc/chromium.d/relay' Dockerfile
-rg -q 'COPY desktop/config/chromium-policy.json /etc/chromium/policies/recommended/relay.json' Dockerfile
+rg -q 'COPY desktop/config/chromium-virdes /etc/chromium.d/virdes' Dockerfile
+rg -q 'COPY desktop/config/chromium-policy.json /etc/chromium/policies/recommended/virdes.json' Dockerfile
 rg -q '"PasswordManagerEnabled": false' desktop/config/chromium-policy.json
-rg -q 'remote-debugging-address=127.0.0.1' desktop/config/chromium-relay
-rg -q 'remote-debugging-port=9222' desktop/config/chromium-relay
-rg -q 'user-data-dir=/home/desktop/.config/chromium' desktop/config/chromium-relay
-rg -q 'force-renderer-accessibility' desktop/config/chromium-relay
-rg -q 'profiles.py chromium-flags' desktop/config/chromium-relay
+rg -q 'remote-debugging-address=127.0.0.1' desktop/config/chromium-virdes
+rg -q 'remote-debugging-port=9222' desktop/config/chromium-virdes
+rg -q 'user-data-dir=/home/desktop/.config/chromium' desktop/config/chromium-virdes
+rg -q 'force-renderer-accessibility' desktop/config/chromium-virdes
+rg -q 'profiles.py chromium-flags' desktop/config/chromium-virdes
 rg -qF 'BearerAuth(browser, token)' computer-mcp/cmd/server/main.go
 rg -q 'NewPlaywrightProxy' computer-mcp/internal/mcpserver/playwright.go
-rg -q 'func \(c \*Client\) Lease' computer-mcp/internal/relay/client.go
+rg -q 'func \(c \*Client\) Lease' computer-mcp/internal/virdes/client.go
 rg -q 'START_PAGE.*start-page/index.html' desktop/config/playwright-init.ts
 rg -q 'const context = page\.context\(\)' desktop/config/playwright-init.ts
 rg -q 'context\.pages\(\)' desktop/config/playwright-init.ts
@@ -278,7 +299,7 @@ fi
 if rg -n 'showcase_zoom|/api/v1/showcase/zoom' \
   computer-mcp/internal/mcpserver/server.go \
   computer-mcp/internal/computer/service.go \
-  computer-mcp/internal/relay/client.go \
+  computer-mcp/internal/virdes/client.go \
   desktop/control; then
   echo "showcase camera must stay automatic and out of the agent tool surface" >&2
   exit 1
@@ -286,7 +307,7 @@ fi
 rg -q 'pointerOrigin' web/zoom.mjs web/app.js
 # The profiles are the one source of these values; the Go service reads them over HTTP.
 rg -q 'character_ms=110' desktop/control/profiles.py
-rg -q '"/api/v1/profile"' computer-mcp/internal/relay/client.go
+rg -q '"/api/v1/profile"' computer-mcp/internal/virdes/client.go
 if rg -n 'textDeltaRunes|actionSettleDelayMS|moveDelayMS|\bTEXT_DELAY_MS|SHOWCASE_ACTIVE_ZOOM|SHOWCASE_WINDOW' \
   computer-mcp desktop web -g '!*_test.go'; then
   echo "profile values belong in desktop/control/profiles.py only" >&2
@@ -376,7 +397,7 @@ if rg -n 'id="start-recording"|id="stop-recording"|id="reconnect"|id="copy-sessi
 fi
 rg -q 'id="activity-log"' web/index.html
 rg -q 'EventSource\("/api/v1/events/stream"\)' web/app.js
-rg -q 'RELAY_NATIVE_DISPLAY:-99' desktop/scripts/run-native.sh
+rg -q 'VIRDES_NATIVE_DISPLAY:-99' desktop/scripts/run-native.sh
 rg -q 'native-smoke' Makefile
 if rg -n 'TODO|\[TODO' plugin; then
   echo "unfinished plugin scaffold found" >&2
@@ -404,8 +425,10 @@ if command -v node >/dev/null 2>&1; then
   node --check web/choice.mjs
   node --check web/profile.mjs
   node --check web/takeover.mjs
+  node --check web/ticket.mjs
   node --check web/idle-control.mjs
-  node --test tests/web-clipboard.test.mjs tests/web-desktop-keyboard.test.mjs tests/web-embed.test.mjs tests/web-evidence.test.mjs tests/web-files.test.mjs tests/web-handoff.test.mjs tests/web-idle-control.test.mjs tests/web-previews.test.mjs tests/web-profile.test.mjs tests/web-shell.test.mjs tests/web-zoom.test.mjs
+  node --check packages/npm/virdes.js
+  node --test tests/web-clipboard.test.mjs tests/web-desktop-keyboard.test.mjs tests/web-embed.test.mjs tests/web-evidence.test.mjs tests/web-files.test.mjs tests/web-handoff.test.mjs tests/web-idle-control.test.mjs tests/web-previews.test.mjs tests/web-profile.test.mjs tests/web-shell.test.mjs tests/web-ticket.test.mjs tests/web-zoom.test.mjs
 fi
 
 echo "Static checks passed"

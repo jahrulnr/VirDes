@@ -15,15 +15,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
-// playwrightBackend is the slice of the Relay control client the Playwright
+// playwrightBackend is the slice of the VirDes control client the Playwright
 // proxy needs: the authoritative control-lease read that gates browser
 // operations, and the desktop launcher used to cold-start the shared
 // Chromium when no browser is running yet.
 type playwrightBackend interface {
-	Lease(ctx context.Context) (relay.LeaseState, error)
+	Lease(ctx context.Context) (virdes.LeaseState, error)
 	OpenURL(ctx context.Context, target string) ([]byte, error)
 	NoteActivity(ctx context.Context) error
 }
@@ -285,7 +285,7 @@ func (p *playwrightProxy) leaseDenial(ctx context.Context) *playwrightDenial {
 	return denial
 }
 
-func (p *playwrightProxy) lease(ctx context.Context) (relay.LeaseState, *playwrightDenial) {
+func (p *playwrightProxy) lease(ctx context.Context) (virdes.LeaseState, *playwrightDenial) {
 	state, err := p.backend.Lease(ctx)
 	if err != nil {
 		return state, &playwrightDenial{

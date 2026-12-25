@@ -1,4 +1,4 @@
-package relay
+package virdes
 
 import (
 	"bytes"
@@ -22,7 +22,7 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("relay API %s (%d): %s", e.Code, e.Status, e.Message)
+	return fmt.Sprintf("virdes API %s (%d): %s", e.Code, e.Status, e.Message)
 }
 
 type Action struct {
@@ -73,13 +73,13 @@ type Client struct {
 func NewClient(baseURL, token string, client *http.Client) (*Client, error) {
 	parsed, err := url.Parse(strings.TrimRight(baseURL, "/"))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.RawQuery != "" || parsed.User != nil {
-		return nil, fmt.Errorf("invalid Relay base URL")
+		return nil, fmt.Errorf("invalid VirDes base URL")
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, fmt.Errorf("Relay base URL must use http or https")
+		return nil, fmt.Errorf("VirDes base URL must use http or https")
 	}
 	if len(token) < 12 {
-		return nil, fmt.Errorf("Relay operator token must contain at least 12 characters")
+		return nil, fmt.Errorf("VirDes operator token must contain at least 12 characters")
 	}
 	if client == nil {
 		client = http.DefaultClient
@@ -212,7 +212,7 @@ func (c *Client) ResolveUI(ctx context.Context, ref string) (UIElement, error) {
 	}
 	decoder := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err := decoder.Decode(&element); err != nil {
-		return element, fmt.Errorf("decode Relay response: %w", err)
+		return element, fmt.Errorf("decode VirDes response: %w", err)
 	}
 	return element, nil
 }
@@ -558,7 +558,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body, destinat
 	}
 	decoder := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err := decoder.Decode(destination); err != nil {
-		return fmt.Errorf("decode Relay response: %w", err)
+		return fmt.Errorf("decode VirDes response: %w", err)
 	}
 	return nil
 }
@@ -568,13 +568,13 @@ func (c *Client) request(ctx context.Context, method, path string, body any) (*h
 	if body != nil {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("encode Relay request: %w", err)
+			return nil, fmt.Errorf("encode VirDes request: %w", err)
 		}
 		reader = bytes.NewReader(encoded)
 	}
 	request, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
 	if err != nil {
-		return nil, fmt.Errorf("build Relay request: %w", err)
+		return nil, fmt.Errorf("build VirDes request: %w", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+c.token)
 	request.Header.Set("Accept", "application/json, image/png")
@@ -583,7 +583,7 @@ func (c *Client) request(ctx context.Context, method, path string, body any) (*h
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("call Relay desktop: %w", err)
+		return nil, fmt.Errorf("call VirDes desktop: %w", err)
 	}
 	return response, nil
 }
@@ -614,7 +614,7 @@ func readLimited(reader io.Reader, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("Relay response exceeds %d bytes", limit)
+		return nil, fmt.Errorf("VirDes response exceeds %d bytes", limit)
 	}
 	return data, nil
 }

@@ -12,7 +12,7 @@ export function hostMessage(event, { parent, origins }) {
   if (event.source !== parent || !origins.includes(event.origin)) return null;
   const { data } = event;
   if (typeof data !== "object" || data === null) return null;
-  return data.relay === PROTOCOL && COMMANDS.includes(data.type) ? data : null;
+  return data.virdes === PROTOCOL && COMMANDS.includes(data.type) ? data : null;
 }
 
 /** The control lease in the words of the message contract. */
@@ -36,7 +36,7 @@ export function setupEmbed({ api, getState, signIn, setStatus, commands }) {
   // so a page that is not on the list learns nothing.
   function send(message) {
     for (const origin of host ? [host] : origins) {
-      parent.postMessage({ relay: PROTOCOL, ...message }, origin);
+      parent.postMessage({ virdes: PROTOCOL, ...message }, origin);
     }
   }
 

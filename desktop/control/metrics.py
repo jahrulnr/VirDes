@@ -29,9 +29,9 @@ class MetricsRegistry:
     def prometheus(self) -> str:
         with self._lock:
             lines = [
-                "# HELP relay_info Static build metadata for Relay desktop.",
-                "# TYPE relay_info gauge",
-                "relay_info 1",
+                "# HELP virdes_info Static build metadata for VirDes desktop.",
+                "# TYPE virdes_info gauge",
+                "virdes_info 1",
             ]
             for key in sorted(self._gauges):
                 metric = key.split("{", 1)[0]

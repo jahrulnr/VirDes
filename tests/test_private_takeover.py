@@ -25,7 +25,7 @@ LOOKS = (
     ("GET", "/api/v1/terminals/demo/capture", None),
     ("POST", "/api/v1/ui/observe", {}),
     ("POST", "/api/v1/ui/resolve", {"ref": "s1e1"}),
-    ("POST", "/api/v1/screenshot/save", {"path": "/tmp/relay-takeover-test.png"}),
+    ("POST", "/api/v1/screenshot/save", {"path": "/tmp/virdes-takeover-test.png"}),
     ("POST", "/api/v1/recording/start", {}),
 )
 ACTS = (

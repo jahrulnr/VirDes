@@ -1,4 +1,4 @@
-module github.com/relay-ai/desktop/computer-mcp
+module github.com/jahrulnr/virdes/computer-mcp
 
 go 1.25.0
 

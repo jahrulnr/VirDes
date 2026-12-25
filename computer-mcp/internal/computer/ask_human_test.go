@@ -6,21 +6,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
-type handoffRelay struct {
-	fakeRelay
+type handoffVirDes struct {
+	fakeVirDes
 	asked  []string
-	states []relay.Handoff
+	states []virdes.Handoff
 }
 
-func (h *handoffRelay) AskHuman(_ context.Context, agentID, reason string) (relay.Handoff, error) {
+func (h *handoffVirDes) AskHuman(_ context.Context, agentID, reason string) (virdes.Handoff, error) {
 	h.asked = append(h.asked, agentID+": "+reason)
-	return relay.Handoff{Status: "pending", ExpiresInMs: 900_000}, nil
+	return virdes.Handoff{Status: "pending", ExpiresInMs: 900_000}, nil
 }
 
-func (h *handoffRelay) Handoff(context.Context) (relay.Handoff, error) {
+func (h *handoffVirDes) Handoff(context.Context) (virdes.Handoff, error) {
 	state := h.states[0]
 	if len(h.states) > 1 {
 		h.states = h.states[1:]
@@ -31,13 +31,13 @@ func (h *handoffRelay) Handoff(context.Context) (relay.Handoff, error) {
 func TestAskHumanWaitsForTheOutcome(t *testing.T) {
 	askPollInterval = time.Millisecond
 	t.Cleanup(func() { askPollInterval = time.Second })
-	for want, end := range map[string]relay.Handoff{
+	for want, end := range map[string]virdes.Handoff{
 		`handed_back: the person is done and you can continue. Their note: "Use the \"test\" shop".`: {Status: "handed_back", Note: `Use the "test" shop`},
 		"handed_back: the person is done and you can continue. The screen":                           {Status: "handed_back"},
 		"declined:": {Status: "declined"},
 		"expired:":  {Status: "expired"},
 	} {
-		backend := &handoffRelay{states: []relay.Handoff{{Status: "pending"}, {Status: "taken"}, end}}
+		backend := &handoffVirDes{states: []virdes.Handoff{{Status: "pending"}, {Status: "taken"}, end}}
 		result, err := NewService(backend, "agent-1").AskHuman(context.Background(), AskHumanInput{Reason: "Please sign in"})
 		if err != nil || !strings.HasPrefix(result.Text, want) {
 			t.Errorf("text = %q, err = %v, want prefix %q", result.Text, err, want)
@@ -50,7 +50,7 @@ func TestAskHumanWaitsForTheOutcome(t *testing.T) {
 
 func TestAskHumanReturnsWhenTheWaitIsOver(t *testing.T) {
 	none := 0.0
-	backend := &handoffRelay{states: []relay.Handoff{{Status: "taken"}}}
+	backend := &handoffVirDes{states: []virdes.Handoff{{Status: "taken"}}}
 	service := NewService(backend, "agent-1")
 	result, err := service.AskHuman(context.Background(), AskHumanInput{Reason: "Please sign in", WaitSeconds: &none})
 	if err != nil || !strings.Contains(result.Text, "about 15 more minutes") {
@@ -64,7 +64,7 @@ func TestAskHumanReturnsWhenTheWaitIsOver(t *testing.T) {
 
 func TestAskHumanRejectsAnEmptyStartAndALongWait(t *testing.T) {
 	long := 111.0
-	service := NewService(&handoffRelay{states: []relay.Handoff{{Status: "none"}}}, "agent-1")
+	service := NewService(&handoffVirDes{states: []virdes.Handoff{{Status: "none"}}}, "agent-1")
 	for _, input := range []AskHumanInput{{}, {Reason: "x", WaitSeconds: &long}} {
 		if _, err := service.AskHuman(context.Background(), input); err == nil {
 			t.Errorf("%+v was accepted", input)

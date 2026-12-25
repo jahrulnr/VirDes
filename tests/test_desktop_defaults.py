@@ -11,7 +11,7 @@ PANEL_CONFIG = (
 )
 ENTRYPOINT = ROOT / "desktop/scripts/entrypoint.sh"
 PLAYWRIGHT_CONFIG = ROOT / "desktop/config/playwright.json"
-CHROMIUM_RELAY = ROOT / "desktop/config/chromium-relay"
+CHROMIUM_VIRDES = ROOT / "desktop/config/chromium-virdes"
 XVFB_CONFIGS = (
     ROOT / "desktop/config/supervisord.conf",
     ROOT / "desktop/scripts/run-native.sh",
@@ -31,10 +31,10 @@ class DesktopShowcaseDefaultsTests(unittest.TestCase):
 
     def test_existing_desktop_volumes_receive_the_panel_update(self):
         entrypoint = ENTRYPOINT.read_text()
-        self.assertIn(".relay-xfce-v2", entrypoint)
+        self.assertIn(".virdes-xfce-v2", entrypoint)
         self.assertIn("install -D -m 0644", entrypoint)
         self.assertIn(
-            "/opt/relay/home-template/.config/xfce4/xfconf/"
+            "/opt/virdes/home-template/.config/xfce4/xfconf/"
             "xfce-perchannel-xml/xfce4-panel.xml",
             entrypoint,
         )
@@ -51,11 +51,11 @@ class DesktopShowcaseDefaultsTests(unittest.TestCase):
         self.assertNotIn("launchOptions", browser)
         self.assertNotIn("contextOptions", browser)
 
-        relay_flags = CHROMIUM_RELAY.read_text()
-        self.assertIn("/opt/relay/control/profiles.py chromium-flags", relay_flags)
-        self.assertIn("--user-data-dir=/home/desktop/.config/chromium", relay_flags)
-        self.assertIn("--remote-debugging-address=127.0.0.1", relay_flags)
-        self.assertIn("--remote-debugging-port=9222", relay_flags)
+        virdes_flags = CHROMIUM_VIRDES.read_text()
+        self.assertIn("/opt/virdes/control/profiles.py chromium-flags", virdes_flags)
+        self.assertIn("--user-data-dir=/home/desktop/.config/chromium", virdes_flags)
+        self.assertIn("--remote-debugging-address=127.0.0.1", virdes_flags)
+        self.assertIn("--remote-debugging-port=9222", virdes_flags)
 
     def test_xvfb_uses_showcase_dpi(self):
         for config_path in XVFB_CONFIGS:

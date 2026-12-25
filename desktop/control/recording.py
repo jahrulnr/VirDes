@@ -152,7 +152,7 @@ class _RenderJob:
 
 
 class ScreenRecorder:
-    OUTPUT_DIR = Path(os.environ.get("RELAY_RECORDING_DIR", "/home/desktop/Downloads/recordings"))
+    OUTPUT_DIR = Path(os.environ.get("VIRDES_RECORDING_DIR", "/home/desktop/Downloads/recordings"))
     MAX_BYTES = 512 * 1024 * 1024
 
     def __init__(self, *, display: str | None = None, width: int = 1440, height: int = 900) -> None:
@@ -161,7 +161,7 @@ class ScreenRecorder:
         self.display = display or os.environ.get("DISPLAY", ":0")
         self.width = width
         self.height = height
-        self.output_dir = Path(os.environ.get("RELAY_RECORDING_DIR", str(self.OUTPUT_DIR)))
+        self.output_dir = Path(os.environ.get("VIRDES_RECORDING_DIR", str(self.OUTPUT_DIR)))
         self._lock = threading.RLock()
         self._process: subprocess.Popen[bytes] | None = None
         self._started_at = 0.0
@@ -208,9 +208,9 @@ class ScreenRecorder:
                 raise RecordingConflictError("a recording is already active")
             self.output_dir.mkdir(parents=True, exist_ok=True)
             suffix = time.strftime("%Y%m%d-%H%M%S")
-            output_path = self.output_dir / f"relay-{suffix}.mp4"
-            raw_path = self.output_dir / f".relay-{suffix}.source.mp4"
-            timeline_path = self.output_dir / f".relay-{suffix}.timeline.json"
+            output_path = self.output_dir / f"virdes-{suffix}.mp4"
+            raw_path = self.output_dir / f".virdes-{suffix}.source.mp4"
+            timeline_path = self.output_dir / f".virdes-{suffix}.timeline.json"
             self._ffmpeg_started = time.monotonic()
             self._process = subprocess.Popen(self._capture_command(raw_path))
             self._started_at = self._ffmpeg_started
@@ -226,7 +226,7 @@ class ScreenRecorder:
             self._sampler = threading.Thread(
                 target=self._sample_windows,
                 args=(self._sampler_stop,),
-                name="relay-window-sampler",
+                name="virdes-window-sampler",
                 daemon=True,
             )
             self._sampler.start()
@@ -436,7 +436,7 @@ class ScreenRecorder:
     ) -> dict[str, object]:
         """Render a kept take again to the same output path.
 
-        `name` is the output file name (relay-YYYYMMDD-HHMMSS.mp4); None
+        `name` is the output file name (virdes-YYYYMMDD-HHMMSS.mp4); None
         picks the newest kept take. The raw source and its timeline must
         still exist.
         """
@@ -497,7 +497,7 @@ class ScreenRecorder:
         """
         if name is None:
             path = max(
-                self.output_dir.glob("relay-*.mp4"), key=lambda entry: entry.name, default=None
+                self.output_dir.glob("virdes-*.mp4"), key=lambda entry: entry.name, default=None
             )
         else:
             path = self.output_dir / name
@@ -540,7 +540,7 @@ class ScreenRecorder:
     ) -> tuple[Path, Path, Path, dict[str, object]] | None:
         """Locate a raw source plus its timeline, newest first when unnamed."""
         candidates: list[tuple[float, Path, Path, Path, dict[str, object]]] = []
-        for raw_path in self.output_dir.glob(".relay-*.source.mp4"):
+        for raw_path in self.output_dir.glob(".virdes-*.source.mp4"):
             timeline_path = raw_path.with_name(
                 raw_path.name[: -len(".source.mp4")] + ".timeline.json"
             )
@@ -550,8 +550,8 @@ class ScreenRecorder:
                 document = json.loads(timeline_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
-            stamp = raw_path.name[len(".relay-") : -len(".source.mp4")]
-            output_name = f"relay-{stamp}.mp4"
+            stamp = raw_path.name[len(".virdes-") : -len(".source.mp4")]
+            output_name = f"virdes-{stamp}.mp4"
             if name is not None and output_name != name:
                 continue
             output_path = self.output_dir / output_name
@@ -926,7 +926,7 @@ class ScreenRecorder:
         """Drop rendered sources that are old or beyond the newest few."""
         try:
             entries: list[tuple[float, Path, Path]] = []
-            for raw_path in self.output_dir.glob(".relay-*.source.mp4"):
+            for raw_path in self.output_dir.glob(".virdes-*.source.mp4"):
                 timeline_path = raw_path.with_name(
                     raw_path.name[: -len(".source.mp4")] + ".timeline.json"
                 )

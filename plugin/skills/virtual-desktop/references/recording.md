@@ -12,7 +12,8 @@ video that shows an app to other people, follow the `app-demo` skill.
    `DISCARD_RECORDING` throws the take away.
 4. `REVIEW` returns one picture with frames of the video. Look at it before you hand the
    video over.
-5. Hand it over. The user cannot open a path inside the desktop, so download the file:
+5. Hand it over. The user cannot open a path inside the desktop, so download the file.
+   With the launcher: `desktop_manage` with `download`, the `downloadPath`, and `save_to`. Otherwise:
    `GET <address of the MCP server><downloadPath>` with the same bearer token, for example
    `curl -H "Authorization: Bearer $TOKEN" -o demo.mp4 http://127.0.0.1:8091/api/v1/recordings/<name>`.
    Without a way to download, tell the user to open **Recordings and screenshots** in the

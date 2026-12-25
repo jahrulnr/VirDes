@@ -9,15 +9,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jahrulnr/virdes/computer-mcp/internal/computer"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/relay-ai/desktop/computer-mcp/internal/computer"
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
 )
 
 type fakeBackend struct{}
 
-func (fakeBackend) Apply(context.Context, string, []relay.Action) error { return nil }
-func (fakeBackend) Continue(context.Context, string, []relay.Action) error {
+func (fakeBackend) Apply(context.Context, string, []virdes.Action) error { return nil }
+func (fakeBackend) Continue(context.Context, string, []virdes.Action) error {
 	return nil
 }
 func (fakeBackend) Heartbeat(context.Context, string) error { return nil }
@@ -30,14 +30,14 @@ func (fakeBackend) SaveScreenshot(_ context.Context, path string) ([]byte, []byt
 func (fakeBackend) ObserveUI(context.Context, string) ([]byte, error) {
 	return []byte(`{"snapshot":412,"windows":[{"title":"Untitled 1 - Mousepad","app":"mousepad","active":true,"bounds":{"x":0,"y":395,"width":642,"height":505},"elements":[{"ref":"s412e1","depth":1,"role":"menu","name":"File","bounds":{"x":1,"y":419,"width":40,"height":25}},{"ref":"s412e7","depth":1,"role":"text","name":"","value":"hello","states":["focused","editable"],"bounds":{"x":1,"y":444,"width":640,"height":450}}]}],"truncated":false}`), nil
 }
-func (fakeBackend) ResolveUI(context.Context, string) (relay.UIElement, error) {
-	return relay.UIElement{Ref: "s412e1", Role: "push button", Name: "Save", X: 420, Y: 310}, nil
+func (fakeBackend) ResolveUI(context.Context, string) (virdes.UIElement, error) {
+	return virdes.UIElement{Ref: "s412e1", Role: "push button", Name: "Save", X: 420, Y: 310}, nil
 }
-func (fakeBackend) Pace(context.Context) (relay.Pace, error) {
-	return relay.Pace{CharacterMS: 6, TextMaxMS: 60_000, TextChunk: 200, SettleMS: 50, MoveSteps: 4, MoveDelayMS: 8}, nil
+func (fakeBackend) Pace(context.Context) (virdes.Pace, error) {
+	return virdes.Pace{CharacterMS: 6, TextMaxMS: 60_000, TextChunk: 200, SettleMS: 50, MoveSteps: 4, MoveDelayMS: 8}, nil
 }
-func (fakeBackend) Cursor(context.Context) (relay.CursorPosition, error) {
-	return relay.CursorPosition{X: 10, Y: 20}, nil
+func (fakeBackend) Cursor(context.Context) (virdes.CursorPosition, error) {
+	return virdes.CursorPosition{X: 10, Y: 20}, nil
 }
 func (fakeBackend) Release(context.Context, string) error { return nil }
 func (fakeBackend) ControlState(context.Context) ([]byte, error) {
@@ -58,12 +58,12 @@ func (fakeBackend) RecordingState(context.Context) ([]byte, error) {
 func (fakeBackend) ReviewRecording(context.Context, string) ([]byte, error) {
 	return []byte("jpeg"), nil
 }
-func (fakeBackend) AskHuman(context.Context, string, string) (relay.Handoff, error) {
-	return relay.Handoff{Status: "pending"}, nil
+func (fakeBackend) AskHuman(context.Context, string, string) (virdes.Handoff, error) {
+	return virdes.Handoff{Status: "pending"}, nil
 }
 
-func (fakeBackend) Handoff(context.Context) (relay.Handoff, error) {
-	return relay.Handoff{Status: "none"}, nil
+func (fakeBackend) Handoff(context.Context) (virdes.Handoff, error) {
+	return virdes.Handoff{Status: "none"}, nil
 }
 
 func (fakeBackend) Evidence(context.Context) ([]byte, error) {
@@ -94,18 +94,18 @@ func (fakeBackend) Storage(_ context.Context, action string) ([]byte, error) {
 	return []byte(`{"action":"` + action + `","freeBytes":2048}`), nil
 }
 
-// recordingBackend captures the action batches applied through the relay.
+// recordingBackend captures the action batches applied through the virdes.
 type recordingBackend struct {
 	fakeBackend
-	applied []relay.Action
+	applied []virdes.Action
 }
 
-func (r *recordingBackend) Apply(_ context.Context, _ string, actions []relay.Action) error {
+func (r *recordingBackend) Apply(_ context.Context, _ string, actions []virdes.Action) error {
 	r.applied = append(r.applied, actions...)
 	return nil
 }
 
-func (r *recordingBackend) Continue(ctx context.Context, agentID string, actions []relay.Action) error {
+func (r *recordingBackend) Continue(ctx context.Context, agentID string, actions []virdes.Action) error {
 	return r.Apply(ctx, agentID, actions)
 }
 
@@ -568,7 +568,7 @@ func TestComputerToolAcceptsItemWrappedCoordinate(t *testing.T) {
 		text, _ := result.Content[0].(*mcp.TextContent)
 		t.Fatalf("call returned error: %v", text)
 	}
-	var last *relay.Action
+	var last *virdes.Action
 	for i := range backend.applied {
 		if backend.applied[i].Type == "move" {
 			last = &backend.applied[i]
@@ -600,7 +600,7 @@ func TestComputerToolAcceptsNestedArrayCoordinateDeterministically(t *testing.T)
 			text, _ := result.Content[0].(*mcp.TextContent)
 			t.Fatalf("attempt %d returned error: %v", attempt, text)
 		}
-		var last *relay.Action
+		var last *virdes.Action
 		for i := range backend.applied {
 			if backend.applied[i].Type == "move" {
 				last = &backend.applied[i]
@@ -629,7 +629,7 @@ func TestComputerToolAcceptsXYObjectCoordinate(t *testing.T) {
 		text, _ := result.Content[0].(*mcp.TextContent)
 		t.Fatalf("call returned error: %v", text)
 	}
-	var last *relay.Action
+	var last *virdes.Action
 	for i := range backend.applied {
 		if backend.applied[i].Type == "move" {
 			last = &backend.applied[i]
@@ -837,7 +837,7 @@ func TestComputerToolReportsFailedActionListWithScreen(t *testing.T) {
 
 type failingBackend struct{ fakeBackend }
 
-func (failingBackend) Apply(context.Context, string, []relay.Action) error {
+func (failingBackend) Apply(context.Context, string, []virdes.Action) error {
 	return errors.New("no display")
 }
 

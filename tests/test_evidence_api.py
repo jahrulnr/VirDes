@@ -21,8 +21,8 @@ from tests.test_control_api import (
     FakeTerminals,
 )
 
-OLD = "relay-20261225-080000.mp4"
-NEW = "relay-20261225-090000.mp4"
+OLD = "virdes-20261225-080000.mp4"
+NEW = "virdes-20261225-090000.mp4"
 AGENT = {"Authorization": "Bearer test-operator-token"}
 HUMAN = {"X-Human-Control-Token": "test-human-control-token"}
 
@@ -124,7 +124,7 @@ class EvidenceApiTests(unittest.TestCase):
 
     def test_link_refuses_unknown_and_unsafe_names(self):
         (self.recordings.parent / "secret.png").write_bytes(b"x")
-        for name in (NEW, "../secret.png", "", None, 7, ".relay-20261225-090000.source.mp4"):
+        for name in (NEW, "../secret.png", "", None, 7, ".virdes-20261225-090000.source.mp4"):
             self.assertEqual(self.call("/api/v1/evidence/link", HUMAN, {"name": name})[0], 404)
         self.assertEqual(self.call("/api/v1/evidence/files/guess", {})[0], 404)
 

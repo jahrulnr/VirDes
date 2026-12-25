@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
 type fakePlaywrightBackend struct {
 	mu         sync.Mutex
-	leaseFn    func() (relay.LeaseState, error)
+	leaseFn    func() (virdes.LeaseState, error)
 	openFn     func(target string) ([]byte, error)
 	noteFn     func() error
 	openCalls  []string
@@ -28,14 +28,14 @@ type fakePlaywrightBackend struct {
 	noteCalls  int
 }
 
-func (f *fakePlaywrightBackend) Lease(context.Context) (relay.LeaseState, error) {
+func (f *fakePlaywrightBackend) Lease(context.Context) (virdes.LeaseState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.leaseCalls++
 	if f.leaseFn != nil {
 		return f.leaseFn()
 	}
-	return relay.LeaseState{Owner: "none"}, nil
+	return virdes.LeaseState{Owner: "none"}, nil
 }
 
 func (f *fakePlaywrightBackend) OpenURL(_ context.Context, target string) ([]byte, error) {
@@ -173,8 +173,8 @@ func readRPCError(t *testing.T, resp *http.Response) jsonRPCErrorBody {
 }
 
 func TestPlaywrightProxyForwardsOpenMethodsDuringHumanLease(t *testing.T) {
-	backend := &fakePlaywrightBackend{leaseFn: func() (relay.LeaseState, error) {
-		return relay.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
+	backend := &fakePlaywrightBackend{leaseFn: func() (virdes.LeaseState, error) {
+		return virdes.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
 	}}
 	upstream := &rpcUpstream{}
 	var cdpReady atomic.Bool
@@ -203,8 +203,8 @@ func TestPlaywrightProxyForwardsOpenMethodsDuringHumanLease(t *testing.T) {
 }
 
 func TestPlaywrightProxyDeniesBrowserCallDuringHumanLease(t *testing.T) {
-	backend := &fakePlaywrightBackend{leaseFn: func() (relay.LeaseState, error) {
-		return relay.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
+	backend := &fakePlaywrightBackend{leaseFn: func() (virdes.LeaseState, error) {
+		return virdes.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
 	}}
 	upstream := &rpcUpstream{}
 	var cdpReady atomic.Bool
@@ -241,8 +241,8 @@ func TestPlaywrightProxyDeniesOtherAgentAndAllowsSameAgent(t *testing.T) {
 	cdpReady.Store(true)
 
 	// Another agent holding the lease is denied.
-	backend := &fakePlaywrightBackend{leaseFn: func() (relay.LeaseState, error) {
-		return relay.LeaseState{Owner: "agent", OwnerID: "other-agent"}, nil
+	backend := &fakePlaywrightBackend{leaseFn: func() (virdes.LeaseState, error) {
+		return virdes.LeaseState{Owner: "agent", OwnerID: "other-agent"}, nil
 	}}
 	_, server := newPlaywrightTestProxy(t, backend, upstream.handler(), cdpReadyHandler(&cdpReady))
 	resp := postJSON(t, server.URL+"/playwright/mcp",
@@ -257,8 +257,8 @@ func TestPlaywrightProxyDeniesOtherAgentAndAllowsSameAgent(t *testing.T) {
 	}
 
 	// The configured agent identity is admitted.
-	backend.leaseFn = func() (relay.LeaseState, error) {
-		return relay.LeaseState{Owner: "agent", OwnerID: "test-agent"}, nil
+	backend.leaseFn = func() (virdes.LeaseState, error) {
+		return virdes.LeaseState{Owner: "agent", OwnerID: "test-agent"}, nil
 	}
 	resp = postJSON(t, server.URL+"/playwright/mcp",
 		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"browser_snapshot","arguments":{}}}`,
@@ -279,8 +279,8 @@ func TestPlaywrightProxyDeniesOtherAgentAndAllowsSameAgent(t *testing.T) {
 }
 
 func TestPlaywrightProxyFailsClosedWhenLeaseUnavailable(t *testing.T) {
-	backend := &fakePlaywrightBackend{leaseFn: func() (relay.LeaseState, error) {
-		return relay.LeaseState{}, fmt.Errorf("control API down")
+	backend := &fakePlaywrightBackend{leaseFn: func() (virdes.LeaseState, error) {
+		return virdes.LeaseState{}, fmt.Errorf("control API down")
 	}}
 	upstream := &rpcUpstream{}
 	var cdpReady atomic.Bool
@@ -369,8 +369,8 @@ func TestPlaywrightProxyRejectsOversizedBody(t *testing.T) {
 }
 
 func TestPlaywrightProxyForwardsServerResponse(t *testing.T) {
-	backend := &fakePlaywrightBackend{leaseFn: func() (relay.LeaseState, error) {
-		return relay.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
+	backend := &fakePlaywrightBackend{leaseFn: func() (virdes.LeaseState, error) {
+		return virdes.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
 	}}
 	upstream := &rpcUpstream{}
 	var cdpReady atomic.Bool
@@ -395,8 +395,8 @@ func TestPlaywrightProxyDeleteGating(t *testing.T) {
 	var cdpReady atomic.Bool
 
 	// Human lease blocks session termination with 409.
-	backend := &fakePlaywrightBackend{leaseFn: func() (relay.LeaseState, error) {
-		return relay.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
+	backend := &fakePlaywrightBackend{leaseFn: func() (virdes.LeaseState, error) {
+		return virdes.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
 	}}
 	_, server := newPlaywrightTestProxy(t, backend, upstream.handler(), cdpReadyHandler(&cdpReady))
 	req, _ := http.NewRequest(http.MethodDelete, server.URL+"/playwright/mcp", nil)
@@ -414,8 +414,8 @@ func TestPlaywrightProxyDeleteGating(t *testing.T) {
 	}
 
 	// Lease backend down fails closed with 503.
-	backend.leaseFn = func() (relay.LeaseState, error) {
-		return relay.LeaseState{}, fmt.Errorf("control API down")
+	backend.leaseFn = func() (virdes.LeaseState, error) {
+		return virdes.LeaseState{}, fmt.Errorf("control API down")
 	}
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
@@ -427,8 +427,8 @@ func TestPlaywrightProxyDeleteGating(t *testing.T) {
 	resp.Body.Close()
 
 	// Free lease forwards the DELETE.
-	backend.leaseFn = func() (relay.LeaseState, error) {
-		return relay.LeaseState{Owner: "none"}, nil
+	backend.leaseFn = func() (virdes.LeaseState, error) {
+		return virdes.LeaseState{Owner: "none"}, nil
 	}
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
@@ -584,11 +584,11 @@ func TestPlaywrightProxyColdStartRechecksLeaseBeforeLaunch(t *testing.T) {
 	// The lease reads as free for the admission check, then flips to human
 	// before the launch re-check inside the cold-start path.
 	var leaseCalls atomic.Int32
-	backend := &fakePlaywrightBackend{leaseFn: func() (relay.LeaseState, error) {
+	backend := &fakePlaywrightBackend{leaseFn: func() (virdes.LeaseState, error) {
 		if leaseCalls.Add(1) >= 2 {
-			return relay.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
+			return virdes.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
 		}
-		return relay.LeaseState{Owner: "none"}, nil
+		return virdes.LeaseState{Owner: "none"}, nil
 	}}
 	upstream := &rpcUpstream{}
 	var cdpReady atomic.Bool
@@ -614,11 +614,11 @@ func TestPlaywrightProxyRechecksLeaseAfterWarmReadiness(t *testing.T) {
 	// away, but a human claims while the request is in flight; the
 	// post-readiness check must still refuse before anything is forwarded.
 	var leaseCalls atomic.Int32
-	backend := &fakePlaywrightBackend{leaseFn: func() (relay.LeaseState, error) {
+	backend := &fakePlaywrightBackend{leaseFn: func() (virdes.LeaseState, error) {
 		if leaseCalls.Add(1) == 1 {
-			return relay.LeaseState{Owner: "none"}, nil
+			return virdes.LeaseState{Owner: "none"}, nil
 		}
-		return relay.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
+		return virdes.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
 	}}
 	upstream := &rpcUpstream{}
 	var cdpReady atomic.Bool
@@ -808,8 +808,8 @@ func TestPlaywrightProxyNotesActivityAroundAdmittedToolCall(t *testing.T) {
 }
 
 func TestPlaywrightProxySkipsActivityNotesForDeniedCallAndList(t *testing.T) {
-	backend := &fakePlaywrightBackend{leaseFn: func() (relay.LeaseState, error) {
-		return relay.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
+	backend := &fakePlaywrightBackend{leaseFn: func() (virdes.LeaseState, error) {
+		return virdes.LeaseState{Owner: "human", OwnerID: "session-1"}, nil
 	}}
 	upstream := &rpcUpstream{}
 	var cdpReady atomic.Bool

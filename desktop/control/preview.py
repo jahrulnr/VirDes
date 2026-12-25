@@ -1,7 +1,7 @@
 """Web apps of the desktop user, opened in the browser of the person.
 
-An app on port 5173 gets the address http://5173.localhost:<port of Relay>. nginx asks
-allowed_app() before every request to such an address, so Relay's own services stay
+An app on port 5173 gets the address http://5173.localhost:<port of VirDes>. nginx asks
+allowed_app() before every request to such an address, so VirDes's own services stay
 closed no matter what the list in the page shows.
 """
 
@@ -16,9 +16,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-# Every port that Relay itself listens on. Some of these services run as the desktop user.
+# Every port that VirDes itself listens on. Some of these services run as the desktop user.
 # The container smoke test fails when a new one is missing here.
-RELAY_PORTS = frozenset({
+VIRDES_PORTS = frozenset({
     5900,  # VNC
     6080,  # VNC over WebSocket
     8000,  # control API
@@ -27,7 +27,7 @@ RELAY_PORTS = frozenset({
     8931,  # Playwright MCP
     9222,  # DevTools of the shared Chromium
 })
-COOKIE = "relay_preview"
+COOKIE = "virdes_preview"
 TICKET_SECONDS = 60
 MAX_KEPT = 100
 LISTENING = "0A"
@@ -62,7 +62,7 @@ def listening(uid: int, net: Path = Path("/proc/net")) -> dict[int, tuple[str, s
             host, port = fields[1].split(":")
             address = _address(host)
             number = int(port, 16)
-            if number in RELAY_PORTS or not (address.is_loopback or address.is_unspecified):
+            if number in VIRDES_PORTS or not (address.is_loopback or address.is_unspecified):
                 continue
             name = "127.0.0.1" if address.version == 4 else "[::1]"
             found.setdefault(number, (f"{name}:{number}", fields[9]))
@@ -107,8 +107,8 @@ class Previews:
         """A one-time address that lets one browser in."""
         if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
             raise PreviewError(422, "VALIDATION_ERROR", "port must be a number from 1 to 65535")
-        if port in RELAY_PORTS:
-            raise PreviewError(403, "PORT_RESERVED", f"port {port} belongs to Relay")
+        if port in VIRDES_PORTS:
+            raise PreviewError(403, "PORT_RESERVED", f"port {port} belongs to VirDes")
         if port not in self.apps():
             raise PreviewError(404, "NOT_FOUND", f"no app of the desktop user listens on port {port}")
         ticket = secrets.token_urlsafe(24)
@@ -116,7 +116,7 @@ class Previews:
             self._keep(self._tickets, ticket, (port, self._clock() + TICKET_SECONDS))
         return {
             "host": f"{port}.localhost",
-            "path": f"/.relay-preview/open/{ticket}",
+            "path": f"/.virdes-preview/open/{ticket}",
             "expiresInSeconds": TICKET_SECONDS,
         }
 

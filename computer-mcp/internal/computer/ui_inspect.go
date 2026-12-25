@@ -44,11 +44,11 @@ type uiOutline struct {
 // framebuffer image that goes with it. Refs in the outline stay valid until
 // the next call.
 func (s *Service) UIInspect(ctx context.Context, window string, screenshot bool) (Result, error) {
-	outline, err := s.relay.ObserveUI(ctx, window)
+	outline, err := s.virdes.ObserveUI(ctx, window)
 	if err != nil {
 		return Result{}, err
 	}
-	state, err := s.relay.ControlState(ctx)
+	state, err := s.virdes.ControlState(ctx)
 	if err != nil {
 		return Result{}, err
 	}
@@ -62,7 +62,7 @@ func (s *Service) UIInspect(ctx context.Context, window string, screenshot bool)
 	}
 	result := Result{Text: text}
 	if screenshot {
-		png, err := s.relay.Screenshot(ctx)
+		png, err := s.virdes.Screenshot(ctx)
 		if screenIsPrivate(err) {
 			return Result{}, err
 		}

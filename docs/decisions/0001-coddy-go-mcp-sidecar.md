@@ -5,13 +5,13 @@
 
 ## Context
 
-Relay needs a temporary community agent harness while NusaShell Go remains a
+VirDes needs a temporary community agent harness while NusaShell Go remains a
 prototype. The harness must accept OpenAI-compatible providers, persist sessions,
 serve a browser client, load skills, and call a multimodal computer-use tool.
 
 `forkbikash/agent-go` was considered first. It is small and understandable, but is
 currently an Anthropic-first coding CLI with an early browser/session story. Taking
-it to a reliable desktop operator would make Relay responsible for most of the
+it to a reliable desktop operator would make VirDes responsible for most of the
 harness layer.
 
 ## Decision
@@ -20,14 +20,14 @@ Build Coddy Agent from exact commit
 `2ba0ec9cc531e31954c2565b2984d92d4bc890d3` and run it as an unprivileged internal
 sidecar. Carry one checked patch that preserves MCP image results in model context.
 
-Expose Relay computer use through a separate Go service using the official Go MCP
+Expose VirDes computer use through a separate Go service using the official Go MCP
 SDK and Streamable HTTP. Keep the contract to one `computer` action tool plus
-`ui_inspect`. Give Coddy the provider credential but not the Relay operator token;
-give the MCP service the Relay token but not the provider credential.
+`ui_inspect`. Give Coddy the provider credential but not the VirDes operator token;
+give the MCP service the VirDes token but not the provider credential.
 
 ## Consequences
 
-- Relay can replace Coddy with NusaShell or another MCP client without changing
+- VirDes can replace Coddy with NusaShell or another MCP client without changing
   display/input APIs.
 - Computer actions are testable without an LLM and remain simpler for weaker models.
 - The pinned build and small patch limit upstream drift, but each Coddy upgrade must

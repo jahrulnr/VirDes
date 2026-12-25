@@ -1,6 +1,6 @@
-# Contributing to Relay AI Desktop
+# Contributing to VirDes
 
-Relay sits at an awkward and interesting boundary: browser UI, Linux desktop
+VirDes sits at an awkward and interesting boundary: browser UI, Linux desktop
 plumbing, input arbitration, and a small root install broker all meet
 in one container. Small changes can cross several trust boundaries, so a useful
 contribution is one that explains its effect and proves the handoff still works.
@@ -29,7 +29,7 @@ Keep the existing boundaries visible:
 - The install broker is the only root part the desktop user can reach. It accepts
   validated package names, repository names, and `.deb` paths, never shell text.
 - Desktop applications must not gain access to the API capability files.
-- Persistent data belongs in `/home/desktop` or `/var/lib/relay`; image defaults
+- Persistent data belongs in `/home/desktop` or `/var/lib/virdes`; image defaults
   belong in the home template.
 
 When a change alters one of those promises, update the relevant document under

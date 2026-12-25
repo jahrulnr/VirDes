@@ -12,14 +12,14 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 test("only the parent window at a listed origin is heard", () => {
   const parent = {};
   const allowed = { parent, origins: [HOST] };
-  const data = { relay: 1, type: "take_control" };
+  const data = { virdes: 1, type: "take_control" };
   assert.equal(hostMessage({ source: parent, origin: HOST, data }, allowed), data);
   for (const event of [
     { source: {}, origin: HOST, data },
     { source: parent, origin: "https://evil.example.com", data },
     { source: parent, origin: "null", data },
-    { source: parent, origin: HOST, data: { ...data, relay: 2 } },
-    { source: parent, origin: HOST, data: { relay: 1, type: "constructor" } },
+    { source: parent, origin: HOST, data: { ...data, virdes: 2 } },
+    { source: parent, origin: HOST, data: { virdes: 1, type: "constructor" } },
     { source: parent, origin: HOST, data: "take_control" },
     { source: parent, origin: HOST, data: null },
   ]) assert.equal(hostMessage(event, allowed), null);
@@ -37,7 +37,7 @@ function frame({ session = async () => ({ humanToken: "secret" }) } = {}) {
   let listener;
   const parent = { postMessage: (message, origin) => sent.push({ ...message, origin }) };
   globalThis.window = { parent, addEventListener: (_, handler) => { listener = handler; } };
-  globalThis.location = { origin: "https://relay.example.com" };
+  globalThis.location = { origin: "https://virdes.example.com" };
   const signedIn = [];
   const ran = [];
   const embed = setupEmbed({
@@ -61,21 +61,21 @@ test("a ticket signs in once, and commands wait for it", async () => {
   await settle();
   assert.deepEqual(
     page.sent.filter((message) => message.type === "ready").map((message) => message.origin),
-    ["https://relay.example.com", HOST],
+    ["https://virdes.example.com", HOST],
   );
-  await page.say({ relay: 1, type: "take_control" });
+  await page.say({ virdes: 1, type: "take_control" });
   assert.match(page.sent.at(-1).message, /Not signed in/);
-  await page.say({ relay: 1, type: "ticket", ticket: "t" }, "https://evil.example.com");
+  await page.say({ virdes: 1, type: "ticket", ticket: "t" }, "https://evil.example.com");
   assert.deepEqual(page.signedIn, []);
-  await page.say({ relay: 1, type: "ticket", ticket: "t" });
-  await page.say({ relay: 1, type: "ticket", ticket: "t" });
+  await page.say({ virdes: 1, type: "ticket", ticket: "t" });
+  await page.say({ virdes: 1, type: "ticket", ticket: "t" });
   assert.deepEqual(page.signedIn, ["secret"]);
   assert.equal(page.sent.at(-1).signedIn, true);
   assert.equal(page.sent.at(-1).origin, HOST);
-  await page.say({ relay: 1, type: "take_control" });
-  await page.say({ relay: 1, type: "focus" });
+  await page.say({ virdes: 1, type: "take_control" });
+  await page.say({ virdes: 1, type: "focus" });
   assert.deepEqual(page.ran, ["take", "focus"]);
-  await page.say({ relay: 1, type: "release_control", note: "x".repeat(900) });
+  await page.say({ virdes: 1, type: "release_control", note: "x".repeat(900) });
   assert.deepEqual([page.sent.at(-1).command, page.sent.at(-1).message], ["release_control", "no control 500"]);
   assert.ok(!JSON.stringify(page.sent).includes("secret"));
 });
@@ -84,7 +84,7 @@ test("a refused ticket is reported and does not sign in", async () => {
   const page = frame({ session: async () => { throw Object.assign(new Error("no"), { httpStatus: 403 }); } });
   page.embed.askForTicket("start");
   await settle();
-  await page.say({ relay: 1, type: "ticket", ticket: "old" });
+  await page.say({ virdes: 1, type: "ticket", ticket: "old" });
   const error = page.sent.find((message) => message.type === "error");
   assert.match(error.message, /used before or has expired/);
   assert.deepEqual(page.signedIn, []);

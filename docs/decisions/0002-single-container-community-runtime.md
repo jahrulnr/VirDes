@@ -12,7 +12,7 @@ local community demo harder to understand and restart. Persisted Coddy
 conversations could retain an expired stateful MCP transport session after the MCP
 container was recreated, producing `404 session not found`.
 
-Relay is currently a community reference implementation, not a hosted multi-tenant
+VirDes is currently a community reference implementation, not a hosted multi-tenant
 service. A contributor should be able to build, inspect, restart, and debug the
 whole desktop with one Compose service.
 
@@ -23,7 +23,7 @@ both binaries into the desktop image. Supervisor runs them beside Xvfb, XFCE,
 x11vnc, the control API, gateway, and nginx.
 
 Keep component interfaces intact inside the image. Coddy reaches MCP over
-`127.0.0.1:8090`; MCP reaches the Relay API over `127.0.0.1:8080`. Configure the
+`127.0.0.1:8090`; MCP reaches the VirDes API over `127.0.0.1:8080`. Configure the
 MCP Streamable HTTP handler as stateless so a persisted conversation does not
 depend on server memory from a previous container.
 

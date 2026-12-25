@@ -6,7 +6,7 @@ from desktop.control.showcase import (
     ShowcaseCamera,
 )
 
-from tools.relay_showcase_flow import (
+from tools.virdes_showcase_flow import (
     MCPError,
     human_chunks,
     parse_mcp_response,

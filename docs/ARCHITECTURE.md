@@ -1,6 +1,6 @@
 # Architecture
 
-Relay gives a human and an AI operator one shared Linux desktop. The browser is
+VirDes gives a human and an AI operator one shared Linux desktop. The browser is
 embeddable, takeover does not create a second session, and persistent storage is an explicit choice rather than the default.
 
 The implementation assumes a community project used locally by one person or a
@@ -40,7 +40,7 @@ The headed Playwright MCP server is a separate loopback service in the same
 container. It no longer launches its own browser: it attaches over CDP to the
 shared visible `/usr/bin/chromium` on `127.0.0.1:9222`, using the persistent
 `/home/desktop/.config/chromium` profile and the flags every container
-Chromium launch sources from `/etc/chromium.d/relay`. Browser
+Chromium launch sources from `/etc/chromium.d/virdes`. Browser
 DOM/console/network observations and the noVNC framebuffer therefore refer
 to one visible browser. Its init page opens the local `index.html` start
 page, and startup profile preparation hides the empty bookmarks bar without
@@ -68,13 +68,18 @@ behind a constant-time bearer-token check. There is no token-free way in: a seco
 listener on container loopback, `127.0.0.1:8090`, answers only the health check, so a
 web page or program inside the desktop cannot drive the desktop through it.
 
+The [launcher](LAUNCHER.md) is the only part outside the container. It starts one container
+for each agent session and forwards the tool calls. Compose does not need it. The container
+does not know which of the two started it; `VIRDES_IDLE_STOP_SECONDS` alone decides whether
+it stops itself, through the supervised `idle-stop` program.
+
 ## Display and streaming
 
-Relay uses X11 + Xvfb + x11vnc + websockify + noVNC. Applications, AI input, and
+VirDes uses X11 + Xvfb + x11vnc + websockify + noVNC. Applications, AI input, and
 human input all meet at the same X server. noVNC can switch `viewOnly` at runtime,
 so takeover changes who may send input without reconnecting the viewer.
 
-| Option | Good fit | Why Relay does or does not use it |
+| Option | Good fit | Why VirDes does or does not use it |
 | --- | --- | --- |
 | x11vnc + noVNC | Local demos, browser embeds, shared viewers | Selected: easy to inspect and operate, with acceptable desktop latency |
 | KasmVNC | A richer browser-first VNC stack | Useful, but larger and more opinionated than this source-visible reference needs |
@@ -105,7 +110,7 @@ The Go MCP surface intentionally stays small:
 Two profiles, `dev` and `demo`, set how fast agent input runs, whether the live view zooms,
 and how large the browser window is. `desktop/control/profiles.py` holds every value. The
 Go service asks the control API for the pace before each input call, the session adapter
-gets the window with each `open_url`, and `/etc/chromium.d/relay` asks the file for the
+gets the window with each `open_url`, and `/etc/chromium.d/virdes` asks the file for the
 first window. Only a person can switch. A recording always uses the `demo` pace, because
 input that saves time cannot be followed by a viewer, and a forgotten switch would spoil
 the take.
@@ -125,7 +130,7 @@ of the active profile. Discrete MCP clicks and key
 chords add a short blocking settle pause; every X11 move waits for
 acknowledgement before the next point.
 
-Relay uses the real X cursor. x11vnc draws it into the streamed framebuffer, so AI
+VirDes uses the real X cursor. x11vnc draws it into the streamed framebuffer, so AI
 moves, human moves, and screen recordings agree on one pointer. In observer mode,
 the web client adds a transparent shield above noVNC: the browser pointer remains
 visible, but input cannot enter the desktop until the centered **Take control**
@@ -147,7 +152,7 @@ view. Reduced-motion clients follow the same targets without animation.
 first paint and the style sheet leaves out the tools, so there is one client to maintain.
 `web/embed.mjs` holds the message contract with the host.
 
-`desktop/control/embed.py` reads `RELAY_EMBED_ORIGINS`, refuses anything but exact origins,
+`desktop/control/embed.py` reads `VIRDES_EMBED_ORIGINS`, refuses anything but exact origins,
 and writes two nginx variables: the `frame-ancestors` list, and `X-Frame-Options`, which is
 left out for `/embed` because it cannot express a list. The match uses the raw request
 path, so an unusual spelling of the address gets the strict headers.
@@ -216,7 +221,7 @@ released, and both sides keep viewing the same applications and framebuffer.
 
 In observer mode the stage keeps only the centered **Take control** action visible;
 the sidebar contains the lease card and the rest of the session chrome. **Release**
-lives in that sidebar and works only for the human lease. Relay cannot stop the agent's
+lives in that sidebar and works only for the human lease. VirDes cannot stop the agent's
 own turn: the agent learns of the takeover from the 409 and is told to wait.
 
 While the human lease is live, the page shares clipboard text (`web/clipboard.mjs`). It
@@ -232,10 +237,10 @@ cannot replace a file.
 
 A web app of the desktop has an address of its own, such as `5173.localhost:3000`
 (`desktop/control/preview.py`). A second server block in nginx takes these names, so
-nothing of the Relay page is served there and the app gets another origin. It asks the
+nothing of the VirDes page is served there and the app gets another origin. It asks the
 control API before every request (`auth_request`). The control API reads `/proc/net/tcp`
 and names an address only when the browser has the cookie for that port, the socket
-belongs to the desktop user, and the port is not one of Relay's own. The last rule is
+belongs to the desktop user, and the port is not one of VirDes's own. The last rule is
 needed because VNC, Playwright, and Chromium run as the desktop user too.
 
 The agent can also ask for a takeover (`ask_human`). `desktop/control/handoff.py` holds one
@@ -251,7 +256,7 @@ never exist, not even in the raw capture. A take that is saved during the pause 
 before it. See [Private while a person has control](API.md#private-while-a-person-has-control).
 
 The web page renews the human lease only while someone uses it. After
-`RELAY_CONTROL_IDLE_SECONDS` without a key press, click, scroll, or pointer movement
+`VIRDES_CONTROL_IDLE_SECONDS` without a key press, click, scroll, or pointer movement
 (default 300), the page releases control and says why. It warns for the last minute,
 and any input during that time keeps control. `0` turns the limit off.
 
@@ -275,10 +280,10 @@ See the README for exact commands and the data-loss warning.
 
 `compose.project.yaml` optionally mounts one existing host directory at
 `/home/desktop/workspace/host-project`. The source comes from
-`RELAY_PROJECT_PATH` and Compose refuses to create a missing host directory.
+`VIRDES_PROJECT_PATH` and Compose refuses to create a missing host directory.
 Startup excludes the mounted path from home ownership repair, including a bind
 mount backed by the same filesystem. Linux users can select the desktop UID and
-GID using `RELAY_DESKTOP_UID` and `RELAY_DESKTOP_GID`; these default to 1000 and
+GID using `VIRDES_DESKTOP_UID` and `VIRDES_DESKTOP_GID`; these default to 1000 and
 must not conflict with another container account or group. Startup fails if the
 mount is missing or not writable. It never adjusts host project permissions.
 The mount can be combined with the optional persistent home volume; it retains
@@ -287,18 +292,18 @@ platform caveats.
 
 ## Runtime installs
 
-`relay-install` is one command with two routes. System packages go through the
+`virdes-install` is one command with two routes. System packages go through the
 install broker, the only component that runs as root for the desktop user.
 Languages and developer tools go through mise as the desktop user, without root.
 
 ```mermaid
 sequenceDiagram
     participant A as Agent terminal (desktop)
-    participant C as relay-install
+    participant C as virdes-install
     participant B as Install broker (root)
     participant M as mise (desktop)
     participant E as Control API event log
-    A->>C: relay-install go postgresql-client
+    A->>C: virdes-install go postgresql-client
     C->>B: plan: apt postgresql-client
     B->>B: validate, refresh lists, simulate, install
     B-->>C: version, size, time
@@ -310,10 +315,10 @@ sequenceDiagram
     C-->>A: one line per result, and the log path
 ```
 
-The broker listens on `/run/relay-install/installer.sock`, which the `desktop` and
-`relayapi` accounts can reach through the `relayaccess` group. It runs commands
+The broker listens on `/run/virdes-install/installer.sock`, which the `desktop` and
+`virdesapi` accounts can reach through the `virdesaccess` group. It runs commands
 without a shell, keeps apt signature checks on, and handles one install at a time.
-Command output goes to `/var/log/relay-install/apt.log`, and one JSON line per
+Command output goes to `/var/log/virdes-install/apt.log`, and one JSON line per
 install to `installs.jsonl` beside it. An extra repository is enabled only on
 request, and disabled again when its package lists cannot be read.
 
@@ -341,7 +346,7 @@ Paths below are inside the container and use `/home/desktop` as `~`.
 | `~/scratch` | Experiments and disposable working files | Age-based cleanup after 7 days |
 | `~/artifacts/<project>` | Results intended for handover | Report-only until explicitly removed |
 | `~/Downloads` | Incoming downloads | Report-only until explicitly removed |
-| `~/.local/share/mise`, `~/.rustup`, `~/.cargo` | Languages and tools from `relay-install`, when present | Report-only, outside the kept-data warning: removing an in-use toolchain can break projects |
+| `~/.local/share/mise`, `~/.rustup`, `~/.cargo` | Languages and tools from `virdes-install`, when present | Report-only, outside the kept-data warning: removing an in-use toolchain can break projects |
 
 The XFCE session, the desktop-user adapter behind the MCP terminal, and the
 managed Playwright service source the same environment. It directs npm, pip,
@@ -350,13 +355,13 @@ under `~/.cache`. The environment does not itself install these tools or control
 project-local outputs. A user or tool can override these defaults.
 
 Go may also write checksum database state under `~/go/pkg/sumdb` when `GOPATH`
-is unset. `GOMODCACHE` does not redirect that state. Relay leaves `GOPATH`
+is unset. `GOMODCACHE` does not redirect that state. VirDes leaves `GOPATH`
 unchanged because it can also contain user-installed tools and workspace files;
 that directory must not be treated as a disposable cache wholesale.
 
 Saved screenshots are in `~/Downloads/screenshots` and recordings in
 `~/Downloads/recordings`. The disk cleanup only measures them. Their own limit,
-`RELAY_EVIDENCE_MAX_MB`, removes the oldest files first; see
+`VIRDES_EVIDENCE_MAX_MB`, removes the oldest files first; see
 [Evidence](API.md#evidence).
 A container restart keeps files in the existing container; recreation can lose
 them unless the relevant location is explicitly persisted or exported.
@@ -397,7 +402,7 @@ native store overlapping one in either direction is wholly ineligible for
 eviction. Missing or malformed mount/process metadata disables deletions
 rather than guessing.
 
-Tuning is via `RELAY_CLEANUP_*` environment variables (see `compose.yaml`
+Tuning is via `VIRDES_CLEANUP_*` environment variables (see `compose.yaml`
 for the full list and defaults): `ENABLED`, `INTERVAL_SECONDS` (1 h
 cadence), `SCRATCH_AGE_SECONDS`, `TEMP_AGE_SECONDS`,
 `CACHE_LIMIT_BYTES`, `LOW_FREE_BYTES`, `KEPT_WARN_BYTES`, and
@@ -405,7 +410,7 @@ cadence), `SCRATCH_AGE_SECONDS`, `TEMP_AGE_SECONDS`,
 disables only the automatic passes — explicit preview/run jobs remain
 available, and disk-pressure sampling still refreshes the report.
 
-Cleanup activity is logged to `/var/log/relay-storage/cleanup.log`
+Cleanup activity is logged to `/var/log/virdes-storage/cleanup.log`
 (1 MiB × 3 rotating files, outside every cleanup root); log write failures
 are suppressed so a full disk cannot spam the adapter. Job IDs live only
 in memory: a restart rescans from scratch and never replays an interrupted
@@ -423,6 +428,10 @@ Compose relaxes two Docker confinement layers so Chromium's own sandbox can
 start on AppArmor-enforcing kernels (for example Debian 13, where the default
 profile denies `userns_create`):
 
+- `systempaths=unconfined`, only with `compose.containers.yaml`, shows the whole `/proc`, which
+  the kernel requires before a container inside the desktop may have its own. Root in the
+  desktop can then write host settings such as `/proc/sys/kernel/core_pattern`. See
+  [Docker inside the desktop](../README.md#docker-inside-the-desktop).
 - `seccomp=unconfined` lifts Docker's default syscall filter, which blocks the
   nested namespaces Chromium/Electron sandboxes create;
 - `apparmor=unconfined` permits those user-namespace creations.
@@ -447,7 +456,7 @@ Research informed the shape rather than being copied wholesale:
 - [KasmVNC](https://github.com/kasmtech/KasmVNC) demonstrates a browser-oriented
   VNC stack and shared viewing.
 - [Anthropic's computer-use demo](https://github.com/anthropics/anthropic-quickstarts/tree/main/computer-use-demo)
-  validates the Xvfb, x11vnc, noVNC, scrot, and xdotool combination. Relay adds
+  validates the Xvfb, x11vnc, noVNC, scrot, and xdotool combination. VirDes adds
   explicit leases, human preemption, accessibility grounding, and persistence.
 - [Cua](https://github.com/trycua/cua) informed the hybrid screenshot,
   accessibility, and action abstraction.

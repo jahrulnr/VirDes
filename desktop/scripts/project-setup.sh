@@ -5,20 +5,22 @@ set -eu
 # mount before any desktop process starts. Account records are rewritten in
 # place so no file under the mount is ever chowned; usermod is deliberately
 # not used because it can traverse the home directory.
-if [ "${RELAY_PROJECT_MOUNT:-false}" != "true" ]; then
-  exit 0
-fi
+case "${VIRDES_PROJECT_MOUNT:-false}" in
+  true|write) virdes_project_access=w ;;
+  read) virdes_project_access=r ;;
+  *) exit 0 ;;
+esac
 
-relay_project_uid=${RELAY_DESKTOP_UID:-1000}
-relay_project_gid=${RELAY_DESKTOP_GID:-1000}
+virdes_project_uid=${VIRDES_DESKTOP_UID:-1000}
+virdes_project_gid=${VIRDES_DESKTOP_GID:-1000}
 
 # Strict decimal ID: digits only, no leading zeroes except single digits,
 # range 1..4294967294. awk compares numerically as doubles, so oversized
 # inputs cannot wrap into a valid-looking value the way shell arithmetic can.
-relay_id_valid() {
-  RELAY_CHECK_ID="$1" awk '
+virdes_id_valid() {
+  VIRDES_CHECK_ID="$1" awk '
     BEGIN {
-      id = ENVIRON["RELAY_CHECK_ID"]
+      id = ENVIRON["VIRDES_CHECK_ID"]
       if (id !~ /^[0-9]+$/) exit 1
       if (length(id) > 1 && substr(id, 1, 1) == "0") exit 1
       n = id + 0
@@ -26,41 +28,45 @@ relay_id_valid() {
       exit 0
     }'
 }
-if ! relay_id_valid "$relay_project_uid" || ! relay_id_valid "$relay_project_gid"; then
-  echo "Relay: invalid desktop UID or GID" >&2
+if ! virdes_id_valid "$virdes_project_uid" || ! virdes_id_valid "$virdes_project_gid"; then
+  echo "VirDes: invalid desktop UID or GID" >&2
   exit 1
 fi
 
-relay_desktop_uid=$(awk -F: '$1 == "desktop" { print $3; exit }' /etc/passwd)
-relay_desktop_gid=$(awk -F: '$1 == "desktop" { print $3; exit }' /etc/group)
+virdes_desktop_uid=$(awk -F: '$1 == "desktop" { print $3; exit }' /etc/passwd)
+virdes_desktop_gid=$(awk -F: '$1 == "desktop" { print $3; exit }' /etc/group)
 
 # UID conflicts are checked only against other passwd UIDs and GID conflicts
 # only against other group GIDs; the desktop identity's own current IDs stay
 # allowed, and an ID used solely in the other namespace does not conflict.
-relay_uid_conflict() {
+virdes_uid_conflict() {
   awk -F: -v id="$1" '$3 == id && $1 != "desktop" { found = 1 } END { exit(found ? 0 : 1) }' /etc/passwd
 }
-relay_gid_conflict() {
+virdes_gid_conflict() {
   awk -F: -v id="$1" '$3 == id && $1 != "desktop" { found = 1 } END { exit(found ? 0 : 1) }' /etc/group
 }
-if relay_uid_conflict "$relay_project_uid" || relay_gid_conflict "$relay_project_gid"; then
-  echo "Relay: desktop UID or GID conflicts with an existing account or group" >&2
+if virdes_uid_conflict "$virdes_project_uid" || virdes_gid_conflict "$virdes_project_gid"; then
+  echo "VirDes: desktop UID or GID conflicts with an existing account or group" >&2
   exit 1
 fi
 
-if [ "$relay_project_uid" != "$relay_desktop_uid" ] || [ "$relay_project_gid" != "$relay_desktop_gid" ]; then
-  awk -F: -v u="$relay_project_uid" -v g="$relay_project_gid" 'BEGIN { OFS = ":" } $1 == "desktop" { $3 = u; $4 = g } { print }' /etc/passwd > /etc/passwd.relay \
-    && cat /etc/passwd.relay > /etc/passwd && rm -f /etc/passwd.relay
-  awk -F: -v g="$relay_project_gid" 'BEGIN { OFS = ":" } $1 == "desktop" { $3 = g } { print }' /etc/group > /etc/group.relay \
-    && cat /etc/group.relay > /etc/group && rm -f /etc/group.relay
+if [ "$virdes_project_uid" != "$virdes_desktop_uid" ] || [ "$virdes_project_gid" != "$virdes_desktop_gid" ]; then
+  awk -F: -v u="$virdes_project_uid" -v g="$virdes_project_gid" 'BEGIN { OFS = ":" } $1 == "desktop" { $3 = u; $4 = g } { print }' /etc/passwd > /etc/passwd.virdes \
+    && cat /etc/passwd.virdes > /etc/passwd && rm -f /etc/passwd.virdes
+  awk -F: -v g="$virdes_project_gid" 'BEGIN { OFS = ":" } $1 == "desktop" { $3 = g } { print }' /etc/group > /etc/group.virdes \
+    && cat /etc/group.virdes > /etc/group && rm -f /etc/group.virdes
 fi
 
-relay_project_root=/home/desktop/workspace/host-project
-if ! mountpoint -q "$relay_project_root" || \
-   ! runuser -u desktop -- sh -c 'test -w "$1"' relay-probe "$relay_project_root"; then
-  echo "Relay: project mount is missing or not writable by the desktop user" >&2
+virdes_project_root=/home/desktop/workspace/host-project
+if ! mountpoint -q "$virdes_project_root" || \
+   ! runuser -u desktop -- sh -c 'test "-$1" "$2"' virdes-probe "$virdes_project_access" "$virdes_project_root"; then
+  if [ "$virdes_project_access" = r ]; then
+    echo "VirDes: project mount is missing or not readable by the desktop user" >&2
+  else
+    echo "VirDes: project mount is missing or not writable by the desktop user" >&2
+  fi
   exit 1
 fi
 
-unset relay_project_uid relay_project_gid relay_id_valid relay_desktop_uid relay_desktop_gid \
-  relay_uid_conflict relay_gid_conflict relay_project_root
+unset virdes_project_uid virdes_project_gid virdes_id_valid virdes_desktop_uid virdes_desktop_gid \
+  virdes_uid_conflict virdes_gid_conflict virdes_project_root virdes_project_access

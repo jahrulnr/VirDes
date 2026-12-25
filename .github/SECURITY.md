@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Relay is currently an early reference implementation. Security fixes are applied
+VirDes is currently an early reference implementation. Security fixes are applied
 to the latest commit on the default branch; there are no supported release lines
 yet.
 

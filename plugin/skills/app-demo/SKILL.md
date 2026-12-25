@@ -1,6 +1,6 @@
 ---
 name: app-demo
-description: Make a demo, showcase, or walkthrough video of an app by recording it in the Relay virtual desktop. Use when the user asks for a video, screen recording, or visual demo of an app, website, or feature, or wants to show finished work to someone. Covers the story, the demo data, the take, and the check before delivery. Not for a single screenshot, and not for editing a video that already exists.
+description: Make a demo, showcase, or walkthrough video of an app by recording it in the VirDes virtual desktop. Use when the user asks for a video, screen recording, or visual demo of an app, website, or feature, or wants to show finished work to someone. Covers the story, the demo data, the take, and the check before delivery. Not for a single screenshot, and not for editing a video that already exists.
 ---
 
 # App demo
@@ -80,8 +80,8 @@ framing is wrong, a calmer take fixes it: fewer clicks, closer together.
 ## 6. Deliver
 
 Copy the video to `~/artifacts/<project>/<name>.mp4`. If you work from outside the
-desktop, also download it from its `downloadPath` on the address of the MCP server, with
-the same bearer token. Give the user the file, its length, one line for each beat, and
+desktop, also download it from its `downloadPath`: with `desktop_manage` and `download` when
+you have that tool, otherwise from the address of the MCP server with the same bearer token. Give the user the file, its length, one line for each beat, and
 anything that was staged or does not work yet.
 
 When the user wants a title, captions, an intro, or a series of videos from data, read

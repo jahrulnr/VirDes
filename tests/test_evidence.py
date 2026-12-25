@@ -29,7 +29,7 @@ class EvidenceStoreTests(unittest.TestCase):
         )
 
     def video(self, second, size=10):
-        return self._file(self.recordings / f"relay-20261225-0000{second:02d}.mp4", second, size)
+        return self._file(self.recordings / f"virdes-20261225-0000{second:02d}.mp4", second, size)
 
     def shot(self, name, second, size=10):
         return self._file(self.screenshots / name, second, size)
@@ -50,7 +50,7 @@ class EvidenceStoreTests(unittest.TestCase):
         listing = self.store().list()
         self.assertEqual(
             [entry["name"] for entry in listing["files"]],
-            ["relay-20261225-000003.mp4", "login.png", "relay-20261225-000001.mp4"],
+            ["virdes-20261225-000003.mp4", "login.png", "virdes-20261225-000001.mp4"],
         )
         self.assertEqual(
             listing["files"][1],
@@ -69,7 +69,7 @@ class EvidenceStoreTests(unittest.TestCase):
         self.assertEqual(self.store().list()["files"], [])
 
     def test_raw_captures_links_and_other_files_stay_out(self):
-        (self.recordings / ".relay-20261225-000001.source.mp4").write_bytes(b"raw")
+        (self.recordings / ".virdes-20261225-000001.source.mp4").write_bytes(b"raw")
         (self.recordings / "notes.txt").write_bytes(b"x")
         secret = self.recordings.parent / "secret"
         secret.write_bytes(b"x")
@@ -94,10 +94,10 @@ class EvidenceStoreTests(unittest.TestCase):
             self.video(second)
         self.shot("old.png", 0)
         store = self.store(max_bytes=30)
-        self.assertEqual(store.prune(), ["relay-20261225-000001.mp4", "relay-20261225-000002.mp4"])
+        self.assertEqual(store.prune(), ["virdes-20261225-000001.mp4", "virdes-20261225-000002.mp4"])
         self.assertEqual(
             self.names(store),
-            ["relay-20261225-000004.mp4", "relay-20261225-000003.mp4", "old.png"],
+            ["virdes-20261225-000004.mp4", "virdes-20261225-000003.mp4", "old.png"],
         )
 
     def test_prune_keeps_the_newest_and_the_busy_recording(self):
@@ -105,7 +105,7 @@ class EvidenceStoreTests(unittest.TestCase):
         self.video(2)
         self.video(3)
         store = self.store(max_bytes=1)
-        self.assertEqual(store.prune(busy=busy), ["relay-20261225-000002.mp4"])
+        self.assertEqual(store.prune(busy=busy), ["virdes-20261225-000002.mp4"])
 
     def test_no_limit_removes_nothing(self):
         self.video(1, size=5000)
@@ -124,7 +124,7 @@ class EvidenceStoreTests(unittest.TestCase):
     def test_no_ticket_for_unknown_or_unsafe_names(self):
         (self.recordings.parent / "outside.png").write_bytes(b"x")
         store = self.store()
-        for name in ("missing.png", "../outside.png", "relay-1.mp4", "", ".relay-20261225-000001.source.mp4"):
+        for name in ("missing.png", "../outside.png", "virdes-1.mp4", "", ".virdes-20261225-000001.source.mp4"):
             self.assertIsNone(store.ticket(name), name)
 
 
@@ -132,7 +132,7 @@ class LimitTests(unittest.TestCase):
     def test_limit_from_the_environment(self):
         default = DEFAULT_LIMIT_MB * 1024 * 1024
         for raw, expected in (("", default), ("0", 0), ("10", 10 * 1024 * 1024), ("lots", default), ("-1", default)):
-            self.assertEqual(limit_bytes({"RELAY_EVIDENCE_MAX_MB": raw}), expected, raw)
+            self.assertEqual(limit_bytes({"VIRDES_EVIDENCE_MAX_MB": raw}), expected, raw)
 
 
 class ByteRangeTests(unittest.TestCase):

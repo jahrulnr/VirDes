@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the deterministic part of a short Computer Relay showcase.
+"""Run the deterministic part of a short Computer VirDes showcase.
 
 The helper talks to the stateless Streamable HTTP MCP endpoint. It intentionally
 stops after submitting the visible task: an agent can then inspect the real
@@ -166,9 +166,9 @@ def _runtime_state(client: MCPClient) -> dict[str, Any]:
     try:
         state = json.loads(_text_content(result))
     except json.JSONDecodeError as exc:
-        raise MCPError("relay returned invalid runtime status") from exc
+        raise MCPError("virdes returned invalid runtime status") from exc
     if not isinstance(state, dict):
-        raise MCPError("relay runtime status was not an object")
+        raise MCPError("virdes runtime status was not an object")
     owner = state.get("control", {}).get("owner")
     if owner not in (None, "none"):
         raise MCPError("a human currently controls the desktop")
@@ -208,7 +208,7 @@ def run_showcase(
         "status": "submitted",
         "chunks": len(chunks),
         "recording_started": started,
-        "next": "observe the result with Computer Relay, then save or discard the recording",
+        "next": "observe the result with Computer VirDes, then save or discard the recording",
     }
 
 
@@ -216,8 +216,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--url",
-        default=os.environ.get("RELAY_MCP_URL", "http://127.0.0.1:8091/mcp"),
-        help="MCP Streamable HTTP endpoint (default: RELAY_MCP_URL or external relay endpoint)",
+        default=os.environ.get("VIRDES_MCP_URL", "http://127.0.0.1:8091/mcp"),
+        help="MCP Streamable HTTP endpoint (default: VIRDES_MCP_URL or external virdes endpoint)",
     )
     parser.add_argument(
         "--token-env",

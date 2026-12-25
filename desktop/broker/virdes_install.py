@@ -20,7 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-HELP = """usage: relay-install [--project] NAME [NAME ...]
+HELP = """usage: virdes-install [--project] NAME [NAME ...]
 
 Install languages, developer tools, and system packages. No sudo, no approval.
 
@@ -34,7 +34,7 @@ Install languages, developer tools, and system packages. No sudo, no approval.
               `mise install` restores them in a clean desktop
 """
 
-DEFAULT_SOCKET = "/run/relay-install/installer.sock"
+DEFAULT_SOCKET = "/run/virdes-install/installer.sock"
 LOG_LIMIT_BYTES = 5 * 1024 * 1024
 REPORT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+/:@-]{0,127}$")
 
@@ -52,11 +52,11 @@ class BrokerError(Exception):
 
 
 def socket_path() -> str:
-    return os.environ.get("RELAY_INSTALL_SOCKET", DEFAULT_SOCKET)
+    return os.environ.get("VIRDES_INSTALL_SOCKET", DEFAULT_SOCKET)
 
 
 def install_log_dir() -> Path:
-    return Path(os.environ.get("RELAY_INSTALL_LOG_DIR", "/var/log/relay-install"))
+    return Path(os.environ.get("VIRDES_INSTALL_LOG_DIR", "/var/log/virdes-install"))
 
 
 def broker_log_path() -> Path:
@@ -161,7 +161,7 @@ def mise_registry_has(name: str, home: Path) -> bool:
 
 @contextlib.contextmanager
 def install_lock(home: Path):
-    path = home / ".local" / "state" / "relay-install" / "lock"
+    path = home / ".local" / "state" / "virdes-install" / "lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -310,14 +310,14 @@ def print_unknown_names(entries: list[dict], home: Path) -> None:
     for entry in entries:
         name = str(entry.get("name", ""))
         print(
-            f'relay-install: no package, language, or tool named "{name}"',
+            f'virdes-install: no package, language, or tool named "{name}"',
             file=sys.stderr,
         )
         matches = close_matches([entry], pool)
         if matches:
             print(f"  close matches: {', '.join(matches)}", file=sys.stderr)
             print(
-                "  next: run relay-install with one of these, or find an "
+                "  next: run virdes-install with one of these, or find an "
                 "extra repository with: extrepo search WORD",
                 file=sys.stderr,
             )
@@ -329,7 +329,7 @@ def print_unknown_names(entries: list[dict], home: Path) -> None:
 
 
 def fail_step(display: str, reason: str, log: Path) -> int:
-    print(f"relay-install: {display} failed: {reason}", file=sys.stderr)
+    print(f"virdes-install: {display} failed: {reason}", file=sys.stderr)
     print(f"log: {log}", file=sys.stderr)
     return 1
 
@@ -496,7 +496,7 @@ def run(
         home, mountinfo or DEFAULT_MOUNTINFO
     ):
         print(
-            "relay-install: this is a mounted host project; ask the user "
+            "virdes-install: this is a mounted host project; ask the user "
             "before adding a version file.",
             file=sys.stderr,
         )
@@ -533,7 +533,7 @@ def run(
             result = broker_request({"action": "install", "plan": {"kind": "repo", "name": repo}})
         except BrokerError as error:
             if error.code == "UNAVAILABLE":
-                print("relay-install: the install service is not running.", file=sys.stderr)
+                print("virdes-install: the install service is not running.", file=sys.stderr)
                 return 1
             return fail_step(f"repo:{repo}", error.message, broker_log_path())
         note_log(result.get("log"))
@@ -552,7 +552,7 @@ def run(
             )
         except BrokerError as error:
             if error.code == "UNAVAILABLE":
-                print("relay-install: the install service is not running.", file=sys.stderr)
+                print("virdes-install: the install service is not running.", file=sys.stderr)
                 return 1
             if error.code == "UnknownPackageError" and error.unknown:
                 movable: list[str] = []
@@ -589,7 +589,7 @@ def run(
             result = broker_request({"action": "install", "plan": {"kind": "deb", "path": display}})
         except BrokerError as error:
             if error.code == "UNAVAILABLE":
-                print("relay-install: the install service is not running.", file=sys.stderr)
+                print("virdes-install: the install service is not running.", file=sys.stderr)
                 return 1
             return fail_step(display, error.message, broker_log_path())
         note_log(result.get("log"))
@@ -625,9 +625,9 @@ def main() -> int:
         return run(argv)
     except BrokerError as error:
         if error.code == "UNAVAILABLE":
-            print("relay-install: the install service is not running.", file=sys.stderr)
+            print("virdes-install: the install service is not running.", file=sys.stderr)
         else:
-            print(f"relay-install: {error.message}", file=sys.stderr)
+            print(f"virdes-install: {error.message}", file=sys.stderr)
         return 1
 
 

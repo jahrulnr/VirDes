@@ -157,7 +157,7 @@ class RunEnvTests(unittest.TestCase):
             "GOCACHE": "/home/desktop/.cache/go-build",
             "GOMODCACHE": "/home/desktop/.cache/go-mod",
             "PLAYWRIGHT_BROWSERS_PATH": "/home/desktop/.cache/ms-playwright",
-            "RELAY_MCP_TOKEN": "secret-token",
+            "VIRDES_MCP_TOKEN": "secret-token",
             "CONTROL_TOKEN": "secret-control",
         },
     )
@@ -183,7 +183,7 @@ class RunEnvTests(unittest.TestCase):
             "PLAYWRIGHT_BROWSERS_PATH": "/home/desktop/.cache/ms-playwright",
         }.items():
             self.assertEqual(env[variable], value)
-        self.assertNotIn("RELAY_MCP_TOKEN", env)
+        self.assertNotIn("VIRDES_MCP_TOKEN", env)
         self.assertNotIn("CONTROL_TOKEN", env)
         self.assertEqual(env["HOME"], "/home/desktop")
         self.assertEqual(env["USER"], "desktop")

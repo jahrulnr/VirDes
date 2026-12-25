@@ -22,7 +22,7 @@ def main(
     argv: list[str] | None = None, installer: SystemInstaller | None = None
 ) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--manifest", default="/var/lib/relay/install-manifest.json")
+    parser.add_argument("--manifest", default="/var/lib/virdes/install-manifest.json")
     parser.add_argument("--home", default="/home/desktop")
     args = parser.parse_args(argv)
     home = Path(args.home)

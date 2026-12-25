@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
 func TestFormatOutlineRendersWindowsElementsAndQuoting(t *testing.T) {
@@ -72,7 +72,7 @@ func TestFormatOutlineEmptyAndTruncated(t *testing.T) {
 }
 
 func TestUIInspectReturnsOutlineThenScreenshot(t *testing.T) {
-	backend := &fakeRelay{
+	backend := &fakeVirDes{
 		controlState:    []byte(display),
 		png:             []byte("png"),
 		observeDocument: []byte(`{"snapshot":412,"windows":[],"truncated":false}`),
@@ -95,7 +95,7 @@ func TestUIInspectReturnsOutlineThenScreenshot(t *testing.T) {
 }
 
 func TestUIInspectWithoutScreenshot(t *testing.T) {
-	backend := &fakeRelay{controlState: []byte(display)}
+	backend := &fakeVirDes{controlState: []byte(display)}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.UIInspect(context.Background(), "", false)
@@ -108,7 +108,7 @@ func TestUIInspectWithoutScreenshot(t *testing.T) {
 }
 
 func TestUIInspectSaysWhenScreenshotFails(t *testing.T) {
-	backend := &fakeRelay{controlState: []byte(display), pngErr: errors.New("no display")}
+	backend := &fakeVirDes{controlState: []byte(display), pngErr: errors.New("no display")}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.UIInspect(context.Background(), "", true)
@@ -124,13 +124,13 @@ func TestUIInspectSaysWhenScreenshotFails(t *testing.T) {
 }
 
 func TestUIInspectPropagatesObserveAndDisplayErrors(t *testing.T) {
-	backend := &fakeRelay{controlState: []byte(display), observeErr: errors.New("boom")}
+	backend := &fakeVirDes{controlState: []byte(display), observeErr: errors.New("boom")}
 	service := NewService(backend, "test-agent")
 	if _, err := service.UIInspect(context.Background(), "", true); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("observe error = %v", err)
 	}
 
-	backend = &fakeRelay{controlState: []byte(`{"status":"ok"}`)}
+	backend = &fakeVirDes{controlState: []byte(`{"status":"ok"}`)}
 	service = NewService(backend, "test-agent")
 	if _, err := service.UIInspect(context.Background(), "", true); err == nil {
 		t.Fatal("missing display size must fail")
@@ -138,7 +138,7 @@ func TestUIInspectPropagatesObserveAndDisplayErrors(t *testing.T) {
 }
 
 func TestClickWithRefUsesResolvedPointAndNamesElement(t *testing.T) {
-	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
+	backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 0, Y: 0}}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{Action: "left_click", Ref: "s412e1"})
@@ -151,7 +151,7 @@ func TestClickWithRefUsesResolvedPointAndNamesElement(t *testing.T) {
 	if len(backend.resolveRefs) != 1 || backend.resolveRefs[0] != "s412e1" {
 		t.Fatalf("resolve refs = %v", backend.resolveRefs)
 	}
-	var lastMove *relay.Action
+	var lastMove *virdes.Action
 	for i := range backend.actions {
 		if backend.actions[i].Type == "move" {
 			lastMove = &backend.actions[i]
@@ -181,7 +181,7 @@ func TestRefActionsCoverPointerSurface(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
+			backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 0, Y: 0}}
 			service := NewService(backend, "test-agent")
 			result, err := service.Execute(context.Background(), tc.in)
 			if err != nil {
@@ -198,7 +198,7 @@ func TestRefActionsCoverPointerSurface(t *testing.T) {
 }
 
 func TestDragAcceptsStartRefAndRef(t *testing.T) {
-	backend := &fakeRelay{cursor: relay.CursorPosition{X: 0, Y: 0}}
+	backend := &fakeVirDes{cursor: virdes.CursorPosition{X: 0, Y: 0}}
 	service := NewService(backend, "test-agent")
 
 	result, err := service.Execute(context.Background(), Input{
@@ -219,9 +219,9 @@ func TestDragAcceptsStartRefAndRef(t *testing.T) {
 }
 
 func TestTypeWithRefClicksElementThenTypes(t *testing.T) {
-	backend := &fakeRelay{
-		cursor:         relay.CursorPosition{X: 0, Y: 0},
-		resolveElement: relay.UIElement{Ref: "s412e7", Role: "entry", Name: "Name", X: 100, Y: 200},
+	backend := &fakeVirDes{
+		cursor:         virdes.CursorPosition{X: 0, Y: 0},
+		resolveElement: virdes.UIElement{Ref: "s412e7", Role: "entry", Name: "Name", X: 100, Y: 200},
 	}
 	service := NewService(backend, "test-agent")
 
@@ -255,9 +255,9 @@ func TestTypeWithRefClicksElementThenTypes(t *testing.T) {
 }
 
 func TestMovedElementIsReported(t *testing.T) {
-	backend := &fakeRelay{
-		cursor: relay.CursorPosition{X: 0, Y: 0},
-		resolveElement: relay.UIElement{
+	backend := &fakeVirDes{
+		cursor: virdes.CursorPosition{X: 0, Y: 0},
+		resolveElement: virdes.UIElement{
 			Ref: "s412e1", Role: "push button", Name: "Save", X: 430, Y: 325, Moved: true,
 		},
 	}
@@ -281,7 +281,7 @@ func TestRefAndCoordinateTogetherAreRefused(t *testing.T) {
 		{Action: "type", Text: "x", Coordinate: []int{1, 2}, Ref: "s412e1"},
 		{Action: "left_click_drag", StartCoordinate: []int{1, 2}, StartRef: "s412e1", Coordinate: []int{3, 4}, Ref: "s412e2"},
 	} {
-		backend := &fakeRelay{}
+		backend := &fakeVirDes{}
 		service := NewService(backend, "test-agent")
 		_, err := service.Execute(context.Background(), in)
 		if err == nil || !strings.Contains(err.Error(), "pass coordinate or ref, not both") {
@@ -302,7 +302,7 @@ func TestStartRefOnlyWorksForDrag(t *testing.T) {
 		if action == "scroll" {
 			in.ScrollDirection, in.ScrollAmount = "down", 1
 		}
-		backend := &fakeRelay{}
+		backend := &fakeVirDes{}
 		service := NewService(backend, "test-agent")
 		_, err := service.Execute(context.Background(), in)
 		if err == nil || !strings.Contains(err.Error(), action+" does not take a ") {
@@ -323,7 +323,7 @@ func TestRefOnNonPointerActionIsRefused(t *testing.T) {
 		{Action: "screenshot", Ref: "s412e1"},
 		{Action: "cursor_position", Ref: "s412e1"},
 	} {
-		backend := &fakeRelay{}
+		backend := &fakeVirDes{}
 		service := NewService(backend, "test-agent")
 		_, err := service.Execute(context.Background(), in)
 		if err == nil || !strings.Contains(err.Error(), in.Action+" does not take a ") {
@@ -336,7 +336,7 @@ func TestRefOnNonPointerActionIsRefused(t *testing.T) {
 }
 
 func TestResolveErrorPropagatesBeforeAnyInput(t *testing.T) {
-	backend := &fakeRelay{
+	backend := &fakeVirDes{
 		resolveErr: errors.New(`"s412e99" is not in the last observation. Call ui_inspect and use a ref from its answer.`),
 	}
 	service := NewService(backend, "test-agent")

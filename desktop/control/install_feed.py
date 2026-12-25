@@ -78,7 +78,7 @@ def start(socket_path: str, events, **kwargs) -> threading.Thread:
         target=run,
         args=(socket_path, events),
         kwargs=kwargs,
-        name="relay-install-feed",
+        name="virdes-install-feed",
         daemon=True,
     )
     thread.start()

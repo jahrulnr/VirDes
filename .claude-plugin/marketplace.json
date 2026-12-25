@@ -1,12 +1,12 @@
 {
-  "name": "relay",
+  "name": "virdes",
   "owner": { "name": "Jahrulnr" },
-  "description": "Relay, a Linux desktop that an agent works in while a human watches",
+  "description": "VirDes, a Linux desktop that an agent works in while a human watches",
   "plugins": [
     {
-      "name": "relay-desktop",
+      "name": "virdes",
       "source": "./plugin",
-      "description": "Tools and working rules for the Relay virtual desktop"
+      "description": "Tools and working rules for the VirDes virtual desktop"
     }
   ]
 }

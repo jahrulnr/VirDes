@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
 const (
@@ -29,25 +29,25 @@ var batchActions = []string{
 	"left_click_drag", "left_mouse_down", "left_mouse_up", "type", "key", "hold_key", "scroll", "wait",
 }
 
-// batchRelay keeps one lease for a whole batch: only the first input claims
+// batchVirDes keeps one lease for a whole batch: only the first input claims
 // it. A human who takes control and hands it back between two actions would
 // otherwise go unnoticed, and the rest of the batch would hit a changed screen.
-type batchRelay struct {
-	Relay
+type batchVirDes struct {
+	VirDes
 	claimed    bool
 	buttonDown bool
 }
 
-func (r *batchRelay) Apply(ctx context.Context, agentID string, actions []relay.Action) error {
+func (r *batchVirDes) Apply(ctx context.Context, agentID string, actions []virdes.Action) error {
 	for _, action := range actions {
 		if action.Type == "button" {
 			r.buttonDown = action.State == "down"
 		}
 	}
 	if r.claimed {
-		return r.Relay.Continue(ctx, agentID, actions)
+		return r.VirDes.Continue(ctx, agentID, actions)
 	}
-	if err := r.Relay.Apply(ctx, agentID, actions); err != nil {
+	if err := r.VirDes.Apply(ctx, agentID, actions); err != nil {
 		return err
 	}
 	r.claimed = true
@@ -64,7 +64,7 @@ func (s *Service) executeBatch(ctx context.Context, input Input) (Result, error)
 	if settle < 0 || settle > maxSettleMS {
 		return Result{}, fmt.Errorf("settle_ms must be between 0 and %d", maxSettleMS)
 	}
-	pace, err := s.relay.Pace(ctx)
+	pace, err := s.virdes.Pace(ctx)
 	if err != nil {
 		return Result{}, err
 	}
@@ -72,8 +72,8 @@ func (s *Service) executeBatch(ctx context.Context, input Input) (Result, error)
 		return Result{}, err
 	}
 
-	batch := &batchRelay{Relay: s.relay}
-	runner := &Service{relay: batch, agentID: s.agentID, pace: pace}
+	batch := &batchVirDes{VirDes: s.virdes}
+	runner := &Service{virdes: batch, agentID: s.agentID, pace: pace}
 	runCtx, cancel := context.WithTimeout(ctx, maxBatchRun)
 	defer cancel()
 	total := len(input.Actions)
@@ -87,12 +87,12 @@ func (s *Service) executeBatch(ctx context.Context, input Input) (Result, error)
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
 		}
-		var apiErr *relay.APIError
+		var apiErr *virdes.APIError
 		preempted := errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict
 		if batch.buttonDown && !preempted {
 			// The desktop releases what a failed input held, but not a button
 			// from an earlier action of this batch.
-			_ = batch.Apply(ctx, s.agentID, []relay.Action{{Type: "button", Button: "left", State: "up"}})
+			_ = batch.Apply(ctx, s.agentID, []virdes.Action{{Type: "button", Button: "left", State: "up"}})
 		}
 		var text strings.Builder
 		switch {
@@ -111,7 +111,7 @@ func (s *Service) executeBatch(ctx context.Context, input Input) (Result, error)
 		}
 		failed := Result{Text: text.String(), Failed: true}
 		if input.wantsScreenshot() && !preempted {
-			if png, err := s.relay.Screenshot(ctx); err == nil {
+			if png, err := s.virdes.Screenshot(ctx); err == nil {
 				failed.Image, failed.MIMEType = png, "image/png"
 			}
 		}
@@ -130,7 +130,7 @@ func (s *Service) executeBatch(ctx context.Context, input Input) (Result, error)
 		case <-time.After(time.Duration(settle) * time.Millisecond):
 		}
 	}
-	png, err := s.relay.Screenshot(ctx)
+	png, err := s.virdes.Screenshot(ctx)
 	if err != nil {
 		result.Text += fmt.Sprintf("\nAll actions ran, but the screenshot failed: %v.", err)
 		return result, nil
@@ -153,26 +153,26 @@ func (i Input) hasActionFields() bool {
 
 // checkBatch refuses the whole batch before anything runs. It plays the actions
 // against a rehearsal desktop, so the rules are those of the real run.
-func (s *Service) checkBatch(ctx context.Context, input Input, settle int, pace relay.Pace) error {
+func (s *Service) checkBatch(ctx context.Context, input Input, settle int, pace virdes.Pace) error {
 	if input.hasActionFields() {
 		return errors.New("pass either action or actions, not both; put coordinate, text, key, and the like inside each item of actions")
 	}
 	if len(input.Actions) > maxBatchActions {
 		return fmt.Errorf("actions must contain between 1 and %d items", maxBatchActions)
 	}
-	state, err := s.relay.ControlState(ctx)
+	state, err := s.virdes.ControlState(ctx)
 	if err != nil {
 		return err
 	}
-	cursor, err := s.relay.Cursor(ctx)
+	cursor, err := s.virdes.Cursor(ctx)
 	if err != nil {
 		return err
 	}
-	desktop := &rehearsal{cursor: cursor, live: s.relay}
+	desktop := &rehearsal{cursor: cursor, live: s.virdes}
 	if desktop.width, desktop.height, err = displaySize(state); err != nil {
 		return err
 	}
-	runner := &Service{relay: desktop, agentID: s.agentID, pace: pace}
+	runner := &Service{virdes: desktop, agentID: s.agentID, pace: pace}
 	for index, action := range input.Actions {
 		err := batchable(action)
 		if err == nil {
@@ -204,25 +204,25 @@ func batchable(input Input) error {
 // desktop, so one stale ref stops the list before anything runs; the real run
 // resolves every ref again when it gets there.
 type rehearsal struct {
-	Relay               // nil: a batch action never needs more than Apply, Cursor, and ResolveUI
-	live          Relay // only ResolveUI is used, for real ref validation
-	cursor        relay.CursorPosition
+	VirDes               // nil: a batch action never needs more than Apply, Cursor, and ResolveUI
+	live          VirDes // only ResolveUI is used, for real ref validation
+	cursor        virdes.CursorPosition
 	width, height int
 	elapsed       time.Duration
 }
 
-func (r *rehearsal) ResolveUI(ctx context.Context, ref string) (relay.UIElement, error) {
+func (r *rehearsal) ResolveUI(ctx context.Context, ref string) (virdes.UIElement, error) {
 	return r.live.ResolveUI(ctx, ref)
 }
 
 // Measured cost of one xdotool process, rounded up.
 const inputOverhead = 20 * time.Millisecond
 
-func (r *rehearsal) Cursor(context.Context) (relay.CursorPosition, error) {
+func (r *rehearsal) Cursor(context.Context) (virdes.CursorPosition, error) {
 	return r.cursor, nil
 }
 
-func (r *rehearsal) Apply(_ context.Context, _ string, actions []relay.Action) error {
+func (r *rehearsal) Apply(_ context.Context, _ string, actions []virdes.Action) error {
 	for _, action := range actions {
 		r.elapsed += inputOverhead + time.Duration(action.DurationMS)*time.Millisecond +
 			time.Duration(utf8.RuneCountInString(action.Text)*action.DelayMS)*time.Millisecond

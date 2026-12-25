@@ -5,33 +5,33 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
-RUNTIME=${RELAY_NATIVE_RUNTIME:-/tmp/relay-native}
-DISPLAY_NUM=${RELAY_NATIVE_DISPLAY:-99}
+RUNTIME=${VIRDES_NATIVE_RUNTIME:-/tmp/virdes-native}
+DISPLAY_NUM=${VIRDES_NATIVE_DISPLAY:-99}
 export DISPLAY=":${DISPLAY_NUM}"
 export WIDTH=${WIDTH:-1440}
 export HEIGHT=${HEIGHT:-900}
-export RELAY_NATIVE=1
-export RELAY_DESKTOP_USER=${RELAY_DESKTOP_USER:-$(id -un)}
-export RELAY_DESKTOP_HOME=${RELAY_DESKTOP_HOME:-${HOME:-/tmp}}
-export RELAY_RECORDING_DIR=${RELAY_RECORDING_DIR:-$RUNTIME/recordings}
-export RELAY_SCREENSHOT_DIR=${RELAY_SCREENSHOT_DIR:-$RUNTIME/screenshots}
-export RELAY_TMUX_SOCKET_DIR=${RELAY_TMUX_SOCKET_DIR:-$RUNTIME/tmux}
+export VIRDES_NATIVE=1
+export VIRDES_DESKTOP_USER=${VIRDES_DESKTOP_USER:-$(id -un)}
+export VIRDES_DESKTOP_HOME=${VIRDES_DESKTOP_HOME:-${HOME:-/tmp}}
+export VIRDES_RECORDING_DIR=${VIRDES_RECORDING_DIR:-$RUNTIME/recordings}
+export VIRDES_SCREENSHOT_DIR=${VIRDES_SCREENSHOT_DIR:-$RUNTIME/screenshots}
+export VIRDES_TMUX_SOCKET_DIR=${VIRDES_TMUX_SOCKET_DIR:-$RUNTIME/tmux}
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-$RUNTIME/xdg}
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
 export VNC_PASSWORD=${VNC_PASSWORD:-testtest}
 export CONTROL_TOKEN=${CONTROL_TOKEN:-test-control-token}
 export MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:-test-mcp-auth-token-change-me}
 
-HTTP_PORT=${RELAY_HTTP_PORT:-8080}
-CONTROL_PORT=${RELAY_CONTROL_PORT:-8000}
-MCP_PORT=${RELAY_MCP_PORT:-8090}
-VNC_PORT=${RELAY_VNC_PORT:-5900}
-WEBSOCKIFY_PORT=${RELAY_WEBSOCKIFY_PORT:-6080}
+HTTP_PORT=${VIRDES_HTTP_PORT:-8080}
+CONTROL_PORT=${VIRDES_CONTROL_PORT:-8000}
+MCP_PORT=${VIRDES_MCP_PORT:-8090}
+VNC_PORT=${VIRDES_VNC_PORT:-5900}
+WEBSOCKIFY_PORT=${VIRDES_WEBSOCKIFY_PORT:-6080}
 LISTEN="127.0.0.1:${HTTP_PORT}"
 
 LOG_DIR=$RUNTIME/logs
 PID_DIR=$RUNTIME/pids
-NOVNC_ROOT=${RELAY_NOVNC_ROOT:-}
+NOVNC_ROOT=${VIRDES_NOVNC_ROOT:-}
 WEB_ROOT=$ROOT/web
 
 usage() {
@@ -125,7 +125,7 @@ detect_novnc() {
       return 0
     fi
   done
-  echo "noVNC core/rfb.js not found; install novnc or set RELAY_NOVNC_ROOT" >&2
+  echo "noVNC core/rfb.js not found; install novnc or set VIRDES_NOVNC_ROOT" >&2
   return 1
 }
 
@@ -155,7 +155,7 @@ cmd_stop() {
   pkill -f "Xvfb :${DISPLAY_NUM} " 2>/dev/null || true
   pkill -f "x11vnc .* -display :${DISPLAY_NUM} " 2>/dev/null || true
   pkill -f "python3 -m desktop.control.api" 2>/dev/null || true
-  pkill -f "$RUNTIME/bin/relay-computer-mcp" 2>/dev/null || true
+  pkill -f "$RUNTIME/bin/virdes-computer-mcp" 2>/dev/null || true
   pkill -f "nginx -c $RUNTIME/nginx.conf" 2>/dev/null || true
   pkill -f "websockify 127.0.0.1:${WEBSOCKIFY_PORT} " 2>/dev/null || true
   pkill -f "xfwm4 --display :${DISPLAY_NUM} " 2>/dev/null || true
@@ -177,8 +177,8 @@ cmd_start() {
   install_packages
   mkdir -p \
     "$RUNTIME" "$LOG_DIR" "$PID_DIR" "$XDG_RUNTIME_DIR" \
-    "$RELAY_RECORDING_DIR" "$RELAY_SCREENSHOT_DIR" "$RELAY_TMUX_SOCKET_DIR" \
-    "$RELAY_DESKTOP_HOME/Downloads" "$RUNTIME/run" \
+    "$VIRDES_RECORDING_DIR" "$VIRDES_SCREENSHOT_DIR" "$VIRDES_TMUX_SOCKET_DIR" \
+    "$VIRDES_DESKTOP_HOME/Downloads" "$RUNTIME/run" \
     "$LOG_DIR/nginx-body" "$LOG_DIR/nginx-proxy" \
     "$LOG_DIR/nginx-fastcgi" "$LOG_DIR/nginx-uwsgi" "$LOG_DIR/nginx-scgi"
   chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
@@ -225,16 +225,16 @@ cmd_start() {
       DISPLAY="$DISPLAY" \
       WIDTH="$WIDTH" \
       HEIGHT="$HEIGHT" \
-      RELAY_NATIVE=1 \
-      RELAY_EMBED_ORIGINS="${RELAY_EMBED_ORIGINS:-}" \
-      RELAY_PROFILE="${RELAY_PROFILE:-dev}" \
-      RELAY_TAKEOVER="${RELAY_TAKEOVER:-button}" \
-      RELAY_CONTROL_IDLE_SECONDS="${RELAY_CONTROL_IDLE_SECONDS:-}" \
-      RELAY_DESKTOP_USER="$RELAY_DESKTOP_USER" \
-      RELAY_DESKTOP_HOME="$RELAY_DESKTOP_HOME" \
-      RELAY_RECORDING_DIR="$RELAY_RECORDING_DIR" \
-      RELAY_SCREENSHOT_DIR="$RELAY_SCREENSHOT_DIR" \
-      RELAY_TMUX_SOCKET_DIR="$RELAY_TMUX_SOCKET_DIR" \
+      VIRDES_NATIVE=1 \
+      VIRDES_EMBED_ORIGINS="${VIRDES_EMBED_ORIGINS:-}" \
+      VIRDES_PROFILE="${VIRDES_PROFILE:-dev}" \
+      VIRDES_TAKEOVER="${VIRDES_TAKEOVER:-button}" \
+      VIRDES_CONTROL_IDLE_SECONDS="${VIRDES_CONTROL_IDLE_SECONDS:-}" \
+      VIRDES_DESKTOP_USER="$VIRDES_DESKTOP_USER" \
+      VIRDES_DESKTOP_HOME="$VIRDES_DESKTOP_HOME" \
+      VIRDES_RECORDING_DIR="$VIRDES_RECORDING_DIR" \
+      VIRDES_SCREENSHOT_DIR="$VIRDES_SCREENSHOT_DIR" \
+      VIRDES_TMUX_SOCKET_DIR="$VIRDES_TMUX_SOCKET_DIR" \
       XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
       PYTHONPATH="$ROOT" \
       python3 -m desktop.control.api \
@@ -248,7 +248,7 @@ cmd_start() {
         --accessibility-socket "$RUNTIME/run/a11y.sock"
   fi
 
-  mcp_bin=$RUNTIME/bin/relay-computer-mcp
+  mcp_bin=$RUNTIME/bin/virdes-computer-mcp
   mkdir -p "$RUNTIME/bin"
   if [ ! -x "$mcp_bin" ]; then
     echo "building computer-mcp"
@@ -256,12 +256,12 @@ cmd_start() {
   fi
   if ! running_pid computer-mcp >/dev/null; then
     start_bg computer-mcp env \
-      RELAY_BASE_URL="http://127.0.0.1:${CONTROL_PORT}" \
-      RELAY_OPERATOR_TOKEN="$CONTROL_TOKEN" \
-      RELAY_AGENT_ID=native-agent \
+      VIRDES_BASE_URL="http://127.0.0.1:${CONTROL_PORT}" \
+      VIRDES_OPERATOR_TOKEN="$CONTROL_TOKEN" \
+      VIRDES_AGENT_ID=native-agent \
       LISTEN_ADDR="127.0.0.1:${MCP_PORT}" \
-      RELAY_MCP_EXTERNAL_LISTEN="127.0.0.1:${RELAY_MCP_EXTERNAL_PORT:-8091}" \
-      RELAY_MCP_TOKEN="$MCP_AUTH_TOKEN" \
+      VIRDES_MCP_EXTERNAL_LISTEN="127.0.0.1:${VIRDES_MCP_EXTERNAL_PORT:-8091}" \
+      VIRDES_MCP_TOKEN="$MCP_AUTH_TOKEN" \
       "$mcp_bin"
   fi
 
@@ -272,16 +272,16 @@ cmd_start() {
 
   wait_http "http://127.0.0.1:${HTTP_PORT}/api/v1/health"
   wait_http "http://127.0.0.1:${MCP_PORT}/healthz"
-  echo "Relay native runtime is up on http://127.0.0.1:${HTTP_PORT} (DISPLAY=$DISPLAY)"
+  echo "VirDes native runtime is up on http://127.0.0.1:${HTTP_PORT} (DISPLAY=$DISPLAY)"
   echo "VNC password: $VNC_PASSWORD"
 }
 
 cmd_smoke() {
   cmd_start
-  RELAY_BASE_URL="http://127.0.0.1:${HTTP_PORT}" \
-  RELAY_TOKEN="$CONTROL_TOKEN" \
-  RELAY_HUMAN_TOKEN="$VNC_PASSWORD" \
-  RELAY_DISPLAY="$DISPLAY" \
+  VIRDES_BASE_URL="http://127.0.0.1:${HTTP_PORT}" \
+  VIRDES_TOKEN="$CONTROL_TOKEN" \
+  VIRDES_HUMAN_TOKEN="$VNC_PASSWORD" \
+  VIRDES_DISPLAY="$DISPLAY" \
     "$ROOT/tests/native-smoke.sh"
 }
 

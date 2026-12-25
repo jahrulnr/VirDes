@@ -7,9 +7,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/computer"
-	"github.com/relay-ai/desktop/computer-mcp/internal/mcpserver"
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/computer"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/mcpserver"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
 func healthz(w http.ResponseWriter, _ *http.Request) {
@@ -52,13 +52,13 @@ func server(addr string, handler http.Handler) *http.Server {
 }
 
 func main() {
-	baseURL := envOr("RELAY_BASE_URL", "http://127.0.0.1:8080")
-	operatorToken := os.Getenv("RELAY_OPERATOR_TOKEN")
-	client, err := relay.NewClient(baseURL, operatorToken, &http.Client{Timeout: 45 * time.Second})
+	baseURL := envOr("VIRDES_BASE_URL", "http://127.0.0.1:8080")
+	operatorToken := os.Getenv("VIRDES_OPERATOR_TOKEN")
+	client, err := virdes.NewClient(baseURL, operatorToken, &http.Client{Timeout: 45 * time.Second})
 	if err != nil {
 		log.Fatal(err)
 	}
-	agentID := envOr("RELAY_AGENT_ID", "mcp-agent")
+	agentID := envOr("VIRDES_AGENT_ID", "mcp-agent")
 	service := computer.NewService(client, agentID)
 
 	// The Playwright proxy admits Streamable HTTP traffic for the pinned
@@ -73,21 +73,21 @@ func main() {
 	)
 
 	healthServer := server(envOr("LISTEN_ADDR", "127.0.0.1:8090"), healthMux())
-	log.Printf("relay computer MCP health listener on %s", healthServer.Addr)
+	log.Printf("virdes computer MCP health listener on %s", healthServer.Addr)
 
 	// The bearer-token listener is the only MCP surface. It is how external
 	// agents reach the desktop; without it the container serves health only.
-	if external := os.Getenv("RELAY_MCP_EXTERNAL_LISTEN"); external != "" {
-		token := os.Getenv("RELAY_MCP_TOKEN")
+	if external := os.Getenv("VIRDES_MCP_EXTERNAL_LISTEN"); external != "" {
+		token := os.Getenv("VIRDES_MCP_TOKEN")
 		if len(token) < 16 {
-			log.Fatal("RELAY_MCP_EXTERNAL_LISTEN requires RELAY_MCP_TOKEN of at least 16 characters")
+			log.Fatal("VIRDES_MCP_EXTERNAL_LISTEN requires VIRDES_MCP_TOKEN of at least 16 characters")
 		}
 		evidence, err := mcpserver.NewEvidenceProxy(baseURL, operatorToken)
 		if err != nil {
 			log.Fatal(err)
 		}
 		externalServer := server(external, mcpMux(service, browser, evidence, token))
-		log.Printf("relay computer MCP listener on %s (bearer token required)", externalServer.Addr)
+		log.Printf("virdes computer MCP listener on %s (bearer token required)", externalServer.Addr)
 		go func() {
 			if err := externalServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				log.Fatal(err)

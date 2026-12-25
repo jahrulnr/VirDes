@@ -3,8 +3,8 @@
 # session launcher, the accessibility adapter wrapper, and the login-shell
 # profile drop-in so GUI apps, terminal shells, and package/tool caches all
 # land under the desktop home. Also puts the mise shims on PATH so language
-# tools installed by relay-install resolve in every shell. Never source this
-# for relayapi or root services.
+# tools installed by virdes-install resolve in every shell. Never source this
+# for virdesapi or root services.
 
 XDG_CACHE_HOME=/home/desktop/.cache
 TMPDIR=/home/desktop/.cache/tmp

@@ -10,6 +10,7 @@ import { setupPreviews } from "/previews.mjs";
 import { controlName, setupEmbed } from "/embed.mjs";
 import { setupProfile } from "/profile.mjs";
 import { setupTakeover } from "/takeover.mjs";
+import { signInWithTicket } from "/ticket.mjs";
 import {
   agentView,
   DEFAULT_IDLE_LIMIT_SECONDS,
@@ -109,7 +110,7 @@ function isTypingContext(target) {
 
 function updatePageTitle(owner) {
   if (agentAsks) {
-    document.title = "Relay Desktop · The agent asks for your help";
+    document.title = "VirDes · The agent asks for your help";
     return;
   }
   const suffix = ({
@@ -118,7 +119,7 @@ function updatePageTitle(owner) {
     human: "Another viewer",
     none: "Observer",
   })[owner] || "Observer";
-  document.title = `Relay Desktop · ${suffix}`;
+  document.title = `VirDes · ${suffix}`;
 }
 
 function isSidebarOpen() {
@@ -130,7 +131,7 @@ function toggleSidebar(open, { focus = true } = {}) {
   if (isEmbedView) return;
   const next = Boolean(open);
   document.body.dataset.sidebarOpen = String(next);
-  localStorage.setItem("relay.sidebar", next ? "open" : "closed");
+  localStorage.setItem("virdes.sidebar", next ? "open" : "closed");
   openSidebar.setAttribute("aria-expanded", String(next));
   collapseSidebar.setAttribute("aria-expanded", String(next));
   if (sidebarReopen) sidebarReopen.hidden = next;
@@ -644,7 +645,7 @@ document.addEventListener("fullscreenchange", () => {
 });
 
 document.querySelector("#fullscreen").addEventListener("click", async () => {
-  if (!document.fullscreenElement) await document.querySelector("#relay-stage").requestFullscreen();
+  if (!document.fullscreenElement) await document.querySelector("#virdes-stage").requestFullscreen();
   else await document.exitFullscreen();
 });
 
@@ -1223,9 +1224,16 @@ setInterval(async () => {
   }
 }, 5000);
 
-connect();
+// A visible page counts as use for the idle auto-stop.
+setInterval(() => {
+  if (document.visibilityState !== "visible" || !humanToken) return;
+  void api("/api/v1/health", { method: "GET", human: true, headers: {} }).catch(() => {});
+}, 60000);
+
+if (isEmbedded) connect();
+else void signInWithTicket({ api, location, history, signIn }).finally(connect);
 connectActivityStream();
 refreshLease();
 refreshDesktopHealth();
 updatePageTitle("none");
-if (!isEmbedView) toggleSidebar(localStorage.getItem("relay.sidebar") !== "closed", { focus: false });
+if (!isEmbedView) toggleSidebar(localStorage.getItem("virdes.sidebar") !== "closed", { focus: false });

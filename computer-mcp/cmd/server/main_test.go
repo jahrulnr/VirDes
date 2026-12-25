@@ -6,13 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/computer"
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/computer"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
 func testService(t *testing.T) *computer.Service {
 	t.Helper()
-	client, err := relay.NewClient("http://127.0.0.1:9", "test-operator-token-0123456789", &http.Client{Timeout: time.Second})
+	client, err := virdes.NewClient("http://127.0.0.1:9", "test-operator-token-0123456789", &http.Client{Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestHealthMuxServesOnlyHealthz(t *testing.T) {
 		{"GET", "/playwright/mcp"},
 		{"POST", "/playwright/mcp"},
 		{"GET", "/api/v1/screenshots/frame.png"},
-		{"GET", "/api/v1/recordings/relay-20261225-090000.mp4"},
+		{"GET", "/api/v1/recordings/virdes-20261225-090000.mp4"},
 		{"GET", "/api/v1/evidence"},
 	} {
 		recorder := httptest.NewRecorder()
@@ -54,7 +54,7 @@ func TestMCPMuxRequiresBearerToken(t *testing.T) {
 	})
 	mux := mcpMux(testService(t), browser, browser, "secret-token-0123456789")
 
-	for _, path := range []string{"/mcp", "/playwright/mcp", "/api/v1/screenshots/frame.png", "/api/v1/recordings/relay-20261225-090000.mp4", "/api/v1/evidence", "/healthz"} {
+	for _, path := range []string{"/mcp", "/playwright/mcp", "/api/v1/screenshots/frame.png", "/api/v1/recordings/virdes-20261225-090000.mp4", "/api/v1/evidence", "/healthz"} {
 		recorder := httptest.NewRecorder()
 		mux.ServeHTTP(recorder, httptest.NewRequest("GET", path, nil))
 		if recorder.Code != http.StatusUnauthorized {

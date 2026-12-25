@@ -4,8 +4,8 @@ services:
       context: .
       args:
         PLAYWRIGHT_MCP_VERSION: "0.0.78"
-    # Built from this folder, unless RELAY_IMAGE names a published version.
-    image: "${RELAY_IMAGE:-relay-ai-desktop:local}"
+    # Built from this folder, unless VIRDES_IMAGE names a published version.
+    image: "${VIRDES_IMAGE:-virdes:local}"
     init: true
     ports:
       - "127.0.0.1:3000:8080"
@@ -28,46 +28,50 @@ services:
       - MKNOD
       - NET_RAW
     environment:
-      WIDTH: "${RELAY_WIDTH:-1440}"
-      HEIGHT: "${RELAY_HEIGHT:-900}"
+      WIDTH: "${VIRDES_WIDTH:-1440}"
+      HEIGHT: "${VIRDES_HEIGHT:-900}"
       # dev: fast input, no zoom, large browser window. demo: input that a viewer
       # can follow, and a live view that zooms in on the pointer. A person can
       # switch in the browser UI. Recordings always use the pace of demo.
-      RELAY_PROFILE: "${RELAY_PROFILE:-dev}"
+      VIRDES_PROFILE: "${VIRDES_PROFILE:-dev}"
       # How a person takes control: button, click (anywhere on the screen), or
       # locked. A person can switch in the browser UI.
-      RELAY_TAKEOVER: "${RELAY_TAKEOVER:-button}"
+      VIRDES_TAKEOVER: "${VIRDES_TAKEOVER:-button}"
       RESTORE_INSTALLS: "true"
       # Deterministic fixtures for the loopback-only community setup.
       VNC_PASSWORD: "${VNC_PASSWORD:-testtest}"
       CONTROL_TOKEN: "${CONTROL_TOKEN:-test-control-token}"
       # Seconds without input before a viewer gives control back to the agent.
       # 0 keeps control until the viewer releases it.
-      RELAY_CONTROL_IDLE_SECONDS: "${RELAY_CONTROL_IDLE_SECONDS:-300}"
+      VIRDES_CONTROL_IDLE_SECONDS: "${VIRDES_CONTROL_IDLE_SECONDS:-300}"
+      # Stops the container after this many seconds without an agent call, a person
+      # in control, a visible page, or a recording. 0 never stops it. With the restart
+      # policy below Docker starts it again; the launcher uses its own policy.
+      VIRDES_IDLE_STOP_SECONDS: "${VIRDES_IDLE_STOP_SECONDS:-0}"
       # Origins whose pages may show /embed in a frame, separated by spaces, for
-      # example "http://127.0.0.1:5173". Empty: only Relay's own origin.
-      RELAY_EMBED_ORIGINS: "${RELAY_EMBED_ORIGINS:-}"
+      # example "http://127.0.0.1:5173". Empty: only VirDes's own origin.
+      VIRDES_EMBED_ORIGINS: "${VIRDES_EMBED_ORIGINS:-}"
       # Largest file that a person can send into the desktop.
-      RELAY_UPLOAD_MAX_MB: "${RELAY_UPLOAD_MAX_MB:-2048}"
+      VIRDES_UPLOAD_MAX_MB: "${VIRDES_UPLOAD_MAX_MB:-2048}"
       # Saved recordings and screenshots together; the oldest go first. 0 keeps all.
-      RELAY_EVIDENCE_MAX_MB: "${RELAY_EVIDENCE_MAX_MB:-4096}"
+      VIRDES_EVIDENCE_MAX_MB: "${VIRDES_EVIDENCE_MAX_MB:-4096}"
       # Turns on the MCP listener for external agents (published on
       # 127.0.0.1:8091). At least 16 characters.
-      RELAY_MCP_TOKEN: "${MCP_AUTH_TOKEN:-test-mcp-auth-token-change-me}"
+      VIRDES_MCP_TOKEN: "${MCP_AUTH_TOKEN:-test-mcp-auth-token-change-me}"
       # Storage cleanup policy (desktop/control/storage.py). Ages are
-      # seconds; byte values are bytes. RELAY_CLEANUP_ENABLED=false keeps
+      # seconds; byte values are bytes. VIRDES_CLEANUP_ENABLED=false keeps
       # reporting while disabling automatic deletions/evictions.
-      RELAY_CLEANUP_ENABLED: "${RELAY_CLEANUP_ENABLED:-true}"
-      RELAY_CLEANUP_INTERVAL_SECONDS: "${RELAY_CLEANUP_INTERVAL_SECONDS:-3600}"
-      RELAY_CLEANUP_SCRATCH_AGE_SECONDS: "${RELAY_CLEANUP_SCRATCH_AGE_SECONDS:-604800}"
-      RELAY_CLEANUP_TEMP_AGE_SECONDS: "${RELAY_CLEANUP_TEMP_AGE_SECONDS:-86400}"
-      RELAY_CLEANUP_CACHE_LIMIT_BYTES: "${RELAY_CLEANUP_CACHE_LIMIT_BYTES:-2147483648}"
-      RELAY_CLEANUP_LOW_FREE_BYTES: "${RELAY_CLEANUP_LOW_FREE_BYTES:-1073741824}"
-      RELAY_CLEANUP_KEPT_WARN_BYTES: "${RELAY_CLEANUP_KEPT_WARN_BYTES:-1073741824}"
-      RELAY_CLEANUP_RECENT_SECONDS: "${RELAY_CLEANUP_RECENT_SECONDS:-900}"
+      VIRDES_CLEANUP_ENABLED: "${VIRDES_CLEANUP_ENABLED:-true}"
+      VIRDES_CLEANUP_INTERVAL_SECONDS: "${VIRDES_CLEANUP_INTERVAL_SECONDS:-3600}"
+      VIRDES_CLEANUP_SCRATCH_AGE_SECONDS: "${VIRDES_CLEANUP_SCRATCH_AGE_SECONDS:-604800}"
+      VIRDES_CLEANUP_TEMP_AGE_SECONDS: "${VIRDES_CLEANUP_TEMP_AGE_SECONDS:-86400}"
+      VIRDES_CLEANUP_CACHE_LIMIT_BYTES: "${VIRDES_CLEANUP_CACHE_LIMIT_BYTES:-2147483648}"
+      VIRDES_CLEANUP_LOW_FREE_BYTES: "${VIRDES_CLEANUP_LOW_FREE_BYTES:-1073741824}"
+      VIRDES_CLEANUP_KEPT_WARN_BYTES: "${VIRDES_CLEANUP_KEPT_WARN_BYTES:-1073741824}"
+      VIRDES_CLEANUP_RECENT_SECONDS: "${VIRDES_CLEANUP_RECENT_SECONDS:-900}"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "/opt/relay/scripts/healthcheck.sh"]
+      test: ["CMD", "/opt/virdes/scripts/healthcheck.sh"]
       interval: 5s
       timeout: 3s
       retries: 30

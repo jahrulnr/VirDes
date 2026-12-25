@@ -75,6 +75,13 @@ def normalize_plan(plan: object, home: Path) -> dict[str, object]:
             raise ValidationError("a package name is invalid")
         return {"kind": "apt", "packages": sorted(set(packages))}
     if plan.get("kind") == "deb":
+        # Its scripts run as root. With containers in the desktop, root in the
+        # desktop could take over the user's computer; see README.md.
+        if os.environ.get("VIRDES_CONTAINERS") == "true":
+            raise ValidationError(
+                "local .deb files are refused in a desktop with containers turned on"
+                " (VIRDES_CONTAINERS); use a Debian package or repo:NAME instead"
+            )
         raw_path = plan.get("path")
         if not isinstance(raw_path, str):
             raise ValidationError("path must be a string")
@@ -147,7 +154,7 @@ class SystemInstaller:
         self,
         manifest: InstallManifest,
         *,
-        log_dir: Path = Path("/var/log/relay-install"),
+        log_dir: Path = Path("/var/log/virdes-install"),
         sources_dir: Path = Path("/etc/apt/sources.list.d"),
         runner=None,
         clock=time.monotonic,
@@ -551,7 +558,7 @@ class InstallBrokerCore:
         installer: SystemInstaller,
         *,
         home: Path = Path("/home/desktop"),
-        log_dir: Path = Path("/var/log/relay-install"),
+        log_dir: Path = Path("/var/log/virdes-install"),
     ) -> None:
         self.installer = installer
         self.home = Path(home)
@@ -798,7 +805,7 @@ class BrokerRequestHandler(socketserver.StreamRequestHandler):
 class BrokerServer(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, path: str, core: InstallBrokerCore, group: str = "relayaccess") -> None:
+    def __init__(self, path: str, core: InstallBrokerCore, group: str = "virdesaccess") -> None:
         Path(path).unlink(missing_ok=True)
         self.core = core
         super().__init__(path, BrokerRequestHandler)
@@ -808,11 +815,11 @@ class BrokerServer(socketserver.ThreadingUnixStreamServer):
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--socket", default="/run/relay-install/installer.sock")
-    parser.add_argument("--group", default="relayaccess")
-    parser.add_argument("--manifest", default="/var/lib/relay/install-manifest.json")
+    parser.add_argument("--socket", default="/run/virdes-install/installer.sock")
+    parser.add_argument("--group", default="virdesaccess")
+    parser.add_argument("--manifest", default="/var/lib/virdes/install-manifest.json")
     parser.add_argument("--home", default="/home/desktop")
-    parser.add_argument("--log-dir", default="/var/log/relay-install")
+    parser.add_argument("--log-dir", default="/var/log/virdes-install")
     args = parser.parse_args()
     home = Path(args.home)
     log_dir = Path(args.log_dir)

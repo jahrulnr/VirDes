@@ -3,6 +3,10 @@
 Read this when the desktop tools are missing, refuse the token, or do not answer.
 Run these commands on the user's computer.
 
+With the launcher, which has the tool `desktop_manage`, do not follow the steps below. Its
+error messages say what is wrong with Docker and what the user can do; `desktop_manage`
+with `status` shows the rest. Tell the user, and do not change their Docker yourself.
+
 1. Check whether it is running. The default address is `http://127.0.0.1:8091`; use
    the one from the plugin settings if it differs.
 
@@ -15,13 +19,13 @@ Run these commands on the user's computer.
      do not search for the token yourself.
    - Connection refused: it is not running. Continue with step 2.
 
-2. Find the Relay repository, the folder whose `compose.yaml` has a `desktop` service
-   with the image `relay-ai-desktop:local`, or a released image in `RELAY_IMAGE`. Ask the user if it is not obvious.
+2. Find the VirDes repository, the folder whose `compose.yaml` has a `desktop` service
+   with the image `virdes:local`, or a released image in `VIRDES_IMAGE`. Ask the user if it is not obvious.
 
 3. See whether the image exists:
 
    ```bash
-   docker image inspect "${RELAY_IMAGE:-relay-ai-desktop:local}" --format '{{.Created}}'
+   docker image inspect "${VIRDES_IMAGE:-virdes:local}" --format '{{.Created}}'
    ```
 
    - It exists: start the desktop with `docker compose up -d` in that repository. If

@@ -15,7 +15,7 @@ class OriginTests(unittest.TestCase):
         self.assertEqual(allowed_origins({}), ())
         self.assertEqual(
             allowed_origins({
-                "RELAY_EMBED_ORIGINS":
+                "VIRDES_EMBED_ORIGINS":
                     " HTTPS://App.example.com:443, http://127.0.0.1:5173\nhttp://[::1]:80 "
                     "https://app.example.com",
             }),
@@ -30,15 +30,15 @@ class OriginTests(unittest.TestCase):
             'http://a";add_header', "http://a;", "http://a}", "http://a$uri", "https://-a.com",
         ):
             with self.subTest(value), self.assertRaises(ValueError):
-                allowed_origins({"RELAY_EMBED_ORIGINS": value})
+                allowed_origins({"VIRDES_EMBED_ORIGINS": value})
         with self.assertRaises(ValueError):
-            allowed_origins({"RELAY_EMBED_ORIGINS": " ".join(f"http://a{n}" for n in range(21))})
+            allowed_origins({"VIRDES_EMBED_ORIGINS": " ".join(f"http://a{n}" for n in range(21))})
 
     def test_nginx_opens_only_the_embed_page(self):
         def maps(value):
             return subprocess.run(
                 [sys.executable, "-I", str(SCRIPT), "nginx-maps"],
-                env={**os.environ, "RELAY_EMBED_ORIGINS": value}, capture_output=True, text=True,
+                env={**os.environ, "VIRDES_EMBED_ORIGINS": value}, capture_output=True, text=True,
             )
 
         self.assertNotIn("/embed", maps("").stdout)

@@ -65,14 +65,14 @@ func TestEvidenceProxySwapsTheTokenAndPassesTheRange(t *testing.T) {
 		_, _ = io.WriteString(w, "cde")
 	})
 
-	response, body := getEvidence(t, listener.URL+"/api/v1/recordings/relay-20261225-090000.mp4?x=1",
+	response, body := getEvidence(t, listener.URL+"/api/v1/recordings/virdes-20261225-090000.mp4?x=1",
 		map[string]string{"Range": "bytes=2-4", "Cookie": "secret=1"})
 
 	if response.StatusCode != http.StatusPartialContent || body != "cde" ||
 		response.Header.Get("Content-Range") != "bytes 2-4/9" {
 		t.Fatalf("got %d %q %v", response.StatusCode, body, response.Header)
 	}
-	if seen.URL.String() != "/api/v1/recordings/relay-20261225-090000.mp4" {
+	if seen.URL.String() != "/api/v1/recordings/virdes-20261225-090000.mp4" {
 		t.Errorf("desktop path = %s", seen.URL)
 	}
 	if got := seen.Header.Get("Authorization"); got != "Bearer "+evidenceOperatorToken {
@@ -108,7 +108,7 @@ func TestEvidenceProxyOutlivesTheListenerWriteTimeout(t *testing.T) {
 			time.Sleep(120 * time.Millisecond)
 		}
 	})
-	if _, body := getEvidence(t, listener.URL+"/api/v1/recordings/relay-20261225-090000.mp4", nil); body != strings.Repeat("part ", 5) {
+	if _, body := getEvidence(t, listener.URL+"/api/v1/recordings/virdes-20261225-090000.mp4", nil); body != strings.Repeat("part ", 5) {
 		t.Fatalf("download was cut: %q", body)
 	}
 }
@@ -117,7 +117,7 @@ func TestEvidenceProxyPassesDesktopErrorsAndHidesConnectionDetails(t *testing.T)
 	listener := evidenceListener(t, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":{"code":"NOT_FOUND"}}`, http.StatusNotFound)
 	})
-	if response, body := getEvidence(t, listener.URL+"/api/v1/recordings/relay-20261225-090000.mp4", nil); response.StatusCode != 404 || !strings.Contains(body, "NOT_FOUND") {
+	if response, body := getEvidence(t, listener.URL+"/api/v1/recordings/virdes-20261225-090000.mp4", nil); response.StatusCode != 404 || !strings.Contains(body, "NOT_FOUND") {
 		t.Fatalf("got %d %q", response.StatusCode, body)
 	}
 

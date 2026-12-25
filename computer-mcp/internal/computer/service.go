@@ -14,7 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
 const (
@@ -24,19 +24,19 @@ const (
 	maxDragSteps = 24
 )
 
-type Relay interface {
-	Pace(context.Context) (relay.Pace, error)
-	Apply(context.Context, string, []relay.Action) error
-	Continue(context.Context, string, []relay.Action) error
+type VirDes interface {
+	Pace(context.Context) (virdes.Pace, error)
+	Apply(context.Context, string, []virdes.Action) error
+	Continue(context.Context, string, []virdes.Action) error
 	Heartbeat(context.Context, string) error
 	Screenshot(context.Context) ([]byte, error)
 	SaveScreenshot(context.Context, string) ([]byte, []byte, error)
 	Evidence(context.Context) ([]byte, error)
-	AskHuman(context.Context, string, string) (relay.Handoff, error)
-	Handoff(context.Context) (relay.Handoff, error)
+	AskHuman(context.Context, string, string) (virdes.Handoff, error)
+	Handoff(context.Context) (virdes.Handoff, error)
 	ObserveUI(context.Context, string) ([]byte, error)
-	ResolveUI(context.Context, string) (relay.UIElement, error)
-	Cursor(context.Context) (relay.CursorPosition, error)
+	ResolveUI(context.Context, string) (virdes.UIElement, error)
+	Cursor(context.Context) (virdes.CursorPosition, error)
 	Release(context.Context, string) error
 	ControlState(context.Context) ([]byte, error)
 	StartRecording(context.Context) ([]byte, error)
@@ -56,7 +56,7 @@ type Relay interface {
 
 type RecordInput struct {
 	Mode       string `json:"mode" jsonschema:"required,START_RECORDING, SAVE_RECORDING, DISCARD_RECORDING, RENDER_STATUS, LIST, REVIEW, RENDER_AGAIN, or RECOVERY"`
-	Name       string `json:"name,omitempty" jsonschema:"for REVIEW and RENDER_AGAIN: file name of the recording, such as relay-20261224-120000.mp4; defaults to the newest"`
+	Name       string `json:"name,omitempty" jsonschema:"for REVIEW and RENDER_AGAIN: file name of the recording, such as virdes-20261224-120000.mp4; defaults to the newest"`
 	KeepPauses bool   `json:"keep_pauses,omitempty" jsonschema:"for SAVE_RECORDING and RENDER_AGAIN: keep pauses in which nothing happens"`
 }
 
@@ -101,14 +101,14 @@ type Result struct {
 }
 
 type Service struct {
-	relay   Relay
+	virdes  VirDes
 	agentID string
 	// pace is set on the copy of the service that runs one input call.
-	pace relay.Pace
+	pace virdes.Pace
 }
 
-func NewService(backend Relay, agentID string) *Service {
-	return &Service{relay: backend, agentID: agentID}
+func NewService(backend VirDes, agentID string) *Service {
+	return &Service{virdes: backend, agentID: agentID}
 }
 
 func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
@@ -118,12 +118,12 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 	if err := checkRefs(input); err != nil {
 		return Result{}, err
 	}
-	if s.pace == (relay.Pace{}) && slices.Contains(batchActions, input.Action) {
-		pace, err := s.relay.Pace(ctx)
+	if s.pace == (virdes.Pace{}) && slices.Contains(batchActions, input.Action) {
+		pace, err := s.virdes.Pace(ctx)
 		if err != nil {
 			return Result{}, err
 		}
-		s = &Service{relay: s.relay, agentID: s.agentID, pace: pace}
+		s = &Service{virdes: s.virdes, agentID: s.agentID, pace: pace}
 	}
 	switch input.Action {
 	case "":
@@ -132,19 +132,19 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if input.SavePath != "" {
 			// One capture serves the MCP image and the file: relaying the saved
 			// bytes back keeps the observation identical to what hit the disk.
-			data, png, err := s.relay.SaveScreenshot(ctx, input.SavePath)
+			data, png, err := s.virdes.SaveScreenshot(ctx, input.SavePath)
 			if err != nil {
 				return Result{}, err
 			}
 			return Result{Text: "Screenshot saved to " + input.SavePath + ". " + string(data), Image: png, MIMEType: "image/png"}, nil
 		}
-		png, err := s.relay.Screenshot(ctx)
+		png, err := s.virdes.Screenshot(ctx)
 		if err != nil {
 			return Result{}, err
 		}
 		return Result{Text: "Current desktop screenshot.", Image: png, MIMEType: "image/png"}, nil
 	case "cursor_position":
-		position, err := s.relay.Cursor(ctx)
+		position, err := s.virdes.Cursor(ctx)
 		if err != nil {
 			return Result{}, err
 		}
@@ -155,7 +155,7 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 			return Result{}, err
 		}
 		if len(actions) > 0 {
-			if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
+			if err := s.virdes.Apply(ctx, s.agentID, actions); err != nil {
 				return Result{}, err
 			}
 		}
@@ -178,7 +178,7 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
+		if err := s.virdes.Apply(ctx, s.agentID, actions); err != nil {
 			return Result{}, err
 		}
 		if startElement != nil || endElement != nil {
@@ -191,8 +191,8 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		actions = append(actions, relay.Action{Type: "button", Button: "left", State: state})
-		if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
+		actions = append(actions, virdes.Action{Type: "button", Button: "left", State: state})
+		if err := s.virdes.Apply(ctx, s.agentID, actions); err != nil {
 			return Result{}, err
 		}
 		if element != nil {
@@ -206,9 +206,9 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if input.Text == "" || utf8.RuneCountInString(input.Text) > 4096 {
 			return Result{}, fmt.Errorf("text must contain between 1 and 4096 characters")
 		}
-		var element *relay.UIElement
+		var element *virdes.UIElement
 		if input.Ref != "" {
-			resolved, err := s.relay.ResolveUI(ctx, input.Ref)
+			resolved, err := s.virdes.ResolveUI(ctx, input.Ref)
 			if err != nil {
 				return Result{}, err
 			}
@@ -219,10 +219,10 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 				return Result{}, err
 			}
 			actions = append(actions,
-				relay.Action{Type: "click", Button: "left", Count: 1},
-				relay.Action{Type: "wait", DurationMS: s.pace.SettleMS},
+				virdes.Action{Type: "click", Button: "left", Count: 1},
+				virdes.Action{Type: "wait", DurationMS: s.pace.SettleMS},
 			)
-			if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
+			if err := s.virdes.Apply(ctx, s.agentID, actions); err != nil {
 				return Result{}, err
 			}
 		}
@@ -238,7 +238,7 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		if err := s.relay.Apply(ctx, s.agentID, []relay.Action{
+		if err := s.virdes.Apply(ctx, s.agentID, []virdes.Action{
 			{Type: "key", Keys: keys},
 			{Type: "wait", DurationMS: s.pace.SettleMS},
 		}); err != nil {
@@ -254,7 +254,7 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		if err := s.relay.Apply(ctx, s.agentID, []relay.Action{{Type: "hold_key", Key: parsed[0], DurationMS: duration}}); err != nil {
+		if err := s.virdes.Apply(ctx, s.agentID, []virdes.Action{{Type: "hold_key", Key: parsed[0], DurationMS: duration}}); err != nil {
 			return Result{}, err
 		}
 		return Result{Text: fmt.Sprintf("Held %s for %.3f seconds.", parsed[0], input.Duration)}, nil
@@ -268,7 +268,7 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		if err := s.relay.Apply(ctx, s.agentID, []relay.Action{{Type: "wait", DurationMS: duration}}); err != nil {
+		if err := s.virdes.Apply(ctx, s.agentID, []virdes.Action{{Type: "wait", DurationMS: duration}}); err != nil {
 			return Result{}, err
 		}
 		return Result{Text: fmt.Sprintf("Waited %.3f seconds.", input.Duration)}, nil
@@ -278,13 +278,13 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if input.URL == "" {
 			return Result{}, fmt.Errorf("open_url requires a url")
 		}
-		data, err := s.relay.OpenURL(ctx, input.URL)
+		data, err := s.virdes.OpenURL(ctx, input.URL)
 		if err != nil {
 			return Result{}, err
 		}
 		return Result{Text: "Opened desktop browser window. " + string(data)}, nil
 	case "release_control":
-		if err := s.relay.Release(ctx, s.agentID); err != nil {
+		if err := s.virdes.Release(ctx, s.agentID); err != nil {
 			return Result{}, err
 		}
 		return Result{Text: "Agent control released."}, nil
@@ -294,7 +294,7 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 }
 
 func (s *Service) RuntimeStatus(ctx context.Context) (json.RawMessage, error) {
-	data, err := s.relay.ControlState(ctx)
+	data, err := s.virdes.ControlState(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +310,7 @@ func (s *Service) RuntimeStatus(ctx context.Context) (json.RawMessage, error) {
 var workingRules = []string{
 	"Each project lives in one folder, ~/workspace/<project>. Edit an existing app in place; never make -copy, -v2, or .bak versions.",
 	"In ~/workspace/host-project, uncommitted changes belong to the user: keep them, and commit only when asked.",
-	"Throwaway files, including server logs, go in ~/scratch, not /tmp; results for the user go in ~/artifacts/<project>. Install tools with relay-install in terminal.",
+	"Throwaway files, including server logs, go in ~/scratch, not /tmp; results for the user go in ~/artifacts/<project>. Install tools with virdes-install in terminal.",
 	"At a login, CAPTCHA, payment, or a choice only the user can make, call ask_human with a short reason. Never ask for a password in chat.",
 	"Before your final answer, stop the dev servers you started, destroy the terminal sessions you created, delete your files in ~/scratch, and call computer release_control. Leave an app running only when the user asked for that.",
 	"Asked for a demo, showcase, or walkthrough video of an app? Record the real app in this desktop with record_screen, and first read the app-demo skill, also at ~/.agents/skills/app-demo/SKILL.md in this desktop (read it through terminal).",
@@ -320,12 +320,12 @@ var workingRules = []string{
 // screenIsPrivate reports whether the desktop refused a look because a person
 // has control.
 func screenIsPrivate(err error) bool {
-	var apiErr *relay.APIError
+	var apiErr *virdes.APIError
 	return errors.As(err, &apiErr) && apiErr.Code == "OBSERVATION_PAUSED"
 }
 
 func (s *Service) DesktopInfo(ctx context.Context) (json.RawMessage, error) {
-	state, err := s.relay.ControlState(ctx)
+	state, err := s.virdes.ControlState(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +333,7 @@ func (s *Service) DesktopInfo(ctx context.Context) (json.RawMessage, error) {
 	if err := json.Unmarshal(state, &document); err != nil {
 		return nil, fmt.Errorf("desktop returned invalid runtime JSON")
 	}
-	cursor, err := s.relay.Cursor(ctx)
+	cursor, err := s.virdes.Cursor(ctx)
 	switch {
 	case screenIsPrivate(err):
 		document["screenPrivate"] = "A person has control. You cannot see the screen or act until they finish; call computer wait_for_idle."
@@ -378,17 +378,17 @@ type renderJob struct {
 func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, error) {
 	switch input.Mode {
 	case "START_RECORDING":
-		data, err := s.relay.StartRecording(ctx)
+		data, err := s.virdes.StartRecording(ctx)
 		if err != nil {
 			return Result{}, err
 		}
 		return Result{Text: "Screen recording started. " + string(data)}, nil
 	case "SAVE_RECORDING":
-		data, err := s.relay.StopRecording(ctx, false, input.KeepPauses)
+		data, err := s.virdes.StopRecording(ctx, false, input.KeepPauses)
 		if err != nil {
 			// A repeated save after the capture already stopped reports the
 			// tracked render instead of a bare conflict.
-			var apiErr *relay.APIError
+			var apiErr *virdes.APIError
 			if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict {
 				if result, ok := s.lastRenderResult(ctx); ok {
 					return result, nil
@@ -405,13 +405,13 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 		}
 		return Result{Text: "Screen recording saved. " + string(data)}, nil
 	case "DISCARD_RECORDING":
-		data, err := s.relay.StopRecording(ctx, true, false)
+		data, err := s.virdes.StopRecording(ctx, true, false)
 		if err != nil {
 			return Result{}, err
 		}
 		return Result{Text: "Screen recording discarded. " + string(data)}, nil
 	case "RENDER_AGAIN":
-		data, err := s.relay.RenderRecording(ctx, recordingName(input.Name), input.KeepPauses)
+		data, err := s.virdes.RenderRecording(ctx, recordingName(input.Name), input.KeepPauses)
 		if err != nil {
 			return Result{}, err
 		}
@@ -424,7 +424,7 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 		}
 		return Result{Text: "Screen recording saved. " + string(data)}, nil
 	case "REVIEW":
-		sheet, err := s.relay.ReviewRecording(ctx, recordingName(input.Name))
+		sheet, err := s.virdes.ReviewRecording(ctx, recordingName(input.Name))
 		if err != nil {
 			return Result{}, err
 		}
@@ -440,13 +440,13 @@ func (s *Service) RecordScreen(ctx context.Context, input RecordInput) (Result, 
 		}
 		return Result{Text: "Recording render status. " + data}, nil
 	case "LIST":
-		data, err := s.relay.Evidence(ctx)
+		data, err := s.virdes.Evidence(ctx)
 		if err != nil {
 			return Result{}, err
 		}
 		return Result{Text: "Saved recordings and screenshots, newest first. " + string(data)}, nil
 	case "RECOVERY":
-		data, err := s.relay.RecordingRecovery(ctx)
+		data, err := s.virdes.RecordingRecovery(ctx)
 		if err != nil {
 			return Result{}, err
 		}
@@ -484,7 +484,7 @@ func renderFromState(state []byte) (*renderJob, error) {
 
 // renderState returns the recorder state document (including any render job).
 func (s *Service) renderState(ctx context.Context) (string, error) {
-	state, err := s.relay.RecordingState(ctx)
+	state, err := s.virdes.RecordingState(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -523,7 +523,7 @@ func (s *Service) awaitRender(ctx context.Context, stopped []byte) (Result, erro
 }
 
 func (s *Service) currentRender(ctx context.Context) (*renderJob, error) {
-	state, err := s.relay.RecordingState(ctx)
+	state, err := s.virdes.RecordingState(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -575,7 +575,7 @@ func (s *Service) Storage(ctx context.Context, input StorageInput) (json.RawMess
 	if action != "status" && action != "preview" && action != "run" {
 		return nil, fmt.Errorf("action must be status, preview, or run")
 	}
-	data, err := s.relay.Storage(ctx, action)
+	data, err := s.virdes.Storage(ctx, action)
 	if err != nil {
 		return nil, err
 	}
@@ -588,7 +588,7 @@ func (s *Service) Storage(ctx context.Context, input StorageInput) (json.RawMess
 func (s *Service) Terminal(ctx context.Context, input TerminalInput) (Result, error) {
 	switch input.Action {
 	case "list":
-		data, err := s.relay.ListTerminals(ctx)
+		data, err := s.virdes.ListTerminals(ctx)
 		if err != nil {
 			return Result{}, err
 		}
@@ -597,7 +597,7 @@ func (s *Service) Terminal(ctx context.Context, input TerminalInput) (Result, er
 		if input.Name == "" {
 			return Result{}, fmt.Errorf("name is required for create")
 		}
-		data, err := s.relay.CreateTerminal(ctx, input.Name, input.Cwd)
+		data, err := s.virdes.CreateTerminal(ctx, input.Name, input.Cwd)
 		if err != nil {
 			return Result{}, err
 		}
@@ -606,7 +606,7 @@ func (s *Service) Terminal(ctx context.Context, input TerminalInput) (Result, er
 		if input.Name == "" {
 			return Result{}, fmt.Errorf("name is required for capture")
 		}
-		data, err := s.relay.TerminalCapture(ctx, input.Name)
+		data, err := s.virdes.TerminalCapture(ctx, input.Name)
 		if err != nil {
 			return Result{}, err
 		}
@@ -616,7 +616,7 @@ func (s *Service) Terminal(ctx context.Context, input TerminalInput) (Result, er
 		if input.Name == "" || (input.Text == "" && !enter) {
 			return Result{}, fmt.Errorf("send requires a name and either text or enter=true")
 		}
-		data, err := s.relay.TerminalSend(ctx, input.Name, input.Text, enter)
+		data, err := s.virdes.TerminalSend(ctx, input.Name, input.Text, enter)
 		if err != nil {
 			return Result{}, err
 		}
@@ -625,7 +625,7 @@ func (s *Service) Terminal(ctx context.Context, input TerminalInput) (Result, er
 		if input.Name == "" {
 			return Result{}, fmt.Errorf("name is required for destroy")
 		}
-		data, err := s.relay.DestroyTerminal(ctx, input.Name)
+		data, err := s.virdes.DestroyTerminal(ctx, input.Name)
 		if err != nil {
 			return Result{}, err
 		}
@@ -652,10 +652,10 @@ func (s *Service) click(ctx context.Context, input Input) (Result, error) {
 		count = 3
 	}
 	actions = append(actions,
-		relay.Action{Type: "click", Button: button, Count: count},
-		relay.Action{Type: "wait", DurationMS: s.pace.SettleMS},
+		virdes.Action{Type: "click", Button: button, Count: count},
+		virdes.Action{Type: "wait", DurationMS: s.pace.SettleMS},
 	)
-	if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
+	if err := s.virdes.Apply(ctx, s.agentID, actions); err != nil {
 		return Result{}, err
 	}
 	if element != nil {
@@ -678,8 +678,8 @@ func (s *Service) scroll(ctx context.Context, input Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	actions = append(actions, relay.Action{Type: "scroll", Direction: input.ScrollDirection, Delta: input.ScrollAmount})
-	if err := s.relay.Apply(ctx, s.agentID, actions); err != nil {
+	actions = append(actions, virdes.Action{Type: "scroll", Direction: input.ScrollDirection, Delta: input.ScrollAmount})
+	if err := s.virdes.Apply(ctx, s.agentID, actions); err != nil {
 		return Result{}, err
 	}
 	if element != nil {
@@ -708,7 +708,7 @@ func (s *Service) waitForIdle(ctx context.Context, durationSeconds float64) (Res
 	}
 	deadline := time.Now().Add(timeout)
 	for {
-		data, err := s.relay.ControlState(ctx)
+		data, err := s.virdes.ControlState(ctx)
 		if err != nil {
 			return Result{}, err
 		}
@@ -766,9 +766,9 @@ func checkRefs(input Input) error {
 // directly — and returns the paced move that reaches it. A nil target means
 // the action runs at the current pointer; a nil element means no ref was
 // used.
-func (s *Service) pointerPath(ctx context.Context, input Input, coordinateName string, required bool) ([]relay.Action, *[2]int, *relay.UIElement, error) {
+func (s *Service) pointerPath(ctx context.Context, input Input, coordinateName string, required bool) ([]virdes.Action, *[2]int, *virdes.UIElement, error) {
 	if input.Ref != "" {
-		element, err := s.relay.ResolveUI(ctx, input.Ref)
+		element, err := s.virdes.ResolveUI(ctx, input.Ref)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -798,9 +798,9 @@ func (s *Service) pointerPath(ctx context.Context, input Input, coordinateName s
 
 // dragPoint resolves one end of a drag: start_ref/ref against the live tree
 // or the matching coordinate pair.
-func (s *Service) dragPoint(ctx context.Context, pair []int, ref, coordinateName string) ([2]int, *relay.UIElement, error) {
+func (s *Service) dragPoint(ctx context.Context, pair []int, ref, coordinateName string) ([2]int, *virdes.UIElement, error) {
 	if ref != "" {
-		element, err := s.relay.ResolveUI(ctx, ref)
+		element, err := s.virdes.ResolveUI(ctx, ref)
 		if err != nil {
 			return [2]int{}, nil, err
 		}
@@ -815,7 +815,7 @@ func (s *Service) dragPoint(ctx context.Context, pair []int, ref, coordinateName
 
 // describeElement renders an element the way the outline does:
 // push button "Save".
-func describeElement(element *relay.UIElement) string {
+func describeElement(element *virdes.UIElement) string {
 	role := element.Role
 	if role == "" {
 		role = "element"
@@ -826,14 +826,14 @@ func describeElement(element *relay.UIElement) string {
 	return role
 }
 
-func movedNote(element *relay.UIElement) string {
+func movedNote(element *virdes.UIElement) string {
 	if element != nil && element.Moved {
 		return " It had moved since the observation."
 	}
 	return ""
 }
 
-func movedNoteAny(elements ...*relay.UIElement) string {
+func movedNoteAny(elements ...*virdes.UIElement) string {
 	for _, element := range elements {
 		if element != nil && element.Moved {
 			return " It had moved since the observation."
@@ -844,23 +844,23 @@ func movedNoteAny(elements ...*relay.UIElement) string {
 
 // dragEnd renders one drag end for the result text: bare coordinates, or the
 // resolved element with its point when a ref was used.
-func dragEnd(point [2]int, element *relay.UIElement) string {
+func dragEnd(point [2]int, element *virdes.UIElement) string {
 	if element == nil {
 		return fmt.Sprintf("(%d, %d)", point[0], point[1])
 	}
 	return fmt.Sprintf("%s at (%d, %d)", describeElement(element), point[0], point[1])
 }
 
-func (s *Service) smoothMove(ctx context.Context, targetX, targetY int) ([]relay.Action, error) {
-	position, err := s.relay.Cursor(ctx)
+func (s *Service) smoothMove(ctx context.Context, targetX, targetY int) ([]virdes.Action, error) {
+	position, err := s.virdes.Cursor(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return s.pacedMove(position.X, position.Y, targetX, targetY, s.pace.MoveSteps), nil
 }
 
-func (s *Service) smoothDrag(ctx context.Context, startX, startY, endX, endY int) ([]relay.Action, error) {
-	position, err := s.relay.Cursor(ctx)
+func (s *Service) smoothDrag(ctx context.Context, startX, startY, endX, endY int) ([]virdes.Action, error) {
+	position, err := s.virdes.Cursor(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -878,15 +878,15 @@ func (s *Service) smoothDrag(ctx context.Context, startX, startY, endX, endY int
 		totalSteps = maxDragSteps
 	}
 	startSteps, endSteps := splitDragSteps(totalSteps, toStart, whileHeld)
-	actions := make([]relay.Action, 0, 2*totalSteps)
+	actions := make([]virdes.Action, 0, 2*totalSteps)
 	actions = append(actions, s.pacedMove(position.X, position.Y, startX, startY, startSteps)...)
-	actions = append(actions, relay.Action{Type: "button", Button: "left", State: "down"})
+	actions = append(actions, virdes.Action{Type: "button", Button: "left", State: "down"})
 	actions = append(actions, s.pacedMove(startX, startY, endX, endY, endSteps)...)
-	actions = append(actions, relay.Action{Type: "button", Button: "left", State: "up"})
+	actions = append(actions, virdes.Action{Type: "button", Button: "left", State: "up"})
 	return actions, nil
 }
 
-func (s *Service) pacedMove(fromX, fromY, targetX, targetY, maxSteps int) []relay.Action {
+func (s *Service) pacedMove(fromX, fromY, targetX, targetY, maxSteps int) []virdes.Action {
 	distance := math.Hypot(float64(targetX-fromX), float64(targetY-fromY))
 	if distance < 1 {
 		return nil
@@ -898,7 +898,7 @@ func (s *Service) pacedMove(fromX, fromY, targetX, targetY, maxSteps int) []rela
 	if steps > maxSteps {
 		steps = maxSteps
 	}
-	actions := make([]relay.Action, 0, steps*2-1)
+	actions := make([]virdes.Action, 0, steps*2-1)
 	for step := 1; step <= steps; step++ {
 		progress := float64(step) / float64(steps)
 		// Quintic smootherstep models a gentle friction-like start and stop:
@@ -906,9 +906,9 @@ func (s *Service) pacedMove(fromX, fromY, targetX, targetY, maxSteps int) []rela
 		progress = frictionProgress(progress)
 		x := fromX + int(math.Round(float64(targetX-fromX)*progress))
 		y := fromY + int(math.Round(float64(targetY-fromY)*progress))
-		actions = append(actions, relay.Action{Type: "move", X: x, Y: y})
+		actions = append(actions, virdes.Action{Type: "move", X: x, Y: y})
 		if step < steps {
-			actions = append(actions, relay.Action{Type: "wait", DurationMS: s.pace.MoveDelayMS})
+			actions = append(actions, virdes.Action{Type: "wait", DurationMS: s.pace.MoveDelayMS})
 		}
 	}
 	return actions
@@ -948,7 +948,7 @@ func (s *Service) streamText(ctx context.Context, text string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := s.relay.Apply(ctx, s.agentID, []relay.Action{{
+		if err := s.virdes.Apply(ctx, s.agentID, []virdes.Action{{
 			Type:    "text",
 			Text:    delta,
 			DelayMS: delay,

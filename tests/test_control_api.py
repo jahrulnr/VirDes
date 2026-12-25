@@ -1,5 +1,6 @@
 import base64
 import datetime
+import io
 import json
 import os
 import socket
@@ -16,6 +17,7 @@ from unittest.mock import patch
 from desktop.control import api as control_api
 from desktop.control.api import ControlApplication, ControlHTTPServer
 from desktop.control.domain import ControlLease
+from desktop.control.idle import IdleClock
 from desktop.control.recording import (
     RecordingConflictError,
     RecordingNotFoundError,
@@ -91,7 +93,7 @@ class FakeAccessibility:
         self.resolve_error = None
 
     def snapshot(self):
-        return {"role": "desktop frame", "name": "Relay desktop", "children": []}
+        return {"role": "desktop frame", "name": "VirDes desktop", "children": []}
 
     def observe(self, window):
         self.observed_windows.append(window)
@@ -191,7 +193,7 @@ class FakeRecorder:
         if save:
             return {
                 "status": "saved",
-                "path": "/home/desktop/Downloads/recordings/relay-test.mp4",
+                "path": "/home/desktop/Downloads/recordings/virdes-test.mp4",
                 "sizeBytes": 128,
                 "durationMs": 1000,
                 "videoDurationMs": 900,
@@ -200,17 +202,17 @@ class FakeRecorder:
         return {"status": "discarded"}
 
     def contact_sheet(self, name=None) -> bytes:
-        if name == "relay-19990101-000000.mp4":
+        if name == "virdes-19990101-000000.mp4":
             raise RecordingNotFoundError("recording not found")
         return b"\xff\xd8jpeg"
 
     def render_again(self, name=None, *, keep_pauses: bool = False) -> dict[str, object]:
         self.render_again_calls.append((name, keep_pauses))
-        if name == "relay-19990101-000000.mp4":
+        if name == "virdes-19990101-000000.mp4":
             raise RecordingNotFoundError("the source of this recording is no longer kept")
         return {
             "status": "saved",
-            "path": f"/home/desktop/Downloads/recordings/{name or 'relay-test.mp4'}",
+            "path": f"/home/desktop/Downloads/recordings/{name or 'virdes-test.mp4'}",
             "sizeBytes": 128,
             "durationMs": 1000,
         }
@@ -221,13 +223,13 @@ class FakeRecorder:
     def recovery_info(self) -> dict[str, object]:
         active = self.active
         return {
-            "rawPath": "/home/desktop/Downloads/recordings/.relay-20260908-123456.source.mp4"
+            "rawPath": "/home/desktop/Downloads/recordings/.virdes-20260908-123456.source.mp4"
             if active
             else None,
             "exists": active,
             "sizeBytes": 0,
             "recordingActive": active,
-            "downloadPath": "/api/v1/recordings/.relay-20260908-123456.source.mp4"
+            "downloadPath": "/api/v1/recordings/.virdes-20260908-123456.source.mp4"
             if active
             else None,
         }
@@ -341,7 +343,7 @@ class ControlAPITests(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertEqual(body["status"], "ok")
-        self.assertEqual(body["display"], {"width": 1440, "height": 900})
+        self.assertEqual(body["display"], {"width": 1440, "height": 900, "ready": True})
         self.assertEqual(body["showcase"], {
             "zoom": 2.0,
             "pivot": {"x": 720, "y": 450},
@@ -365,7 +367,7 @@ class ControlAPITests(unittest.TestCase):
             "": 300, "0": 0, "10": 10, "900": 900, "5": 300, "-1": 300, "5m": 300,
         }.items():
             with self.subTest(raw=raw):
-                env = {"RELAY_CONTROL_IDLE_SECONDS": raw}
+                env = {"VIRDES_CONTROL_IDLE_SECONDS": raw}
                 self.assertEqual(control_api.idle_limit_seconds(env), expected)
 
     def test_health_reports_last_observed_browser_state(self):
@@ -450,8 +452,8 @@ class ControlAPITests(unittest.TestCase):
         request = urllib.request.Request(self.base + "/metrics")
         with urllib.request.urlopen(request) as response:
             body = response.read().decode("utf-8")
-        self.assertIn("relay_lease_transitions_total", body)
-        self.assertIn("relay_info", body)
+        self.assertIn("virdes_lease_transitions_total", body)
+        self.assertIn("virdes_info", body)
 
     def test_recording_routes_accept_human_or_bearer_token(self):
         started, _, body = self.request(
@@ -494,14 +496,14 @@ class ControlAPITests(unittest.TestCase):
         status, _, body = self.request(
             "POST",
             "/api/v1/recording/render",
-            {"name": "relay-20200101-000000.mp4", "keepPauses": True},
+            {"name": "virdes-20200101-000000.mp4", "keepPauses": True},
             token="test-operator-token",
         )
         self.assertEqual(status, 200)
         self.assertEqual(body["status"], "saved")
         self.assertEqual(
             self.recorder.render_again_calls[-1],
-            ("relay-20200101-000000.mp4", True),
+            ("virdes-20200101-000000.mp4", True),
         )
 
         # A bad name is a validation error, not a lookup.
@@ -526,7 +528,7 @@ class ControlAPITests(unittest.TestCase):
         status, _, body = self.request(
             "POST",
             "/api/v1/recording/render",
-            {"name": "relay-19990101-000000.mp4"},
+            {"name": "virdes-19990101-000000.mp4"},
             token="test-operator-token",
         )
         self.assertEqual(status, 404)
@@ -553,7 +555,7 @@ class ControlAPITests(unittest.TestCase):
         status, _, _ = self.request("POST", path, {"name": "../x.mp4"}, token=token)
         self.assertEqual(status, 422)
         status, _, _ = self.request(
-            "POST", path, {"name": "relay-19990101-000000.mp4"}, token=token
+            "POST", path, {"name": "virdes-19990101-000000.mp4"}, token=token
         )
         self.assertEqual(status, 404)
 
@@ -990,9 +992,9 @@ class RecordingDownloadTests(unittest.TestCase):
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory()
         cls.recordings = Path(cls.directory.name)
-        cls.media = cls.recordings / "relay-20260829-074638.mp4"
+        cls.media = cls.recordings / "virdes-20260829-074638.mp4"
         cls.media.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
-        cls.raw_media = cls.recordings / ".relay-20260829-074638.source.mp4"
+        cls.raw_media = cls.recordings / ".virdes-20260829-074638.source.mp4"
         cls.raw_media.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x01" * 64)
         cls.lease = ControlLease()
         app = ControlApplication(
@@ -1043,7 +1045,7 @@ class RecordingDownloadTests(unittest.TestCase):
 
     def test_download_serves_recording_with_operator_token(self):
         request = urllib.request.Request(
-            self.base + "/api/v1/recordings/relay-20260829-074638.mp4",
+            self.base + "/api/v1/recordings/virdes-20260829-074638.mp4",
             headers={"Authorization": "Bearer test-operator-token"},
         )
         with urllib.request.urlopen(request) as response:
@@ -1051,14 +1053,14 @@ class RecordingDownloadTests(unittest.TestCase):
             self.assertEqual(response.headers["Content-Type"], "video/mp4")
             self.assertEqual(
                 response.headers["Content-Disposition"],
-                'attachment; filename="relay-20260829-074638.mp4"',
+                'attachment; filename="virdes-20260829-074638.mp4"',
             )
             body = response.read()
         self.assertEqual(body, self.media.read_bytes())
 
     def test_download_accepts_human_capability(self):
         request = urllib.request.Request(
-            self.base + "/api/v1/recordings/relay-20260829-074638.mp4",
+            self.base + "/api/v1/recordings/virdes-20260829-074638.mp4",
             headers={"X-Human-Control-Token": "test-human-control-token"},
         )
         with urllib.request.urlopen(request) as response:
@@ -1066,17 +1068,17 @@ class RecordingDownloadTests(unittest.TestCase):
             self.assertTrue(response.read())
 
     def test_download_requires_authentication(self):
-        status, _, body = self.request("GET", "/api/v1/recordings/relay-20260829-074638.mp4")
+        status, _, body = self.request("GET", "/api/v1/recordings/virdes-20260829-074638.mp4")
         self.assertEqual(status, 401)
         self.assertEqual(body["error"]["code"], "UNAUTHORIZED")
 
     def test_download_rejects_invalid_names(self):
         for bad in (
-            "relay-test.mp4",
+            "virdes-test.mp4",
             "../../etc/passwd",
-            "relay-20260829-074638.mp4%00",
-            "relay.mp4",
-            "xrelay-20260829-074638.mp4",
+            "virdes-20260829-074638.mp4%00",
+            "virdes.mp4",
+            "xvirdes-20260829-074638.mp4",
         ):
             status, _, body = self.request(
                 "GET", f"/api/v1/recordings/{bad}", token="test-operator-token"
@@ -1087,7 +1089,7 @@ class RecordingDownloadTests(unittest.TestCase):
     def test_download_returns_404_for_missing_recording(self):
         status, _, body = self.request(
             "GET",
-            "/api/v1/recordings/relay-19990101-000000.mp4",
+            "/api/v1/recordings/virdes-19990101-000000.mp4",
             token="test-operator-token",
         )
         self.assertEqual(status, 404)
@@ -1095,7 +1097,7 @@ class RecordingDownloadTests(unittest.TestCase):
 
     def test_download_serves_raw_source_capture(self):
         request = urllib.request.Request(
-            self.base + "/api/v1/recordings/.relay-20260829-074638.source.mp4",
+            self.base + "/api/v1/recordings/.virdes-20260829-074638.source.mp4",
             headers={"Authorization": "Bearer test-operator-token"},
         )
         with urllib.request.urlopen(request) as response:
@@ -1103,18 +1105,18 @@ class RecordingDownloadTests(unittest.TestCase):
             self.assertEqual(response.headers["Content-Type"], "video/mp4")
             self.assertEqual(
                 response.headers["Content-Disposition"],
-                'attachment; filename=".relay-20260829-074638.source.mp4"',
+                'attachment; filename=".virdes-20260829-074638.source.mp4"',
             )
             body = response.read()
         self.assertEqual(body, self.raw_media.read_bytes())
 
     def test_download_rejects_invalid_raw_names(self):
         for bad in (
-            ".relay-test.source.mp4",
-            ".relay-20260829-074638.mp4",
-            ".relay-20260829-074638.source",
-            "relay-20260829-074638.source.mp4",
-            "..relay-20260829-074638.source.mp4",
+            ".virdes-test.source.mp4",
+            ".virdes-20260829-074638.mp4",
+            ".virdes-20260829-074638.source",
+            "virdes-20260829-074638.source.mp4",
+            "..virdes-20260829-074638.source.mp4",
         ):
             status, _, body = self.request(
                 "GET", f"/api/v1/recordings/{bad}", token="test-operator-token"
@@ -1249,7 +1251,7 @@ class ScreenshotSaveTests(unittest.TestCase):
                 ("snapshot.jpg", "wrong suffix"),
                 ("", "empty"),
                 ("../escape.png", "relative traversal"),
-                ("/etc/relay-escape.png", "outside allowed roots"),
+                ("/etc/virdes-escape.png", "outside allowed roots"),
             ):
                 status, _, body = self.request(
                     "POST",
@@ -1495,7 +1497,7 @@ class RecoveryEndpointTests(unittest.TestCase):
         self.assertTrue(body["recordingActive"])
         self.assertEqual(
             body["downloadPath"],
-            "/api/v1/recordings/.relay-20260908-123456.source.mp4",
+            "/api/v1/recordings/.virdes-20260908-123456.source.mp4",
         )
 
     def test_recovery_does_not_disturb_an_active_recording(self):
@@ -1748,18 +1750,18 @@ class SocketTerminalsTests(unittest.TestCase):
 class SelectTerminalsTests(unittest.TestCase):
     def test_native_mode_keeps_local_tmux_bridge(self):
         with (
-            patch.dict(os.environ, {"RELAY_NATIVE": "1"}),
+            patch.dict(os.environ, {"VIRDES_NATIVE": "1"}),
             patch.object(control_api, "TmuxBridge") as bridge_class,
         ):
-            result = control_api.select_terminals("/run/relay-access/a11y.sock")
+            result = control_api.select_terminals("/run/virdes-access/a11y.sock")
         self.assertIs(result, bridge_class.return_value)
         bridge_class.return_value.ensure_server.assert_called_once_with()
 
     def test_container_mode_uses_socket_client(self):
-        with patch.dict(os.environ, {"RELAY_NATIVE": "0"}):
-            result = control_api.select_terminals("/run/relay-access/a11y.sock")
+        with patch.dict(os.environ, {"VIRDES_NATIVE": "0"}):
+            result = control_api.select_terminals("/run/virdes-access/a11y.sock")
         self.assertIsInstance(result, control_api.SocketTerminals)
-        self.assertEqual(result.path, "/run/relay-access/a11y.sock")
+        self.assertEqual(result.path, "/run/virdes-access/a11y.sock")
 
 
 class SocketAccessibilityTests(unittest.TestCase):
@@ -1783,6 +1785,212 @@ class SocketAccessibilityTests(unittest.TestCase):
                 accessibility.observe("x")
             with self.assertRaises(control_api.SessionAdapterError):
                 accessibility.resolve("s1e1")
+
+
+class FakePreviews:
+    def __init__(self, status=204, app="web"):
+        self.status = status
+        self.app = app
+        self.calls = []
+
+    def allowed_app(self, port, cookies):
+        self.calls.append((port, cookies))
+        return self.status, self.app
+
+
+class FakeFiles:
+    def __init__(self):
+        self.on_upload = None
+
+    def upload(self, name, length, stream):
+        if self.on_upload is not None:
+            self.on_upload()
+        return {"name": name, "sizeBytes": length}
+
+
+class IdleControlTests(unittest.TestCase):
+    def setUp(self):
+        self.lease = ControlLease()
+        self.recorder = FakeRecorder()
+        self.files = FakeFiles()
+        self.previews = FakePreviews()
+        self.now = 0.0
+        self.app = ControlApplication(
+            token="test-operator-token",
+            human_token="test-human-control-token",
+            lease=self.lease,
+            input_controller=FakeInput(),
+            broker=FakeBroker(),
+            screenshotter=FakeScreenshot(),
+            accessibility=FakeAccessibility(),
+            cursor=FakeCursor(),
+            width=1440,
+            height=900,
+            recorder=self.recorder,
+            terminals=FakeTerminals(),
+            launcher=FakeLauncher(),
+            files=self.files,
+            previews=self.previews,
+        )
+        self.app.idle = IdleClock(60, self.app._idle_busy, clock=lambda: self.now)
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def health_idle(self):
+        response = self.app.handle("GET", "/api/v1/health", {}, None)
+        self.assertEqual(response.status, 200)
+        return json.loads(response.body)["idle"]
+
+    def test_untokened_health_does_not_reset_idle(self):
+        self.advance(30)
+        # headers=None must not break the token check or count as use.
+        response = self.app.handle("GET", "/api/v1/health", None, None)
+        self.assertEqual(json.loads(response.body)["idle"]["seconds"], 30)
+        self.advance(15)
+        self.assertEqual(self.health_idle()["seconds"], 45)
+
+    def test_authorized_request_resets_idle(self):
+        self.advance(30)
+        response = self.app.handle(
+            "GET",
+            "/api/v1/cursor",
+            {"Authorization": "Bearer test-operator-token"},
+            None,
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.health_idle()["seconds"], 0)
+
+    def test_health_with_token_counts_as_use(self):
+        self.advance(30)
+        response = self.app.handle(
+            "GET",
+            "/api/v1/health",
+            {"Authorization": "Bearer test-operator-token"},
+            None,
+        )
+        self.assertEqual(json.loads(response.body)["idle"]["seconds"], 0)
+
+    def test_human_token_request_counts_as_use(self):
+        self.advance(30)
+        response = self.app.handle(
+            "POST",
+            "/api/v1/embed/tickets",
+            {"X-Human-Control-Token": "test-human-control-token"},
+            {},
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.health_idle()["seconds"], 0)
+
+    def test_wrong_token_does_not_reset(self):
+        self.advance(30)
+        self.app.handle(
+            "GET",
+            "/api/v1/cursor",
+            {"Authorization": "Bearer wrong-operator-token"},
+            None,
+        )
+        self.assertEqual(self.health_idle()["seconds"], 30)
+
+    def test_agent_lease_keeps_idle_at_zero(self):
+        self.lease.claim_agent("agent-1")
+        self.advance(120)
+        self.assertEqual(self.health_idle()["seconds"], 0)
+        self.lease.release("agent", "agent-1")
+        self.advance(10)
+        self.assertEqual(self.health_idle()["seconds"], 10)
+
+    def test_pending_handoff_keeps_idle_at_zero(self):
+        self.app.handoff.ask("please look")
+        self.advance(120)
+        self.assertEqual(self.health_idle()["seconds"], 0)
+
+    def test_active_recording_keeps_idle_at_zero(self):
+        self.recorder.active = True
+        self.advance(120)
+        self.assertEqual(self.health_idle()["seconds"], 0)
+        self.recorder.active = False
+        self.advance(10)
+        self.assertEqual(self.health_idle()["seconds"], 10)
+
+    def test_rendering_recording_keeps_idle_at_zero(self):
+        rendering = RecordingState(
+            active=False, render={"status": "rendering", "path": "/x.mp4"}
+        )
+        with patch.object(self.recorder, "state", return_value=rendering):
+            self.advance(120)
+            self.assertEqual(self.health_idle()["seconds"], 0)
+
+    def test_allowed_preview_check_resets_and_refused_does_not(self):
+        headers = {"X-VirDes-Preview-Port": "5173", "Cookie": "virdes-preview=x"}
+        self.advance(30)
+        self.previews.status = 403
+        self.app.handle("GET", "/internal/preview/check", headers, None)
+        self.assertEqual(self.health_idle()["seconds"], 30)
+        self.previews.status = 204
+        self.app.handle("GET", "/internal/preview/check", headers, None)
+        self.assertEqual(self.health_idle()["seconds"], 0)
+        self.advance(30)
+        self.assertEqual(self.health_idle()["seconds"], 30)
+
+    def test_finished_upload_counts_until_the_end(self):
+        self.files.on_upload = lambda: self.advance(10)
+        response = self.app.receive_upload(
+            {
+                "X-Human-Control-Token": "test-human-control-token",
+                "Content-Length": "4",
+                "X-File-Name": "a.txt",
+            },
+            io.BytesIO(b"data"),
+        )
+        self.assertEqual(response.status, 201)
+        self.assertEqual(self.health_idle()["seconds"], 0)
+
+    def test_refused_upload_still_counts(self):
+        self.advance(30)
+        response = self.app.receive_upload(
+            {"X-Human-Control-Token": "test-human-control-token"}, io.BytesIO(b"")
+        )
+        self.assertEqual(response.status, 400)
+        self.assertEqual(self.health_idle()["seconds"], 0)
+
+    def test_upload_without_human_token_does_not_count(self):
+        self.advance(30)
+        response = self.app.receive_upload({}, io.BytesIO(b""))
+        self.assertEqual(response.status, 403)
+        self.assertEqual(self.health_idle()["seconds"], 30)
+
+
+class DesktopDrawnTests(unittest.TestCase):
+    def setUp(self):
+        self.now, self.visible, self.picture = 10.0, set(), b"small"
+        self.drawn = control_api.DesktopDrawn(lambda: self.picture, clock=lambda: self.now)
+        self.drawn._visible = lambda name: name in self.visible
+
+    def test_ready_when_the_wallpaper_is_on_the_screen(self):
+        self.picture = bytes(200_000)
+        self.assertFalse(self.drawn.ready())
+        self.visible.add("xfdesktop")
+        self.assertFalse(self.drawn.ready())
+        self.visible.add("xfce4-panel")
+        self.picture = b"small"
+        self.assertFalse(self.drawn.ready())
+        self.picture = bytes(200_000)
+        self.assertTrue(self.drawn.ready())
+        # Once drawn it stays ready; a person may close the panel.
+        self.visible.clear()
+        self.picture = b"small"
+        self.assertTrue(self.drawn.ready())
+
+    def test_a_plain_background_only_waits_a_while(self):
+        self.visible.update(control_api.DesktopDrawn.WINDOWS)
+        self.assertFalse(self.drawn.ready())
+        self.now += 5
+        self.assertTrue(self.drawn.ready())
+
+    def test_a_failing_search_is_not_ready(self):
+        with patch.object(control_api.subprocess, "run", side_effect=OSError):
+            self.assertFalse(control_api.DesktopDrawn(lambda: b"").ready())
 
 
 if __name__ == "__main__":

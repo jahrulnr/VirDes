@@ -3,7 +3,7 @@
     "browserName": "chromium",
     "cdpEndpoint": "http://127.0.0.1:9222",
     "initPage": [
-      "/etc/relay/playwright-init.ts"
+      "/etc/virdes/playwright-init.ts"
     ]
   }
 }

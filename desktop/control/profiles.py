@@ -98,9 +98,9 @@ DEFAULT_PROFILE = "dev"
 
 
 def startup_profile(environ: Mapping[str, str]) -> Profile:
-    name = environ.get("RELAY_PROFILE") or DEFAULT_PROFILE
+    name = environ.get("VIRDES_PROFILE") or DEFAULT_PROFILE
     if name not in PROFILES:
-        raise ValueError(f"RELAY_PROFILE must be one of {', '.join(PROFILES)}")
+        raise ValueError(f"VIRDES_PROFILE must be one of {', '.join(PROFILES)}")
     return PROFILES[name]
 
 

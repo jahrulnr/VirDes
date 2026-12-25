@@ -1,14 +1,15 @@
 # Agent guide
 
-Relay is a single-container Linux desktop for human–agent collaboration: noVNC
+VirDes is a single-container Linux desktop for human–agent collaboration: noVNC
 streaming, lease-based control handoff, bounded X11 input, AT-SPI grounding, and
 a Go MCP computer server that external agents drive.
 
 ## Layout
 
 - `desktop/control/` — control API, leases, validated input (`xdotool`), recording, tmux bridge, metrics/SSE
-- `desktop/broker/` — root install broker and the `relay-install` command (apt, `.deb`, extrepo, mise)
-- `computer-mcp/` — Go MCP `computer`, `ui_inspect`, `ask_human`, `record_screen`, and `terminal` tools
+- `desktop/broker/` — root install broker and the `virdes-install` command (apt, `.deb`, extrepo, mise)
+- `computer-mcp/` — Go MCP `computer`, `ui_inspect`, `ask_human`, `record_screen`, and `terminal` tools;
+  `cmd/virdes` + `internal/launcher` run on the host and start a desktop per agent (`docs/LAUNCHER.md`)
 - `web/` — browser shell (noVNC embed, sidebar with desktop controls, handoff UI)
 - `plugin/` — installable plugin: MCP connection and the `virtual-desktop` and `app-demo` skills
 - `tests/` — Python unit tests, static invariants, container smoke

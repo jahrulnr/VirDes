@@ -60,14 +60,14 @@ class ConfigTests(unittest.TestCase):
     def test_env_overrides(self):
         config = CleanupConfig.from_env(
             {
-                "RELAY_CLEANUP_ENABLED": "false",
-                "RELAY_CLEANUP_INTERVAL_SECONDS": "30",
-                "RELAY_CLEANUP_SCRATCH_AGE_SECONDS": "60",
-                "RELAY_CLEANUP_TEMP_AGE_SECONDS": "120",
-                "RELAY_CLEANUP_CACHE_LIMIT_BYTES": "1048576",
-                "RELAY_CLEANUP_LOW_FREE_BYTES": "2048",
-                "RELAY_CLEANUP_KEPT_WARN_BYTES": "4096",
-                "RELAY_CLEANUP_RECENT_SECONDS": "0",
+                "VIRDES_CLEANUP_ENABLED": "false",
+                "VIRDES_CLEANUP_INTERVAL_SECONDS": "30",
+                "VIRDES_CLEANUP_SCRATCH_AGE_SECONDS": "60",
+                "VIRDES_CLEANUP_TEMP_AGE_SECONDS": "120",
+                "VIRDES_CLEANUP_CACHE_LIMIT_BYTES": "1048576",
+                "VIRDES_CLEANUP_LOW_FREE_BYTES": "2048",
+                "VIRDES_CLEANUP_KEPT_WARN_BYTES": "4096",
+                "VIRDES_CLEANUP_RECENT_SECONDS": "0",
             }
         )
         self.assertFalse(config.enabled)
@@ -82,11 +82,11 @@ class ConfigTests(unittest.TestCase):
     def test_invalid_values_fall_back_to_defaults(self):
         config = CleanupConfig.from_env(
             {
-                "RELAY_CLEANUP_ENABLED": "maybe",
-                "RELAY_CLEANUP_SCRATCH_AGE_SECONDS": "0",
-                "RELAY_CLEANUP_TEMP_AGE_SECONDS": "-5",
-                "RELAY_CLEANUP_CACHE_LIMIT_BYTES": "lots",
-                "RELAY_CLEANUP_RECENT_SECONDS": "nan",
+                "VIRDES_CLEANUP_ENABLED": "maybe",
+                "VIRDES_CLEANUP_SCRATCH_AGE_SECONDS": "0",
+                "VIRDES_CLEANUP_TEMP_AGE_SECONDS": "-5",
+                "VIRDES_CLEANUP_CACHE_LIMIT_BYTES": "lots",
+                "VIRDES_CLEANUP_RECENT_SECONDS": "nan",
             }
         )
         self.assertTrue(config.enabled)
@@ -97,9 +97,9 @@ class ConfigTests(unittest.TestCase):
 
     def test_enabled_truthy_values(self):
         for raw in ("true", "1", "yes", "on", "TRUE"):
-            self.assertTrue(CleanupConfig.from_env({"RELAY_CLEANUP_ENABLED": raw}).enabled)
+            self.assertTrue(CleanupConfig.from_env({"VIRDES_CLEANUP_ENABLED": raw}).enabled)
         for raw in ("false", "0", "no", "off", "False"):
-            self.assertFalse(CleanupConfig.from_env({"RELAY_CLEANUP_ENABLED": raw}).enabled)
+            self.assertFalse(CleanupConfig.from_env({"VIRDES_CLEANUP_ENABLED": raw}).enabled)
 
 
 class MountInfoTests(unittest.TestCase):
@@ -713,7 +713,7 @@ class NativeCacheTests(ServiceFixture):
                 "--cache",
                 str(self.home / ".cache" / "npm"),
                 "--userconfig=/dev/null",
-                "--globalconfig=/etc/relay/cleanup-npmrc",
+                "--globalconfig=/etc/virdes/cleanup-npmrc",
                 "--logs-max=0",
                 "--no-update-notifier",
             ],
@@ -1818,8 +1818,8 @@ class StorageApiTests(unittest.TestCase):
         import urllib.request
 
         body = urllib.request.urlopen(self.base + "/metrics").read().decode()
-        self.assertIn("relay_storage_free_bytes 5368709120", body)
-        self.assertIn("relay_storage_total_bytes 17179869184", body)
+        self.assertIn("virdes_storage_free_bytes 5368709120", body)
+        self.assertIn("virdes_storage_total_bytes 17179869184", body)
 
     def test_health_includes_storage_summary(self):
         import urllib.request

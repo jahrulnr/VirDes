@@ -1,4 +1,4 @@
 interface:
   display_name: "App Demo"
-  short_description: "Record a clear demo video of an app in the Relay desktop"
+  short_description: "Record a clear demo video of an app in the VirDes desktop"
   default_prompt: "Use $app-demo to make a showcase video of this app."

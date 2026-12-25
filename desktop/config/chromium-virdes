@@ -1,4 +1,4 @@
-# Relay desktop browser defaults, sourced by /usr/bin/chromium through
+# VirDes desktop browser defaults, sourced by /usr/bin/chromium through
 # /etc/chromium.d/*. Every Chromium launch in the container — the desktop
 # launcher and the Playwright MCP CDP attach alike — shares one profile and
 # one loopback DevTools endpoint so both surfaces drive the same visible
@@ -11,4 +11,4 @@ CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-first-run"
 CHROMIUM_FLAGS="$CHROMIUM_FLAGS --hide-crash-restore-bubble"
 CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-sync"
 CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-features=TranslateUI"
-CHROMIUM_FLAGS="$CHROMIUM_FLAGS $(python3 -I /opt/relay/control/profiles.py chromium-flags)"
+CHROMIUM_FLAGS="$CHROMIUM_FLAGS $(python3 -I /opt/virdes/control/profiles.py chromium-flags)"

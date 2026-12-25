@@ -45,10 +45,10 @@ class BlockingRunner:
 class ProfileValueTests(unittest.TestCase):
     def test_dev_is_the_default_and_an_unknown_name_is_refused(self):
         self.assertEqual(startup_profile({}).name, "dev")
-        self.assertEqual(startup_profile({"RELAY_PROFILE": ""}).name, "dev")
-        self.assertEqual(startup_profile({"RELAY_PROFILE": "demo"}).name, "demo")
+        self.assertEqual(startup_profile({"VIRDES_PROFILE": ""}).name, "dev")
+        self.assertEqual(startup_profile({"VIRDES_PROFILE": "demo"}).name, "demo")
         with self.assertRaisesRegex(ValueError, "dev, demo"):
-            startup_profile({"RELAY_PROFILE": "fast"})
+            startup_profile({"VIRDES_PROFILE": "fast"})
 
     def test_the_demo_window_keeps_its_place_and_every_window_fits(self):
         self.assertEqual(PROFILES["demo"].browser_rect(1440, 900), (170, 60, 1100, 760))
@@ -72,14 +72,14 @@ class ProfileValueTests(unittest.TestCase):
             )
 
         self.assertEqual(
-            flags(RELAY_PROFILE="demo").stdout.strip(),
+            flags(VIRDES_PROFILE="demo").stdout.strip(),
             "--window-size=1100,760 --window-position=170,60",
         )
         self.assertEqual(
-            flags(RELAY_PROFILE="dev").stdout.strip(),
+            flags(VIRDES_PROFILE="dev").stdout.strip(),
             "--window-size=1400,840 --window-position=20,40",
         )
-        self.assertEqual(flags(RELAY_PROFILE="x").returncode, 64)
+        self.assertEqual(flags(VIRDES_PROFILE="x").returncode, 64)
 
 
 class AppTestCase(unittest.TestCase):

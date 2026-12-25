@@ -6,12 +6,12 @@ from pathlib import Path
 
 SCRIPT = (
     Path(__file__).parents[1]
-    / "desktop/scripts/relayctl.py"
+    / "desktop/scripts/virdesctl.py"
 )
-SPEC = importlib.util.spec_from_file_location("relayctl", SCRIPT)
-relayctl = importlib.util.module_from_spec(SPEC)
+SPEC = importlib.util.spec_from_file_location("virdesctl", SCRIPT)
+virdesctl = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
-SPEC.loader.exec_module(relayctl)
+SPEC.loader.exec_module(virdesctl)
 
 
 class FakeResponse:
@@ -39,10 +39,10 @@ class RecordingOpener:
         return self.response
 
 
-class RelayClientTests(unittest.TestCase):
+class VirDesClientTests(unittest.TestCase):
     def test_agent_claim_uses_bearer_capability_and_json_body(self):
         opener = RecordingOpener(FakeResponse(b'{"owner":"agent"}'))
-        client = relayctl.RelayClient(
+        client = virdesctl.VirDesClient(
             base_url="http://127.0.0.1:3000",
             token="operator-test-token",
             opener=opener,
@@ -60,7 +60,7 @@ class RelayClientTests(unittest.TestCase):
 
     def test_input_rejects_non_array_actions_before_network(self):
         opener = RecordingOpener()
-        client = relayctl.RelayClient(
+        client = virdesctl.VirDesClient(
             base_url="http://127.0.0.1:3000",
             token="operator-test-token",
             opener=opener,
@@ -73,7 +73,7 @@ class RelayClientTests(unittest.TestCase):
 
     def test_screenshot_returns_png_bytes(self):
         opener = RecordingOpener(FakeResponse(b"\x89PNG\r\n\x1a\n", "image/png"))
-        client = relayctl.RelayClient(
+        client = virdesctl.VirDesClient(
             base_url="http://127.0.0.1:3000",
             token="operator-test-token",
             opener=opener,
@@ -83,7 +83,7 @@ class RelayClientTests(unittest.TestCase):
 
     def test_cursor_uses_operator_capability(self):
         opener = RecordingOpener(FakeResponse(b'{"x":412,"y":265}'))
-        client = relayctl.RelayClient(
+        client = virdesctl.VirDesClient(
             base_url="http://127.0.0.1:3000",
             token="operator-test-token",
             opener=opener,
@@ -96,7 +96,7 @@ class RelayClientTests(unittest.TestCase):
 
     def test_install_uses_the_long_broker_timeout(self):
         opener = RecordingOpener(FakeResponse(b'{"status":"installed"}'))
-        client = relayctl.RelayClient(
+        client = virdesctl.VirDesClient(
             base_url="http://127.0.0.1:3000",
             token="operator-test-token",
             opener=opener,

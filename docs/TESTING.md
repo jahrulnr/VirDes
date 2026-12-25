@@ -39,15 +39,23 @@ binding and expected response headers, reject dangerous host integration, and fo
 `--no-sandbox`. The live smoke test checks health, metrics, the VNC greeting
 through the browser's websocket path, recording/streaming fields, actual X pointer movement, human preemption and 409 rejection, no key left pressed after a takeover during typing, a 1440x900
 screenshot, a 1440x900 camera-rendered MP4 with no published raw capture, AT-SPI
-output, that no port of Relay can be previewed, clipboard text both ways and its removal on release, and expected response headers.
+output, that no port of VirDes can be previewed, clipboard text both ways and its removal on release, and expected response headers.
 
-Go tests additionally cover Relay response validation, smooth-move generation,
+`tests/containers-check.sh IMAGE` checks
+[Docker inside the desktop](../README.md#docker-inside-the-desktop) with a small Compose
+project. It takes about a minute and downloads Docker.
+
+The launcher's Go tests use a stand-in for Docker. To check it with a real one, build it with
+`make launcher`, then follow [Set it up](LAUNCHER.md#set-it-up) with two agent sessions. Set
+`VIRDES_IDLE_STOP_SECONDS=60` to see the automatic stop.
+
+Go tests additionally cover VirDes response validation, smooth-move generation,
 the full computer action inventory, MCP image blocks, stateless reconnects, and
 control conflict propagation.
 
 The container smoke also covers the Playwright admission proxy in one of two
 orders per invocation: by default `apps/open` launches Chromium before the MCP
-tools attach; `RELAY_SMOKE_PLAYWRIGHT_FIRST=1` skips that open so the first
+tools attach; `VIRDES_SMOKE_PLAYWRIGHT_FIRST=1` skips that open so the first
 browser tool call cold-starts the shared browser through the proxy, then
 `apps/open` runs after the Playwright assertions. The script never kills
 desktop processes, so use a fresh isolated Compose project with a different
@@ -58,7 +66,7 @@ To inspect the final desktop image:
 
 ```bash
 docker compose ps
-docker compose exec -T desktop ps -eo user,pid,args
+docker compose exec -T desktop ps -eo user:16,pid,args
 docker compose logs --no-color --tail=100 desktop
 ```
 
@@ -73,17 +81,17 @@ that holds real user data. Use a dedicated project name and ports, with
 and `MCP_AUTH_TOKEN` values so ambient credentials are not picked up:
 
 ```bash
-COMPOSE_PROJECT_NAME=relay-storage-check COMPOSE_DISABLE_ENV_FILE=1 \
+COMPOSE_PROJECT_NAME=virdes-storage-check COMPOSE_DISABLE_ENV_FILE=1 \
 VNC_PASSWORD=testtest CONTROL_TOKEN=test-control-token \
 MCP_AUTH_TOKEN=test-mcp-token \
-RELAY_CLEANUP_ENABLED=false \
-RELAY_CLEANUP_CACHE_LIMIT_BYTES=1048576 \
-RELAY_CLEANUP_RECENT_SECONDS=0 \
-RELAY_CLEANUP_LOW_FREE_BYTES=0 \
+VIRDES_CLEANUP_ENABLED=false \
+VIRDES_CLEANUP_CACHE_LIMIT_BYTES=1048576 \
+VIRDES_CLEANUP_RECENT_SECONDS=0 \
+VIRDES_CLEANUP_LOW_FREE_BYTES=0 \
 docker compose up -d --build
 ```
 
-`RELAY_CLEANUP_ENABLED=false` keeps automatic passes off so only explicit
+`VIRDES_CLEANUP_ENABLED=false` keeps automatic passes off so only explicit
 jobs run; the 1 MiB cache limit and zero recent-window make a small fixture
 trigger eviction deterministically; `LOW_FREE_BYTES=0` isolates the cache
 trigger from disk-pressure logic.
@@ -136,7 +144,7 @@ Inside the container as the `desktop` user:
 
    ```bash
    docker compose exec -T desktop sh -lc \
-     'tail -n 50 /var/log/relay-storage/cleanup.log'
+     'tail -n 50 /var/log/virdes-storage/cleanup.log'
    ```
 
 Expected outcomes: preview lists candidates without deleting; run frees
@@ -144,11 +152,11 @@ bytes only inside the mutating roots; report-only roots are byte-identical
 afterward; a second `run` finds no replayed work. If the npm cache cannot
 be populated offline, substitute any locally generatable tarball — the
 requirement is only that `npm cache add` stores more than
-`RELAY_CLEANUP_CACHE_LIMIT_BYTES` inside the container.
+`VIRDES_CLEANUP_CACHE_LIMIT_BYTES` inside the container.
 
 ## Manual two-controller handoff
 
-1. Start Relay and open `http://127.0.0.1:3000` in a browser. Enter the configured
+1. Start VirDes and open `http://127.0.0.1:3000` in a browser. Enter the configured
    VNC password (`testtest` in the loopback-only Compose default). Leave the UI in
    observer mode. Confirm the stage has no floating session overlays, the lease
    card and desktop controls are in the sidebar, and centered **Take control**
@@ -162,7 +170,7 @@ requirement is only that `npm cache add` stores more than
    ```bash
    while true; do
      curl -fsS -X POST http://127.0.0.1:3000/api/v1/control/agent/heartbeat \
-       -H "Authorization: Bearer $RELAY_TOKEN" \
+       -H "Authorization: Bearer $VIRDES_TOKEN" \
        -H 'Content-Type: application/json' \
        -d '{"agentId":"demo-agent"}' >/dev/null || break
      sleep 5
@@ -187,7 +195,7 @@ requirement is only that `npm cache add` stores more than
    see the same desktop and real cursor; a takeover in either window makes the other
    observer-only on its next status refresh.
 
-7. Start the desktop with `RELAY_CONTROL_IDLE_SECONDS=20`, take control, and stop
+7. Start the desktop with `VIRDES_CONTROL_IDLE_SECONDS=20`, take control, and stop
    using the page. A warning must appear after 10 seconds, moving the pointer must
    remove it, and 20 seconds without input must release control and show the reason.
 
@@ -212,7 +220,7 @@ Confirm the single `desktop` service becomes healthy, neither endpoint returns
 endpoint; it must complete — the MCP transport is stateless across recreation.
 
 For install replay, install a harmless package from a desktop terminal with
-`relay-install tree`, then recreate the desktop:
+`virdes-install tree`, then recreate the desktop:
 
 ```bash
 docker compose up -d --force-recreate

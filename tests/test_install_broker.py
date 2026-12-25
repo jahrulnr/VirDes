@@ -1,4 +1,5 @@
 import json
+import os
 import socket
 import socketserver
 import subprocess
@@ -8,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from desktop.broker import install_broker
 from desktop.broker.install_broker import (
@@ -163,6 +165,20 @@ class NormalizePlanTests(unittest.TestCase):
         outside.write_bytes(b"deb")
         with self.assertRaises(ValidationError):
             normalize_plan({"kind": "deb", "path": str(outside)}, home)
+
+    def test_deb_is_refused_with_containers_in_the_desktop(self):
+        with tempfile.TemporaryDirectory() as home:
+            package = Path(home) / "tool.deb"
+            package.write_bytes(b"package")
+            plan = {"kind": "deb", "path": str(package)}
+            with patch.dict(os.environ, {"VIRDES_CONTAINERS": "true"}):
+                with self.assertRaisesRegex(ValidationError, "VIRDES_CONTAINERS"):
+                    normalize_plan(plan, Path(home))
+                self.assertEqual(
+                    normalize_plan({"kind": "apt", "packages": ["jq"]}, Path(home))["packages"], ["jq"]
+                )
+            with patch.dict(os.environ, {"VIRDES_CONTAINERS": "false"}):
+                self.assertEqual(normalize_plan(plan, Path(home))["kind"], "deb")
 
     def test_deb_rules(self):
         home = self.home / "home"

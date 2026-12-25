@@ -1,4 +1,4 @@
-# Spec: Relay AI Desktop
+# Spec: VirDes
 
 ## Objective
 
@@ -50,17 +50,18 @@ runtime-installed Electron apps.
   desktop profile and debug-capable browser tools, rather than starting a
   separate Chromium process directly.
 - Let a person open a web app that runs in the desktop in their own browser, on its own
-  origin. The services of Relay itself can never be opened this way.
+  origin. The services of VirDes itself can never be opened this way.
 - Share clipboard text between the browser and the desktop while a human lease is
   active.
 - Install languages, APT packages, local `.deb` files, and extra signed
   repositories at runtime with one command and no approval step.
 - Offer opt-in persistence for desktop files, `~/workspace`, successful install
   plans across container recreation.
-- Work with any agent that speaks MCP. Relay ships no agent, model configuration, or
+- Work with any agent that speaks MCP. VirDes ships no agent, model configuration, or
   chat UI.
 - Reset all persisted state with one documented command.
 - Operate as one Docker Compose service and one runtime container.
+- One desktop for each agent session, started and stopped on demand by a launcher on the host.
 
 ## Product rules
 
@@ -114,7 +115,7 @@ runtime-installed Electron apps.
 - `Dockerfile` — MCP build stages plus the final desktop image
 - `desktop/` — XFCE profile, Supervisor config, control service,
   install broker, health check, and entrypoint
-- `computer-mcp/` — typed computer-use adapter and Relay API client
+- `computer-mcp/` — typed computer-use adapter and VirDes API client
 - `plugin/` — installable plugin with the MCP connection and the agent skills
 - `web/` — browser page: noVNC screen, handoff, and session tools
 - `tests/` — unit, static, browser, container-smoke, and handoff checks
@@ -155,7 +156,7 @@ README.
   display session.
 - AI input moves the real X pointer observed by every viewer.
 - Screenshot and accessibility endpoints return bounded responses.
-- `relay-install go postgresql-client` works in a fresh container without a
+- `virdes-install go postgresql-client` works in a fresh container without a
   prompt, and shell syntax in a package name is rejected.
 - With persistence on, home files survive down/up; `down -v` resets them.
 - An old agent conversation can call MCP tools after container recreation without

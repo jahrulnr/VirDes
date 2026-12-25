@@ -7,14 +7,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
 const display = `{"display":{"width":1440,"height":900}}`
 
 // batchBackend fails the input with the given number, counting from 1.
 type batchBackend struct {
-	fakeRelay
+	fakeVirDes
 	failAt    int
 	failure   error
 	inputs    int
@@ -22,10 +22,10 @@ type batchBackend struct {
 }
 
 func newBatchBackend() *batchBackend {
-	return &batchBackend{fakeRelay: fakeRelay{controlState: []byte(display), png: []byte("png")}}
+	return &batchBackend{fakeVirDes: fakeVirDes{controlState: []byte(display), png: []byte("png")}}
 }
 
-func (b *batchBackend) input(actions []relay.Action) error {
+func (b *batchBackend) input(actions []virdes.Action) error {
 	b.inputs++
 	if b.inputs == b.failAt {
 		return b.failure
@@ -34,12 +34,12 @@ func (b *batchBackend) input(actions []relay.Action) error {
 	return nil
 }
 
-func (b *batchBackend) Apply(_ context.Context, _ string, actions []relay.Action) error {
+func (b *batchBackend) Apply(_ context.Context, _ string, actions []virdes.Action) error {
 	b.claims++
 	return b.input(actions)
 }
 
-func (b *batchBackend) Continue(_ context.Context, _ string, actions []relay.Action) error {
+func (b *batchBackend) Continue(_ context.Context, _ string, actions []virdes.Action) error {
 	b.continues++
 	return b.input(actions)
 }
@@ -108,7 +108,7 @@ func TestBatchStopsAtTheFirstFailure(t *testing.T) {
 func TestBatchStopsWhenAHumanTakesControl(t *testing.T) {
 	backend := newBatchBackend()
 	backend.failAt = 2
-	backend.failure = &relay.APIError{Status: http.StatusConflict, Code: "CONTROL_CONFLICT", Message: "preempted"}
+	backend.failure = &virdes.APIError{Status: http.StatusConflict, Code: "CONTROL_CONFLICT", Message: "preempted"}
 	result, err := NewService(backend, "agent").Execute(context.Background(), batchInput(
 		Input{Action: "left_mouse_down", Coordinate: []int{5, 5}}, Input{Action: "mouse_move", Coordinate: []int{50, 50}}, pressTab,
 	))

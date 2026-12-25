@@ -1,28 +1,28 @@
 const START_PAGE = "http://127.0.0.1:8080/start-page/index.html";
-const RELAY_SHELL_ORIGIN = "http://127.0.0.1:8080";
+const VIRDES_SHELL_ORIGIN = "http://127.0.0.1:8080";
 
-// Chromium can restore the old Relay shell tab from a persistent profile before
+// Chromium can restore the old VirDes shell tab from a persistent profile before
 // the startup preference takes effect. Normalize that initial browser state once,
 // while leaving every tab opened later by the agent or human untouched. The
 // guard is per browser context because the MCP server can create a new browser
 // after an earlier context was closed.
 const preparedContexts = new WeakSet();
 
-function isRelayPage(url: string, pathname: string): boolean {
+function isVirDesPage(url: string, pathname: string): boolean {
   try {
     const parsed = new URL(url);
-    return parsed.origin === RELAY_SHELL_ORIGIN && parsed.pathname === pathname;
+    return parsed.origin === VIRDES_SHELL_ORIGIN && parsed.pathname === pathname;
   } catch {
     return false;
   }
 }
 
 function isStartPage(url: string): boolean {
-  return isRelayPage(url, "/start-page/index.html");
+  return isVirDesPage(url, "/start-page/index.html");
 }
 
 function isBootPage(url: string): boolean {
-  return url === "about:blank" || url === "chrome://newtab/" || isRelayPage(url, "/");
+  return url === "about:blank" || url === "chrome://newtab/" || isVirDesPage(url, "/");
 }
 
 export default async ({ page }) => {

@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/relay-ai/desktop/computer-mcp/internal/relay"
+	"github.com/jahrulnr/virdes/computer-mcp/internal/virdes"
 )
 
 // callBrowser runs one tool call and returns the error message, or "".
@@ -30,15 +30,15 @@ func callBrowser(t *testing.T, address, tool string) string {
 }
 
 func TestBrowserResultIsWithheldAfterATakeover(t *testing.T) {
-	for name, after := range map[string]relay.LeaseState{
+	for name, after := range map[string]virdes.LeaseState{
 		"person still has control": {Owner: "human", Takeovers: 1},
 		"person already released":  {Owner: "none", Takeovers: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var now atomic.Value
-			now.Store(relay.LeaseState{Owner: "none"})
-			backend := &fakePlaywrightBackend{leaseFn: func() (relay.LeaseState, error) {
-				return now.Load().(relay.LeaseState), nil
+			now.Store(virdes.LeaseState{Owner: "none"})
+			backend := &fakePlaywrightBackend{leaseFn: func() (virdes.LeaseState, error) {
+				return now.Load().(virdes.LeaseState), nil
 			}}
 			upstream := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				now.Store(after)
@@ -58,8 +58,8 @@ func TestBrowserResultIsWithheldAfterATakeover(t *testing.T) {
 
 func TestBrowserLogsStayPrivateUntilAPageIsLoaded(t *testing.T) {
 	var takeovers atomic.Int64
-	backend := &fakePlaywrightBackend{leaseFn: func() (relay.LeaseState, error) {
-		return relay.LeaseState{Owner: "none", Takeovers: int(takeovers.Load())}, nil
+	backend := &fakePlaywrightBackend{leaseFn: func() (virdes.LeaseState, error) {
+		return virdes.LeaseState{Owner: "none", Takeovers: int(takeovers.Load())}, nil
 	}}
 	upstream := &rpcUpstream{}
 	var ready atomic.Bool

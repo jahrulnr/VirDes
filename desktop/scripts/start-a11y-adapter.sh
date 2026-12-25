@@ -3,5 +3,5 @@
 # with the XFCE session, then runs the adapter as the desktop user.
 set -eu
 
-. /opt/relay/scripts/desktop-storage-env.sh
-exec /usr/bin/python3 /opt/relay/control/a11y_service.py
+. /opt/virdes/scripts/desktop-storage-env.sh
+exec /usr/bin/python3 /opt/virdes/control/a11y_service.py

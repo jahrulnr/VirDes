@@ -23,15 +23,20 @@ deployment it must travel only over HTTPS.
 ## Health and lease
 
 - `GET /api/v1/health` — status, version and source revision (`dev` and `null` for a
-  build from source), uptime, display dimensions, current lease, recording
+  build from source), uptime, display dimensions, `display.ready` once the desktop is
+  drawn after a start, current lease, recording
   state, streaming backend (`vnc`), last observed desktop browser
   launch state, storage free/total summary, AI showcase zoom state, the active
   `profile`, and
   `handoff.idleLimitSeconds`, the time a viewer keeps control without input
-  (`0` means no limit); public.
+  (`0` means no limit); public. `idle` is `{seconds, stopAfterSeconds}`: the time since the
+  last use, and the limit of `VIRDES_IDLE_STOP_SECONDS` or `null`. At the limit the
+  container stops itself with exit code 0. Every request with a valid token is a use,
+  whatever it asks; it stays at 0 while somebody has control, a request for a person is
+  open, or a recording runs or renders. Read it without a token to leave it as it is.
 - `GET /api/v1/events` — recent control and lifecycle events; public.
 - `GET /api/v1/events/stream` — Server-Sent Events stream of the same event log; public.
-- `GET /metrics` — Prometheus text exposition of relay counters; public.
+- `GET /metrics` — Prometheus text exposition of the VirDes counters; public.
 - `GET /api/v1/control` — current lease; public.
 - `POST /api/v1/control/agent/{claim|heartbeat|release}` — body
   `{"agentId":"operator-1"}`; bearer token required.
@@ -99,7 +104,7 @@ reports it as `takeover`, and a public `takeover.changed` event follows.
   `CONTROL_LOCKED`, and locking ends the control that a person has. **Unlock control** on
   the page, or this route, ends it. A request from `ask_human` waits for that.
 
-The choice lasts until the container restarts; `RELAY_TAKEOVER` sets the one it starts with.
+The choice lasts until the container restarts; `VIRDES_TAKEOVER` sets the one it starts with.
 
 ### Private while a person has control
 
@@ -137,8 +142,8 @@ takeover; it does not contain a program that the agent started in the desktop be
 - `POST /api/v1/screenshot/save` — bearer token or human capability; body
   `{"path":"/tmp/shot.png"}` (absolute) or `{"path":"step.png"}` (a file
   name of letters, digits, dots, dashes, and underscores, written under
-  `/home/desktop/Downloads/screenshots/`). Absolute paths must end in `.png` and stay under the relay screenshots dir, the recordings dir,
-  `/tmp`, `/home/desktop`, or `/var/lib/relay`. Captures a fresh frame and
+  `/home/desktop/Downloads/screenshots/`). Absolute paths must end in `.png` and stay under the screenshots folder, the recordings dir,
+  `/tmp`, `/home/desktop`, or `/var/lib/virdes`. Captures a fresh frame and
   returns `{path, sizeBytes, timestamp, location:"container"}` — the file
   lives inside the desktop container. Files saved under the screenshots dir
   (bare filenames, or absolute paths inside it) also return `downloadPath`
@@ -245,7 +250,7 @@ short blocking settle pause, so a window or page can react before the next actio
 - `POST /api/v1/profile` — `{"profile": "dev"}` or `"demo"`; human capability, so the agent
   cannot switch. The open browser window moves to its place in that profile, and a public
   `profile.changed` event follows. The choice lasts until the container restarts;
-  `RELAY_PROFILE` sets the one it starts with.
+  `VIRDES_PROFILE` sets the one it starts with.
 
 While a recording runs, `pace` is that of `demo` in both profiles. The selected profile,
 its view, and its browser window stay as they are. A text is never typed for longer than
@@ -318,13 +323,13 @@ remove it and is reported by the recovery endpoints below.
   the raw capture for recovery; one that fails later surfaces through
   `render.status:"failed"`.
 - `POST /api/v1/recording/render` — bearer token or human capability; renders a kept
-  take again and replaces its MP4. Optional body `{"name": "relay-….mp4",
+  take again and replaces its MP4. Optional body `{"name": "virdes-….mp4",
   "keepPauses": true}`; without `name` it uses the newest kept take. Answers like
   `stop`. Returns 404 when the take is no longer kept and 409 while a capture or render
   is running.
 - `POST /api/v1/recording/review` — bearer token or human capability; returns an
   `image/jpeg` with 3 to 15 evenly spaced frames of a saved recording and their times.
-  Optional body `{"name": "relay-….mp4"}`; without `name` it uses the newest recording.
+  Optional body `{"name": "virdes-….mp4"}`; without `name` it uses the newest recording.
   Returns 404 when there is none.
 - `POST /api/v1/recording/activity` — operator bearer token; body `{}`. Notes on the
   timeline that the agent just acted outside `/api/v1/input`. The MCP server sends it for
@@ -335,11 +340,11 @@ remove it and is reported by the recovery endpoints below.
 - `GET /api/v1/recording/recovery` — operator token or human capability; reports raw
   capture status without disturbing anything: `{rawPath, exists, sizeBytes,
   recordingActive, downloadPath}`. Use it after a `SAVE_RECORDING` 503 to find the
-  retained `.relay-…source.mp4`. The same info is available as
+  retained `.virdes-…source.mp4`. The same info is available as
   `POST /api/v1/recording/recovery` (body `{}`) for MCP clients.
 - `GET /api/v1/recordings/{name}` — bearer token or human capability; streams one
   saved MP4 or raw source capture. `name` must match
-  `relay-YYYYMMDD-HHMMSS.mp4` or `.relay-YYYYMMDD-HHMMSS.source.mp4`; anything else
+  `virdes-YYYYMMDD-HHMMSS.mp4` or `.virdes-YYYYMMDD-HHMMSS.source.mp4`; anything else
   returns 422 and a missing file returns 404. The response is `video/mp4` with
   `Content-Disposition: attachment`. A `Range` header with one byte range gets a 206
   answer, so a player can seek; a range outside the file gets 416.
@@ -358,12 +363,12 @@ is persistent.
   limitBytes, render?}`. `render` is the status of the last render, with `error` when it
   failed.
 - `POST /api/v1/evidence/link` — bearer token or human capability; body
-  `{"name": "relay-….mp4"}`; returns `{url, expiresInSeconds}` for a video or image element,
+  `{"name": "virdes-….mp4"}`; returns `{url, expiresInSeconds}` for a video or image element,
   which cannot send a token. An unknown name returns 404.
 - `GET /api/v1/evidence/files/{ticket}` — no token; the unguessable ticket in the URL is
   the permission. It opens one file and returns 404 when it has expired.
 
-When all files together pass `RELAY_EVIDENCE_MAX_MB` (default 4096, `0` for no limit), the
+When all files together pass `VIRDES_EVIDENCE_MAX_MB` (default 4096, `0` for no limit), the
 oldest are removed after the next save. The newest recording, the newest screenshot, a
 recording that is still rendering, and raw captures always stay. Each removal is an
 `evidence.pruned` event.
@@ -417,8 +422,8 @@ run as the host user. Prefer `POST /api/v1/apps/open` (or the MCP `computer`
 
 `GET /api/v1/health` embeds a short `storage` object
 (`{freeBytes, totalBytes, warnings}` or `{"status":"unavailable"}`) from the
-same cheap summary, and `/metrics` publishes `relay_storage_free_bytes` and
-`relay_storage_total_bytes` gauges when the summary is available. Neither
+same cheap summary, and `/metrics` publishes `virdes_storage_free_bytes` and
+`virdes_storage_total_bytes` gauges when the summary is available. Neither
 path ever triggers a filesystem scan.
 
 The computer MCP `storage` tool mirrors this contract: `action` accepts
@@ -429,9 +434,9 @@ The computer MCP `storage` tool mirrors this contract: `action` accepts
 - `POST /api/v1/apps/open` — bearer token; body `{"url":"http://127.0.0.1:8077"}`.
   Opens the URL inside the human's desktop session (the `desktop` account,
   shared `/home/desktop/.config/chromium` profile, and the Chromium flags
-  every container browser launch sources from `/etc/chromium.d/relay`). The
+  every container browser launch sources from `/etc/chromium.d/virdes`). The
   request is forwarded to the UID-1000 session adapter on
-  `/run/relay-access/a11y.sock`. When a visible Chromium window already
+  `/run/virdes-access/a11y.sock`. When a visible Chromium window already
   exists, the URL opens as a tab in the frontmost one; otherwise a new window
   is spawned. Either way the window is then moved to the place that the active
   [profile](#profiles) gives it and raised, so coordinate-targeted input stays
@@ -439,7 +444,7 @@ The computer MCP `storage` tool mirrors this contract: `action` accepts
   credentials are accepted (422 otherwise). A browser process that exits
   nonzero reports 503 with its exit code and the last useful line of browser
   output. A launch that produces no window within ten seconds also reports
-  503. Browser output is appended to `/tmp/relay-chromium.log` inside the
+  503. Browser output is appended to `/tmp/virdes-chromium.log` inside the
   container. On success the response is
   `{"url":..., "windowId":..., "title":..., "focused":...}`.
 
@@ -469,8 +474,8 @@ server exposes:
   Chromium window, which is moved to its place in the active profile and raised. The `screenshot` action accepts an optional `save_path`
   (absolute `.png` path or bare filename). Bare filenames are written under
   `/home/desktop/Downloads/screenshots/`; absolute paths must stay under
-  the relay screenshots dir, the recordings dir, `/tmp`, `/home/desktop`, or
-  `/var/lib/relay`. The response text then includes the saved path and
+  the screenshots folder, the recordings dir, `/tmp`, `/home/desktop`, or
+  `/var/lib/virdes`. The response text then includes the saved path and
   timestamp. `wait_for_idle` polls the control lease until no agent or human
   holds it (default 30 s, max 110 s; pass it as `duration`). `actions` runs
   several steps in one call; see [Action lists](#action-lists);
@@ -519,7 +524,7 @@ already handed to Chromium may still finish, and protocol discovery
 endpoint (`127.0.0.1:9222`) and the Playwright upstream
 (`127.0.0.1:8931`) bind to container loopback only — raw CDP and direct
 Playwright access are never published. Use Playwright tools
-for DOM, console, network, and browser debugging; use `relay__computer` for
+for DOM, console, network, and browser debugging; use `virdes__computer` for
 the OS desktop, window manager, pointer, keyboard, and non-browser
 surfaces. Both surfaces address the same visible browser session.
 
@@ -537,7 +542,7 @@ this, and streams them from the control API:
 
 ```bash
 curl -OJ -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
-  http://127.0.0.1:8091/api/v1/recordings/relay-20261225-090000.mp4
+  http://127.0.0.1:8091/api/v1/recordings/virdes-20261225-090000.mp4
 ```
 
 `record_screen` returns the path of each file as `downloadPath`. A download may take up to
@@ -584,7 +589,7 @@ Example client config for an agent:
 ```json
 {
   "mcpServers": {
-    "relay": {
+    "virdes": {
       "type": "http",
       "url": "http://127.0.0.1:8091/mcp",
       "headers": { "Authorization": "Bearer <MCP_AUTH_TOKEN>" }
@@ -622,11 +627,11 @@ control, **Take control**, **Release control**, and the agent's request for help
 no tools. Set the origins that may frame it, and use exact ones:
 
 ```bash
-RELAY_EMBED_ORIGINS="https://app.example.com http://127.0.0.1:5173"
+VIRDES_EMBED_ORIGINS="https://app.example.com http://127.0.0.1:5173"
 ```
 
-Without a value only Relay's own origin may. Paths and wildcards are refused at startup.
-Every other page of Relay stays closed to frames.
+Without a value only VirDes's own origin may. Paths and wildcards are refused at startup.
+Every other page of VirDes stays closed to frames.
 
 ### Sign-in
 
@@ -641,12 +646,16 @@ password, gets a ticket, and the host page hands it to the frame.
 - `GET /api/v1/embed` — `{version, origins}`; public.
 
 Call the first route from the server, never from the page: it needs the password, and
-Relay sends no CORS headers. Do not put a ticket in a URL.
+VirDes sends no CORS headers. Do not put a ticket in the path or the query of a URL.
+
+The normal page `/` accepts a ticket too, as `/#ticket=…`, and removes it from the address
+before it uses it. The part behind `#` is not sent to a server. The
+[launcher](LAUNCHER.md) opens the user's own browser this way.
 
 ### Messages
 
-All messages are objects with `relay: 1`, sent with `postMessage`. Check `event.origin`
-and `event.source` in the host page, and give Relay's origin as the target. The frame does
+All messages are objects with `virdes: 1`, sent with `postMessage`. Check `event.origin`
+and `event.source` in the host page, and give VirDes's origin as the target. The frame does
 the same check: it hears only its parent window at a listed origin.
 
 From the frame:
@@ -662,16 +671,16 @@ To the frame: `{type: "ticket", ticket}`, `{type: "take_control"}`,
 `{type: "focus"}`.
 
 ```html
-<iframe id="relay" src="http://127.0.0.1:3000/embed" allow="fullscreen"></iframe>
+<iframe id="virdes" src="http://127.0.0.1:3000/embed" allow="fullscreen"></iframe>
 <script type="module">
-  const relay = "http://127.0.0.1:3000";
-  const frame = document.querySelector("#relay");
+  const virdes = "http://127.0.0.1:3000";
+  const frame = document.querySelector("#virdes");
   addEventListener("message", async ({ origin, source, data }) => {
-    if (origin !== relay || source !== frame.contentWindow || data?.relay !== 1) return;
+    if (origin !== virdes || source !== frame.contentWindow || data?.virdes !== 1) return;
     if (data.type === "ready") {
       // Your own route. It calls POST /api/v1/embed/tickets.
-      const { ticket } = await (await fetch("/relay-ticket", { method: "POST" })).json();
-      source.postMessage({ relay: 1, type: "ticket", ticket }, relay);
+      const { ticket } = await (await fetch("/virdes-ticket", { method: "POST" })).json();
+      source.postMessage({ virdes: 1, type: "ticket", ticket }, virdes);
     }
   });
 </script>
@@ -681,7 +690,7 @@ To the frame: `{type: "ticket", ticket}`, `{type: "take_control"}`,
 
 - **Its own message when nothing loads.** With the container stopped, the frame has no page
   and sends nothing. Treat no `ready` within a few seconds as "not running".
-- **`frame-src`** with Relay's origin, when the host page has a Content Security Policy.
+- **`frame-src`** with VirDes's origin, when the host page has a Content Security Policy.
 - **HTTPS on both sides**, or loopback addresses. An HTTPS page cannot frame plain HTTP,
   except on loopback.
 - **`allow="fullscreen"`** for the shortcut Ctrl+Shift+F.
@@ -711,7 +720,7 @@ needed. The operator token is refused: an agent uses the terminal.
 - An upload lands in `/home/desktop/Downloads` and belongs to the desktop user. It never
   replaces a file: the second `a.txt` becomes `a (1).txt`. It appears only when it is
   complete; a canceled or interrupted one leaves nothing.
-- `RELAY_UPLOAD_MAX_MB` is the largest size, 2048 by default. The desktop also keeps
+- `VIRDES_UPLOAD_MAX_MB` is the largest size, 2048 by default. The desktop also keeps
   256 MB of free disk space for itself.
 - A name with a path in it is refused with 422. Control characters become `_`.
 - Failures: 413 `PAYLOAD_TOO_LARGE`, 507 `DISK_FULL`, 400 `UPLOAD_INCOMPLETE`.
@@ -725,7 +734,7 @@ Nothing is opened or installed automatically. To install a `.deb`, see
 
 **Web apps** in the sidebar lists the ports that programs of the desktop user listen on.
 **Open** shows the app in the browser of the person, at `http://5173.localhost:3000` for
-port 5173 when Relay is at port 3000. Hot reload and apps that live at `/` work without
+port 5173 when VirDes is at port 3000. Hot reload and apps that live at `/` work without
 settings in the app, and the app may listen on `localhost` only.
 
 | Route | Request | Answer |
@@ -734,13 +743,13 @@ settings in the app, and the app may listen on `localhost` only.
 | `POST /api/v1/previews/open` | `{port}` | `{host, path, expiresInSeconds}` |
 
 Both need the VNC password in `X-Human-Control-Token`; the operator token is refused. Send
-the browser to `http://<host>:<port of Relay><path>` as a top-level page within 60 seconds.
+the browser to `http://<host>:<port of VirDes><path>` as a top-level page within 60 seconds.
 The path works once and leaves a cookie for that one app. Another browser gets 401.
 
-- Relay's own ports are refused with 403 `PORT_RESERVED`, and so is every request to them.
+- VirDes's own ports are refused with 403 `PORT_RESERVED`, and so is every request to them.
   A port without an app is 404, and so is one of another user, such as a system service.
-- The app has its own origin and cookies. It cannot reach the page or the session of Relay.
-- The address works only on the computer that runs Relay, or through an SSH tunnel to it.
+- The app has its own origin and cookies. It cannot reach the page or the session of VirDes.
+- The address works only on the computer that runs VirDes, or through an SSH tunnel to it.
   Chrome, Edge, and Firefox know `*.localhost`. Safari needs macOS 26, or a line such as
   `127.0.0.1 5173.localhost` in `/etc/hosts`.
 - A page that calls a second server at `http://localhost:4000` does not find it, because
@@ -774,7 +783,7 @@ clipboard at all.
 
 ## Runtime installs
 
-Inside the desktop, use `relay-install` (run `relay-install --help`). It picks the
+Inside the desktop, use `virdes-install` (run `virdes-install --help`). It picks the
 route, waits for other installs, and prints a short result. Over HTTP, the same
 broker accepts one plan at a time and needs no approval:
 
@@ -799,7 +808,7 @@ Content-Type: application/json
   "versions": {"jq": "1.6-2.1"},
   "diskUsed": "1.1 MB",
   "seconds": 4.2,
-  "log": "/var/log/relay-install/apt.log"
+  "log": "/var/log/virdes-install/apt.log"
 }
 ```
 
@@ -810,10 +819,10 @@ refresh at most once an hour, and again after a repository is enabled. An instal
 may take several minutes; the client timeout is 920 seconds.
 
 Languages are not available on this route, because mise runs as the desktop user.
-Use `relay-install` in a terminal session.
+Use `virdes-install` in a terminal session.
 
 Each install emits `install.completed` or `install.failed` in the event log,
-including installs started with `relay-install`.
+including installs started with `virdes-install`.
 
 ## Errors
 
