@@ -3,7 +3,9 @@
 A virtual desktop where AI agents work and humans can take over anytime, in one Docker
 container. Bring your own agent: anything that speaks MCP can drive it.
 
-![VirDes in observer mode, with a real Linux cursor and Take control button](docs/assets/virdes-desktop.png)
+![An agent draws a diagram in VirDes and asks for help. A person takes control, adds a box, and hands back. The agent finishes, and its recording shows the same moment.](docs/assets/virdes-showcase.gif)
+
+*One session, two views: the page that you watch, and the recording that the agent makes.*
 
 VirDes packages a complete XFCE desktop into one Docker container and streams it
 to the browser. An AI can inspect and operate that same 1440×900 session through
