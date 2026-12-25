@@ -363,8 +363,9 @@ rg -q -- '--no-sandbox' desktop/scripts/start-desktop.sh && {
 if command -v node >/dev/null 2>&1; then
   node --check web/app.js
   node --check web/agent-view.mjs
+  node --check web/desktop-keyboard.mjs
   node --check web/idle-control.mjs
-  node --test tests/web-agent-view.test.mjs tests/web-idle-control.test.mjs tests/web-shell.test.mjs tests/web-zoom.test.mjs
+  node --test tests/web-agent-view.test.mjs tests/web-desktop-keyboard.test.mjs tests/web-idle-control.test.mjs tests/web-shell.test.mjs tests/web-zoom.test.mjs
 fi
 
 echo "Static checks passed"

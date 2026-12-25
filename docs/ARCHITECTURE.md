@@ -97,6 +97,11 @@ names, text length, scroll distance, action count, and the current lease before 
 constructs `xdotool` argument arrays. XTEST then delivers normal pointer and
 keyboard events to the desktop.
 
+Human typing goes through a hidden text field in the web page, not through the noVNC
+canvas (`web/desktop-keyboard.mjs`). Key presses still pass through noVNC. Text that
+arrives without a key press, from an input method or from a host that streams the page
+such as the NusaShell Browser pane, is turned into key events. A canvas drops such text.
+
 The Go MCP surface intentionally stays small:
 
 - `computer` provides screenshot, smooth move, click variants, drag, mouse

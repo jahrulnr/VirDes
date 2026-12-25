@@ -45,7 +45,9 @@ A request for a video is permission to record. Otherwise ask first.
 2. Do the beats with `computer`, typing included. Never use the `browser` tools or
    `xdotool` in a terminal for them: the camera cannot follow those, and they ignore the
    user taking control. Click a field before you type in it.
-3. Do one thing at a time, and let each result appear before you go on.
+3. Do one thing at a time. Send one action, `wait` 1 second so the viewer sees its
+   result, then send the next. Never queue several actions at once: drawing a box and
+   naming it within a second looks rushed, and the recorder never slows a take down.
 4. When the last result is on screen, wait 3 seconds, then `SAVE_RECORDING`.
 
 Taking time to think is fine while the screen is still. While something moves, such as a
@@ -60,6 +62,7 @@ Call `record_screen` with `REVIEW`. It returns one picture with frames of the wh
 Look for:
 
 - a beat that is missing, cut off, or too small to read
+- two results that first appear in the same frame: too fast
 - the same picture several times in a row: dead time
 - an error, a wrong click, a stray window, or anything private
 - a last frame that does not show the outcome

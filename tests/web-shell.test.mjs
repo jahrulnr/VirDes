@@ -98,3 +98,13 @@ test("responsive scope targets tablet and desktop", () => {
   assert.match(styles, /@media\s*\(max-width:\s*860px\)/);
   assert.doesNotMatch(styles, /max-width:\s*620px/);
 });
+
+test("the keyboard field exists, starts disabled, and counts as activity", () => {
+  const field = markup.match(/<textarea[^>]*id="desktop-keyboard"[^>]*>/)?.[0] || "";
+  assert.match(field, /\bdisabled\b/);
+  assert.match(field, /inputmode="none"/);
+  assert.match(field, /aria-label="[^"]+"/);
+  assert.match(app, /desktopKeyboard\.disabled = !isOurs/);
+  assert.match(app, /rfb\.focus = \(\) => desktopKeyboard\.focus/);
+  assert.match(app, /\["keydown", "input", "pointerdown", "wheel"\]/);
+});

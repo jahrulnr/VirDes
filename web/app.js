@@ -1,9 +1,12 @@
+import Keyboard from "/novnc/core/input/keyboard.js";
+import keysyms from "/novnc/core/input/keysymdef.js";
 import RFB from "/novnc/core/rfb.js";
 import {
   applyAgentEvent,
   normalizeHistory,
   renderMarkdown,
 } from "/agent-view.mjs";
+import { connectDesktopKeyboard } from "/desktop-keyboard.mjs";
 import {
   DEFAULT_IDLE_LIMIT_SECONDS,
   createPointerFilter,
@@ -22,6 +25,7 @@ import {
 
 const screen = document.querySelector("#desktop-screen");
 const desktopViewport = document.querySelector("#desktop-viewport");
+const desktopKeyboard = document.querySelector("#desktop-keyboard");
 const placeholder = document.querySelector("#feed-placeholder");
 const leaseOwner = document.querySelector("#lease-owner");
 const leaseDetail = document.querySelector("#lease-detail");
@@ -262,6 +266,9 @@ function connectVnc() {
   rfb.scaleViewport = true;
   rfb.resizeSession = false;
   rfb.viewOnly = true;
+  // noVNC calls this when the desktop is clicked and would focus its canvas,
+  // which cannot receive text.
+  rfb.focus = () => desktopKeyboard.focus({ preventScroll: true });
   rfb.qualityLevel = 7;
   rfb.compressionLevel = 3;
 
@@ -302,6 +309,12 @@ async function connect() {
   }
   connectVnc();
 }
+
+connectDesktopKeyboard(desktopKeyboard, {
+  createKeyboard: (field) => new Keyboard(field),
+  lookup: keysyms.lookup,
+  sendKey: (keysym, code, down) => rfb?.sendKey(keysym, code, down),
+});
 
 function setFeedStatus(label, sub = "") {
   if (feedPlaceholderLabel) feedPlaceholderLabel.textContent = label;
@@ -356,6 +369,7 @@ function renderLease(state) {
   takeControl.setAttribute("aria-pressed", String(isOurs));
   releaseControl.setAttribute("aria-pressed", String(isOurs));
   if (rfb) rfb.viewOnly = !isOurs;
+  desktopKeyboard.disabled = !isOurs;
   updatePageTitle(owner);
 
   if (isOurs) {
@@ -534,9 +548,10 @@ function checkIdleControl() {
   }
 }
 
-// noVNC stops these events at its canvas, so listen in the capture phase.
+// noVNC stops these events before they bubble, so listen in the capture phase.
+// Text can arrive without a key press, so input counts as well.
 const pointerMoved = createPointerFilter();
-for (const type of ["keydown", "pointerdown", "wheel"]) {
+for (const type of ["keydown", "input", "pointerdown", "wheel"]) {
   window.addEventListener(type, noteActivity, { capture: true, passive: true });
 }
 window.addEventListener("pointermove", (event) => {
