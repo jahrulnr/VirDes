@@ -35,7 +35,7 @@ assert pairs == [
 ], pairs
 assert set(config.get("volumes") or {}) == {"desktop-home", "desktop-state"}
 '
-  docker compose -f compose.yaml -f compose.persist.yaml -f compose.containers.yaml config --format json | python3 -c '
+  VIRDES_APPARMOR= docker compose -f compose.yaml -f compose.persist.yaml -f compose.containers.yaml config --format json | python3 -c '
 import json
 import sys
 
