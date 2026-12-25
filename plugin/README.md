@@ -1,16 +1,15 @@
-# VirDes desktop plugin
+# VirDes plugin
 
-Gives an agent the tools and the working rules for a running
-[VirDes](https://github.com/jahrulnr/virdes) desktop:
+Gives each agent a [VirDes](https://github.com/jahrulnr/virdes) desktop of its own, and the
+working rules for it:
 
-- `desktop` MCP server: screen, pointer, keyboard, terminal, storage, recording
-- `browser` MCP server: DOM, console, and network of the desktop's visible browser
+- `desktop` MCP server: the [launcher](../docs/LAUNCHER.md). It starts a desktop at the first
+  tool call and passes on the tools for the screen, the terminal, recordings, and the browser
 - `virtual-desktop` skill: how to work there without leaving copies and caches behind
 - `app-demo` skill: how to plan, record, and check a demo video of an app
 
-Start the desktop first; the plugin does not start Docker. To give each agent a desktop of
-its own that starts by itself, use the [launcher](../docs/LAUNCHER.md#set-it-up) instead,
-with `npx`, `uvx`, or as a plain program.
+You need Docker, and Node.js 18 or later. There is no address and no token to fill in. The
+first tool call downloads the desktop image, about 770 MB.
 
 ## Install
 
@@ -29,18 +28,24 @@ claude plugin marketplace add jahrulnr/virdes
 claude plugin install virdes@virdes
 ```
 
-**Codex** has no plugin settings, so it always uses port 8091 on this computer and
-reads the token from the environment:
+**Codex**
 
 ```bash
 codex plugin marketplace add jahrulnr/virdes
 codex plugin add virdes@virdes
-export MCP_AUTH_TOKEN='the value in your .env'
 ```
 
-## Settings
+## See the desktop
 
-| Setting | Value |
-| --- | --- |
-| Desktop address | `http://127.0.0.1:8091` unless you changed the port |
-| MCP token | `MCP_AUTH_TOKEN` from the desktop's `.env` |
+Ask the agent to show it. The page opens in your browser, signed in.
+
+An unused desktop stops after 15 minutes and keeps its files. At most three run at the same
+time. To change this, or to show your project folder in the desktop, turn the plugin off and
+[add the launcher yourself](../docs/LAUNCHER.md#set-it-up) with other
+[settings](../docs/LAUNCHER.md#settings).
+
+## From version 0.1
+
+Version 0.1 connected every agent to one desktop that you started with Compose, and asked for
+its address and token. After the update, both settings are gone. To keep using that desktop,
+turn the plugin off and [add its two addresses by hand](../README.md#one-desktop-with-fixed-ports).

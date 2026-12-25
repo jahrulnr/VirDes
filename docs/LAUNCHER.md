@@ -10,6 +10,10 @@ yourself.
 
 ## Set it up
 
+In NusaShell, Claude Code, and Codex, install the [plugin](../plugin/README.md): it starts the
+launcher and brings the skills. The rest of this section is for other applications, and for
+your own [settings](#settings).
+
 You need Docker, and Node.js 18 or later, or uv. Add the launcher to the agent application as
 a stdio MCP server:
 
@@ -44,7 +48,7 @@ On Linux and macOS, make a downloaded program executable with `chmod +x`. The pr
 not signed. macOS and Windows can warn about one that you downloaded
 with a browser.
 
-Do not combine it with the plugin's own MCP servers, or the agent sees two desktops.
+Do not add it when the plugin is on, or the agent sees two desktops.
 
 ## What happens
 

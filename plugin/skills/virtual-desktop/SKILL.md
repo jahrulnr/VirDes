@@ -8,16 +8,17 @@ description: Work in the VirDes virtual desktop, a disposable Linux desktop in D
 You share one Linux desktop with the user. They see every window live and can take
 control at any moment.
 
-The plugin brings two MCP servers. `desktop` has `desktop_info`, `computer`,
-`ui_inspect`, `ask_human`, `terminal`, `storage`, and `record_screen`. `browser` has Playwright
-tools for the browser window on that same screen. Your client may add a prefix to
-these names. They are the only way to work in the desktop: do not use `docker exec`
-instead. If they are missing or do not answer, read
+The tools are `desktop_info`, `computer`, `ui_inspect`, `ask_human`, `terminal`, `storage`,
+`record_screen`, and `browser_…`, which are Playwright tools for the browser window on that
+same screen. Your client may add a prefix to these names. They are the only way to work in
+the desktop: do not use `docker exec` instead. If they are missing or do not answer, read
 [references/connect.md](references/connect.md).
 
-When you also have a tool `desktop_manage`, all tools come from one server, the launcher,
-and the desktop belongs to your session alone. It starts by itself at your first call and
-stops by itself when nobody uses it: files stay, open windows and running programs do not.
+When you have a tool `desktop_manage`, the tools come from the launcher, and the desktop
+belongs to your session alone. It starts by itself at your first call and stops by itself
+when nobody uses it: files stay, open windows and running programs do not. When the user
+wants to see it, call `desktop_manage` with `show`. Without `desktop_manage`, it is one
+desktop with fixed ports, which other agents may use too.
 
 ## Two computers
 

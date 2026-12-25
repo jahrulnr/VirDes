@@ -1,7 +1,7 @@
 {
   "name": "virdes",
-  "version": "0.1.0",
-  "description": "Work in the VirDes virtual desktop: a shared Linux desktop in Docker that you can watch and take over",
+  "version": "0.2.0",
+  "description": "Work in the VirDes virtual desktop: a Linux desktop in Docker for each agent, that you can watch and take over",
   "author": { "name": "Jahrulnr" },
   "homepage": "https://github.com/jahrulnr/virdes",
   "repository": "https://github.com/jahrulnr/virdes",

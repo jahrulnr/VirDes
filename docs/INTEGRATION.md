@@ -153,8 +153,8 @@ curl --fail --silent "$TOOLS/mcp" \
 - A single tool call can take up to two minutes; set your client's timeout above that.
 - Give the agent the [`virtual-desktop` skill](../plugin/skills/virtual-desktop/SKILL.md).
   Clients without skills get its short form in `desktop_info`.
-- The [plugin](../plugin/README.md) registers the same two servers, at fixed ports. Use the
-  plugin or your own registration, not both.
+- The [plugin](../plugin/README.md) starts other desktops through the launcher. Use the plugin
+  or your own registration, not both.
 
 ## 6. Show the screen and the results
 

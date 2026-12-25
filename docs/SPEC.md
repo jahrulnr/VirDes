@@ -116,7 +116,7 @@ runtime-installed Electron apps.
 - `desktop/` — XFCE profile, Supervisor config, control service,
   install broker, health check, and entrypoint
 - `computer-mcp/` — typed computer-use adapter and VirDes API client
-- `plugin/` — installable plugin with the MCP connection and the agent skills
+- `plugin/` — installable plugin that starts the launcher and brings the agent skills
 - `web/` — browser page: noVNC screen, handoff, and session tools
 - `tests/` — unit, static, browser, container-smoke, and handoff checks
 - `docs/` — architecture, API, tutorials, decisions, and validation notes

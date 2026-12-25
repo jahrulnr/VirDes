@@ -1,14 +1,8 @@
 {
   "mcpServers": {
     "desktop": {
-      "type": "http",
-      "url": "${user_config.url}/mcp",
-      "headers": { "Authorization": "Bearer ${user_config.token}" }
-    },
-    "browser": {
-      "type": "http",
-      "url": "${user_config.url}/playwright/mcp",
-      "headers": { "Authorization": "Bearer ${user_config.token}" }
+      "command": "npx",
+      "args": ["-y", "https://github.com/jahrulnr/virdes/releases/download/v0.2.0/virdes-0.2.0.tgz"]
     }
   }
 }

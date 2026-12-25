@@ -34,8 +34,9 @@ as for a local build. Without `VIRDES_IMAGE`, Compose uses the image that you bu
    git push origin v0.2.0
    ```
 
-3. Replace the version number in the commands of `docs/LAUNCHER.md`, `docs/INTEGRATION.md`,
-   and this page.
+3. When the release exists, replace the version number in the commands of `docs/LAUNCHER.md`,
+   `docs/INTEGRATION.md`, and this page, and everywhere in `plugin/`. This gives the
+   new version to everybody who updates the plugin.
 4. Copy the digest from the run summary into the release notes. The summary also shows the
    compressed size of each architecture.
 

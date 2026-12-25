@@ -30,32 +30,29 @@ class PluginPackageTests(unittest.TestCase):
         self.assertTrue(source.is_dir(), entry["source"])
         self.assertEqual(entry["name"], _load(PLUGIN / ".claude-plugin" / "plugin.json")["name"])
 
-    def test_mcp_definitions_match(self):
-        claude = _load(PLUGIN / ".mcp.json")["mcpServers"]
-        codex = _load(PLUGIN / "codex.mcp.json")["mcpServers"]
-        self.assertEqual(set(claude), set(codex))
-        self.assertEqual(set(claude), {"desktop", "browser"})
-        self.assertTrue(claude["desktop"]["url"].startswith("${user_config.url}"))
-        self.assertTrue(claude["browser"]["url"].startswith("${user_config.url}"))
-        for servers in (claude, codex):
-            desktop_url = servers["desktop"]["url"]
-            browser_url = servers["browser"]["url"]
-            self.assertTrue(desktop_url.endswith("/mcp"))
-            self.assertNotIn("playwright", desktop_url)
-            self.assertTrue(browser_url.endswith("/playwright/mcp"))
+    def test_both_formats_start_the_released_launcher(self):
+        version = _load(PLUGIN / ".claude-plugin" / "plugin.json")["version"]
+        address = (
+            "https://github.com/jahrulnr/virdes/releases/download/"
+            f"v{version}/virdes-{version}.tgz"
+        )
+        for name in (".mcp.json", "codex.mcp.json"):
+            servers = _load(PLUGIN / name)["mcpServers"]
+            self.assertEqual(
+                servers, {"desktop": {"command": "npx", "args": ["-y", address]}}, name
+            )
 
-    def test_user_config_covers_template_keys(self):
+    def test_plugin_names_no_other_release(self):
+        version = _load(PLUGIN / ".claude-plugin" / "plugin.json")["version"]
+        for path in PLUGIN.rglob("*"):
+            if path.is_file():
+                text = path.read_text(encoding="utf-8", errors="ignore")
+                found = set(re.findall(r"releases/download/v([^/]+)/", text))
+                self.assertLessEqual(found, {version}, path)
+
+    def test_plugin_needs_no_settings(self):
         manifest = _load(PLUGIN / ".claude-plugin" / "plugin.json")
-        user_config = manifest.get("userConfig") or {}
-        mcp = (PLUGIN / ".mcp.json").read_text(encoding="utf-8")
-        keys = set(re.findall(r"\$\{user_config\.([A-Za-z0-9_]+)\}", mcp))
-        self.assertTrue(keys, "expected ${user_config.KEY} references")
-        for key in keys:
-            self.assertIn(key, user_config)
-        token = user_config.get("token") or {}
-        self.assertTrue(token.get("sensitive"))
-        self.assertTrue(token.get("required"))
-        self.assertNotIn("default", token)
+        self.assertNotIn("userConfig", manifest)
 
     def test_no_fixture_token_in_plugin(self):
         for path in PLUGIN.rglob("*"):

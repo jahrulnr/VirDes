@@ -46,8 +46,9 @@ audience needs to see what the agent sees—and step in when judgment matters.
   still on what matters, and pauses in which nothing happens are left out.
 - A shared `~/workspace` the human can browse, with opt-in persistence for
   home and recorded installs.
-- A [plugin](plugin/README.md) for NusaShell, Claude Code, and Codex that brings the
-  MCP connection and the `virtual-desktop` and `app-demo` skills, plus a `virdesctl` client for scripts.
+- A [plugin](plugin/README.md) for NusaShell, Claude Code, and Codex that brings each agent
+  a desktop of its own and the `virtual-desktop` and `app-demo` skills, plus a `virdesctl`
+  client for scripts.
 - A first-party Go MCP computer server. VirDes itself needs no model or API key.
 
 ## Development tools
@@ -62,6 +63,18 @@ Anything else is one command away; see
 [Installing languages and packages](#installing-languages-and-packages).
 
 ## Quick start
+
+You need Docker and Node.js. Install the [plugin](plugin/README.md) in NusaShell, Claude Code,
+or Codex. There is nothing to set: each agent gets a desktop of its own at its first call, and
+it stops when nobody uses it. For any other MCP client, the [launcher](docs/LAUNCHER.md) does
+the same with one command.
+
+Then give your agent a task, for example: "In the VirDes desktop, open example.com and show me
+the desktop."
+
+## One desktop with fixed ports
+
+Use this to build from source, or when several agents should share one desktop.
 
 You need Docker Engine with Compose, roughly 3 GB of disk space, and an agent that
 supports MCP, such as NusaShell, Claude Code, or Codex.
@@ -84,8 +97,7 @@ your keyboard and pointer to enter the desktop.
 
 **2. Connect your agent**
 
-Install the [plugin](plugin/README.md), which brings the MCP connection and the working
-rules. Any other MCP client can connect by hand:
+Add both servers to your MCP client:
 
 | | |
 | --- | --- |
@@ -96,10 +108,6 @@ rules. Any other MCP client can connect by hand:
 
 The local default for `MCP_AUTH_TOKEN` is in [`.env.example`](.env.example). Use a
 model that can read images: canvas and many Electron surfaces only show in screenshots.
-
-**No clone, or several agents at once?** Use the [launcher](docs/LAUNCHER.md) instead of steps 1
-and 2. It is one command with `npx` or `uvx`. It starts a desktop of its own for each agent and
-stops it when nobody uses it.
 
 **3. Give it a task**
 
@@ -197,9 +205,8 @@ and `apps/open` drive — and keeps its profile in the desktop home directory.
 Every request needs the bearer token. The server refuses to start with a token shorter
 than 16 characters. See [the API reference](docs/API.md).
 
-The easiest way to connect an agent is the [plugin](plugin/README.md). It
-brings both MCP servers and two skills. `virtual-desktop` teaches an agent to reuse the
-project folder, keep caches and results in their places, and hand control back.
+The [plugin](plugin/README.md) brings an agent a desktop of its own and two
+skills. `virtual-desktop` teaches an agent to reuse the project folder, keep caches and results in their places, and hand control back.
 `app-demo` teaches it to plan, record, and check a demo video. The image carries the same
 skills in `/home/desktop/.agents/skills`.
 
