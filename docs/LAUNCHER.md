@@ -111,6 +111,7 @@ Environment variables of the MCP server:
 | `VIRDES_IDLE_STOP_SECONDS` | `900` | Stop an unused desktop after this time |
 | `VIRDES_MAX_DESKTOPS` | `3` | How many may run at once. Each needs about 600 MB of memory with a browser open |
 | `VIRDES_DOCKER` | search | How to run Docker, see below |
+| `VIRDES_APPARMOR` | chosen | AppArmor profile of a new desktop. On Ubuntu 23.10 and later `runc`, elsewhere `unconfined` |
 | `VIRDES_IMAGE` | the launcher's own version | Another image |
 | `VIRDES_PROJECT` | `off` | `read` or `write` shows the project folder in new desktops, see below |
 | `VIRDES_CONTAINERS` | `false` | `true` gives new desktops their own Docker. Read [Docker inside the desktop](../README.md#docker-inside-the-desktop) first |

@@ -19,10 +19,11 @@ services:
     # kernels such as Debian 13). apparmor=unconfined drops AppArmor
     # confinement for every process in the container — Chromium's sandbox
     # stays enabled — so stricter hosts can load a custom profile permitting
-    # user namespaces instead (see docs/ARCHITECTURE.md).
+    # user namespaces instead (see docs/ARCHITECTURE.md). Ubuntu 23.10 and later need
+    # one: set VIRDES_APPARMOR=runc.
     security_opt:
       - seccomp=unconfined
-      - apparmor=unconfined
+      - "apparmor=${VIRDES_APPARMOR:-unconfined}"
     cap_drop:
       - AUDIT_WRITE
       - MKNOD

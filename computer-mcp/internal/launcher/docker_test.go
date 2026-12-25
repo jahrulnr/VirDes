@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -192,5 +194,35 @@ func TestFindDockerOverride(t *testing.T) {
 	want := []string{"sudo", "-n", "docker", "version", "--format", "{{json .Server}}"}
 	if strings.Join(tried[0], " ") != strings.Join(want, " ") {
 		t.Fatalf("command = %v, want %v", tried[0], want)
+	}
+}
+
+func TestAppArmor(t *testing.T) {
+	ubuntu := t.TempDir()
+	for name, content := range map[string]string{
+		"proc/sys/kernel/apparmor_restrict_unprivileged_userns": "1\n",
+		"etc/apparmor.d/crun": "profile crun",
+	} {
+		path := filepath.Join(ubuntu, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		host       host
+		kind, want string
+	}{
+		{host{system: "linux", root: ubuntu}, "Docker Engine", "crun"},
+		{host{system: "linux", root: ubuntu}, "Docker Desktop", "unconfined"},
+		{host{system: "linux", root: t.TempDir()}, "Docker Engine", "unconfined"},
+		{host{system: "windows"}, "Docker in WSL", "unconfined"},
+		{host{system: "linux", root: ubuntu, profile: "mine"}, "Docker Engine", "mine"},
+	} {
+		if got := test.host.appArmor(test.kind); got != test.want {
+			t.Errorf("%+v %s: %q, want %q", test.host, test.kind, got, test.want)
+		}
 	}
 }

@@ -83,6 +83,22 @@ class ChromiumLogTests(unittest.TestCase):
             a11y_service._last_chromium_log_line(0), "no browser output"
         )
 
+    def test_the_sandbox_hint_is_only_for_hosts_that_need_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.assertEqual(a11y_service._sandbox_hint(root), "")
+            for path in ("sys/kernel", "self/attr"):
+                (root / path).mkdir(parents=True)
+            for limited, profile, wanted in (
+                ("1", "unconfined", True),
+                ("1", "runc (unconfined)", False),
+                ("0", "unconfined", False),
+            ):
+                (root / "sys/kernel/apparmor_restrict_unprivileged_userns").write_text(limited + "\n")
+                (root / "self/attr/current").write_text(profile + "\n")
+                hint = a11y_service._sandbox_hint(root)
+                self.assertEqual("VIRDES_APPARMOR=runc" in hint, wanted, (limited, profile))
+
     def test_line_inside_the_tail_is_found_despite_verbose_output(self):
         self.write_log(b"y" * (70 * 1024) + b"\nreal-error\n")
         self.assertEqual(a11y_service._last_chromium_log_line(0), "real-error")

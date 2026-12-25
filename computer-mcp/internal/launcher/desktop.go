@@ -144,7 +144,7 @@ func (d *Docker) create(ctx context.Context, config Config) (name, remark string
 		"--label", labelFolder + "=" + config.Folder,
 		"--publish", "127.0.0.1::8080", "--publish", "127.0.0.1::8091",
 		"--shm-size", "1g",
-		"--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined",
+		"--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=" + d.profile,
 		"--cap-drop", "AUDIT_WRITE", "--cap-drop", "MKNOD", "--cap-drop", "NET_RAW",
 	}
 	mount, identity, reason := d.projectArguments(config)

@@ -25,6 +25,8 @@ import (
 type Docker struct {
 	command []string // the program and its fixed arguments, such as sudo -n docker
 	run     runner
+	// profile is the AppArmor profile for a desktop, see host.appArmor.
+	profile string
 }
 
 type runner func(ctx context.Context, command []string, environment []string, input io.Reader) (stdout, stderr []byte, err error)
@@ -101,6 +103,8 @@ type host struct {
 	override string // VIRDES_DOCKER
 	lookPath func(string) (string, error)
 	inWSL    bool
+	profile  string // VIRDES_APPARMOR
+	root     string // of the file system, for appArmor
 	run      runner
 }
 
@@ -109,6 +113,8 @@ func thisHost() host {
 	return host{
 		system:   runtime.GOOS,
 		override: os.Getenv("VIRDES_DOCKER"),
+		profile:  os.Getenv("VIRDES_APPARMOR"),
+		root:     "/",
 		lookPath: lookPath,
 		inWSL:    strings.Contains(strings.ToLower(string(release)), "microsoft"),
 		run:      execute,
@@ -160,6 +166,7 @@ func findDocker(ctx context.Context, h host) (*Docker, Runtime, error) {
 		docker := &Docker{command: command, run: h.run}
 		found, err := h.probe(ctx, docker)
 		if err == nil {
+			docker.profile = h.appArmor(found.Kind)
 			return docker, found, nil
 		}
 		if first == nil {
@@ -197,6 +204,27 @@ func (h host) probe(ctx context.Context, docker *Docker) (Runtime, error) {
 		kind = "Docker in WSL"
 	}
 	return Runtime{docker.command, kind, server.Version, server.Os + "/" + server.Arch}, nil
+}
+
+// appArmor chooses the profile in which the browser can build its sandbox. Since
+// 23.10, Ubuntu refuses the needed user namespaces to programs without a profile,
+// but it has profiles that allow them and restrict nothing. An ordinary user can
+// see only their files, not whether they are loaded.
+func (h host) appArmor(kind string) string {
+	if h.profile != "" {
+		return h.profile
+	}
+	if h.system == "linux" && kind == "Docker Engine" {
+		limited, _ := os.ReadFile(filepath.Join(h.root, "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"))
+		if strings.TrimSpace(string(limited)) == "1" {
+			for _, name := range []string{"runc", "crun", "podman"} {
+				if _, err := os.Stat(filepath.Join(h.root, "/etc/apparmor.d", name)); err == nil {
+					return name
+				}
+			}
+		}
+	}
+	return "unconfined"
 }
 
 func dockerProblem(err error) error {

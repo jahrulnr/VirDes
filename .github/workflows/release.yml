@@ -15,6 +15,8 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/virdes
+  # The Linux machines run Ubuntu; see docs/ARCHITECTURE.md, "Container isolation".
+  VIRDES_APPARMOR: runc
 
 jobs:
   test:
@@ -124,6 +126,16 @@ jobs:
           sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone || true
           docker compose exec -T desktop tail -n 40 /tmp/virdes-chromium.log || true
           docker compose logs --no-color --tail=100 desktop
+      - name: Docker inside the desktop
+        run: tests/containers-check.sh "$VIRDES_IMAGE"
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: computer-mcp/go.mod
+          cache-dependency-path: computer-mcp/go.sum
+      - name: Launcher, which has to find the AppArmor profile by itself
+        run: |
+          make launcher
+          env -u VIRDES_APPARMOR python3 tests/launcher-check.py dist/virdes
       # The version itself appears only after both architectures have passed.
       - name: Push the tested image
         if: github.ref_type == 'tag'

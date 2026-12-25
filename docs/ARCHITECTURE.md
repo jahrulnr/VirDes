@@ -445,6 +445,12 @@ reference it from `security_opt` instead; that recipe is host-specific and is
 intentionally not shipped here. Docker Desktop and Docker in WSL were not
 tested against this change.
 
+Ubuntu 23.10 and later refuse user namespaces to programs *without* a profile
+(`kernel.apparmor_restrict_unprivileged_userns=1`), so `apparmor=unconfined` has the opposite
+effect there: Chromium stops with "Failed to move to new namespace". `VIRDES_APPARMOR` names
+the profile to use. Ubuntu brings `runc` and `crun`, which allow user namespaces and restrict
+nothing else, so the isolation is the same as elsewhere. The launcher chooses one by itself.
+
 ## Reference implementations
 
 Research informed the shape rather than being copied wholesale:

@@ -85,7 +85,7 @@ else
     --env VIRDES_EMBED_ORIGINS="${VIRDES_EMBED_ORIGINS:-}" \
     --volume "$NAME-home:/home/desktop" --volume "$NAME-state:/var/lib/virdes" \
     --shm-size 1g \
-    --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+    --security-opt seccomp=unconfined --security-opt "apparmor=${VIRDES_APPARMOR:-unconfined}" \
     --cap-drop AUDIT_WRITE --cap-drop MKNOD --cap-drop NET_RAW \
     "$IMAGE"
 fi
@@ -98,6 +98,8 @@ fi
   Leave both out for a disposable desktop; then removing the container deletes everything.
 - **`seccomp` and `apparmor`** are needed for Chromium's own sandbox. See
   [container isolation](ARCHITECTURE.md#container-isolation) for what this gives up.
+  On a Linux host where `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` is `1`, such
+  as Ubuntu 23.10 and later, set `VIRDES_APPARMOR=runc`. Otherwise the browser does not start.
 - **`VIRDES_EMBED_ORIGINS`** lists the origins of your own pages that show the screen.
 - Other settings, such as the screen size and `VIRDES_PROFILE`, are in `compose.yaml`.
   All settings are fixed when the container is created. To change one, remove the container

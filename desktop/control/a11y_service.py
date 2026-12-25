@@ -269,6 +269,21 @@ def _last_chromium_log_line(offset: int) -> str:
     return "no browser output"
 
 
+def _sandbox_hint(root: Path = Path("/proc")) -> str:
+    """What to do when the host does not let the browser build its sandbox."""
+    try:
+        limited = (root / "sys/kernel/apparmor_restrict_unprivileged_userns").read_text().strip()
+        profile = (root / "self/attr/current").read_text().strip()
+    except OSError:
+        return ""
+    if limited != "1" or profile != "unconfined":
+        return ""
+    return (
+        ". This computer refuses the browser its sandbox. Ask the user to create the"
+        " desktop again with VIRDES_APPARMOR=runc"
+    )
+
+
 def _launch_window(url: str) -> int:
     """Launch a fresh browser window when none exists yet."""
     before = _chromium_windows()
@@ -288,7 +303,7 @@ def _launch_window(url: str) -> int:
         if exit_code:
             raise LaunchError(
                 f"chromium exited with code {exit_code}: "
-                f"{_last_chromium_log_line(log_offset)}"
+                f"{_last_chromium_log_line(log_offset)}{_sandbox_hint()}"
             )
         raise LaunchError("chromium window did not appear")
     return max(new_windows)

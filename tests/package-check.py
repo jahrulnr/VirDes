@@ -64,7 +64,7 @@ def wheel_path(directory):
     if system == "linux":
         token, suffix = "manylinux", {"amd64": "x86_64", "arm64": "aarch64"}[arch]
     elif system == "darwin":
-        token, suffix = "macosx", arch
+        token, suffix = "macosx", {"amd64": "x86_64", "arm64": "arm64"}[arch]
     else:
         token, suffix = "win_", arch
     matches = [

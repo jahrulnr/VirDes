@@ -64,6 +64,10 @@ supports MCP, such as NusaShell, Claude Code, or Codex.
 
 **1. Start the desktop**
 
+On Ubuntu 23.10 or later, run `export VIRDES_APPARMOR=runc` first, or put it in `.env`.
+Otherwise the browser does not start; see
+[container isolation](docs/ARCHITECTURE.md#container-isolation).
+
 ```bash
 git clone https://github.com/jahrulnr/virdes.git
 cd virdes

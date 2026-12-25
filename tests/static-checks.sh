@@ -113,7 +113,7 @@ print("compose.yaml fixtures checked without docker")
 '
 fi
 sh -n tests/pull-check.sh
-python3 -m py_compile tests/integration-check.py tools/build_packages.py tests/package-check.py tests/test_packages.py
+python3 -m py_compile tests/integration-check.py tools/build_packages.py tests/package-check.py tests/launcher-check.py tests/test_packages.py
 rg -q 'org.opencontainers.image.version="\$VIRDES_VERSION"' Dockerfile
 rg -q 'VIRDES_IMAGE:-virdes:local' compose.yaml
 if rg -n 'VNC_PASSWORD|_TOKEN' Dockerfile; then

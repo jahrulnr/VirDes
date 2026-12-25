@@ -45,7 +45,10 @@ output, that no port of VirDes can be previewed, clipboard text both ways and it
 [Docker inside the desktop](../README.md#docker-inside-the-desktop) with a small Compose
 project. It takes about a minute and downloads Docker.
 
-The launcher's Go tests use a stand-in for Docker. To check it with a real one, build it with
+`tests/launcher-check.py dist/virdes` starts a real desktop through the launcher, uses the
+screen and the browser, stops it, and removes it. Set `VIRDES_IMAGE` for another image.
+
+The launcher's Go tests use a stand-in for Docker. To check it by hand, build it with
 `make launcher`, then follow [Set it up](LAUNCHER.md#set-it-up) with two agent sessions. Set
 `VIRDES_IDLE_STOP_SECONDS=60` to see the automatic stop.
 
