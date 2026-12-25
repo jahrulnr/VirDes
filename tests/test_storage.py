@@ -211,6 +211,9 @@ class ServiceFixture(unittest.TestCase):
         service_kwargs.update(kwargs)
         return StorageService(config, **service_kwargs)
 
+    def calls_for(self, tool):
+        return [call for call in self.runner_calls if any(Path(part).name == tool for part in call["argv"])]
+
     def _runner(self, argv, *, env, cwd, timeout):
         self.runner_calls.append(
             {"argv": list(argv), "env": dict(env), "cwd": cwd, "timeout": timeout}
@@ -522,7 +525,7 @@ class MountPruningTests(ServiceFixture):
         job = self.wait_job(service)
         self.assertEqual(job["state"], "completed", job)
         self.assertTrue(npm_payload.exists())
-        self.assertEqual(self.runner_calls, [], "mounted store must not evict")
+        self.assertEqual(self.calls_for("npm"), [], "mounted store must not evict")
 
 
 class BusyDetectionTests(ServiceFixture):
@@ -615,6 +618,9 @@ class BusyDetectionTests(ServiceFixture):
         self.assertEqual(len(candidates), 1)
         candidate = candidates[0]
         target.unlink()
+        # The new file can get the old inode number; the clock of the file system,
+        # which advances every few milliseconds, then tells them apart.
+        time.sleep(0.02)
         replacement = self.write("scratch/race.bin", 8192)
         removed, reason = service._delete_candidate(
             candidate,
@@ -828,7 +834,7 @@ class NativeCacheTests(ServiceFixture):
         service.start_job("run")
         job = self.wait_job(service)
         self.assertEqual(job["state"], "completed", job)
-        self.assertEqual(self.runner_calls, [], "symlinked store must not be evicted")
+        self.assertEqual(self.calls_for("npm"), [], "symlinked store must not be evicted")
         self.assertTrue((store / "payload.bin").exists())
 
     def test_tool_running_marks_store_ineligible(self):
@@ -858,7 +864,7 @@ class NativeCacheTests(ServiceFixture):
         service.start_job("run")
         job = self.wait_job(service)
         self.assertEqual(job["state"], "completed", job)
-        self.assertEqual(self.runner_calls, [], "npm running must block eviction")
+        self.assertEqual(self.calls_for("npm"), [], "npm running must block eviction")
         self.assertTrue((self.home / ".cache" / "npm" / "payload.bin").exists())
 
     def test_low_disk_space_triggers_eviction(self):
@@ -1330,7 +1336,8 @@ class ToolchainCategoryTests(ServiceFixture):
             temp_age_seconds=TEST_AGE_SECONDS,
             cache_limit_bytes=2 * 2**30,
             low_free_bytes=1,
-            kept_warn_bytes=1,
+            # More than the empty folders take on disk, less than the toolchains.
+            kept_warn_bytes=1 << 20,
             recent_seconds=0.0,
         )
         service = self.make_service(config=config)

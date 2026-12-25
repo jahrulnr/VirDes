@@ -41,7 +41,7 @@ jobs:
             exit 1
           fi
 
-  # The launcher packages: six programs, an npm tarball, six wheels.
+  # The launcher: six programs, one file for npx, and six wheels for uvx.
   # A manual run builds version 0.0.0; a tag builds its own version.
   packages:
     needs: test
@@ -200,53 +200,4 @@ jobs:
             virdes-linux-amd64 virdes-linux-arm64 \
             virdes-darwin-amd64 virdes-darwin-arm64 \
             virdes-windows-amd64.exe virdes-windows-arm64.exe \
-            SHA256SUMS THIRD_PARTY_LICENSES.txt
-
-  # npm and PyPI publish only when the matching repository variable is 'true',
-  # so the first image release works before those accounts exist.
-  publish-npm:
-    if: github.ref_type == 'tag' && vars.PUBLISH_NPM == 'true'
-    needs: [pull, package-check]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: packages
-          path: dist/packages
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org
-      - name: npm new enough for trusted publishing
-        run: npm install -g npm@11
-      - name: Publish to npm
-        run: |
-          version=${GITHUB_REF_NAME#v}
-          tag=
-          case "$version" in *-*) tag="--tag next";; esac
-          npm publish "./dist/packages/virdes-$version.tgz" --access public $tag
-
-  publish-pypi:
-    if: github.ref_type == 'tag' && vars.PUBLISH_PYPI == 'true'
-    needs: [pull, package-check]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: packages
-          path: dist/packages
-      - name: Collect the wheels
-        run: |
-          mkdir -p dist/wheels
-          cp dist/packages/*.whl dist/wheels/
-      - uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist/wheels
+            virdes-*.tgz virdes-*.whl SHA256SUMS THIRD_PARTY_LICENSES.txt

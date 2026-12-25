@@ -164,12 +164,6 @@ def sha256sums_text(names, directory):
     return "\n".join(lines) + "\n"
 
 
-def readme_text(semver):
-    return (ROOT / "packages" / "README.md").read_text(encoding="utf-8").replace(
-        "{version}", semver
-    )
-
-
 NPM_STARTER = ROOT / "packages" / "npm" / "virdes.js"
 
 
@@ -352,11 +346,10 @@ def main():
         (out / "THIRD_PARTY_LICENSES.txt").write_text(
             licenses_text, encoding="utf-8"
         )
-        readme_semver = readme_text(semver)
-        readme_pep440 = readme_text(pep440)
+        readme = (ROOT / "packages" / "README.md").read_text(encoding="utf-8")
         write_npm_tgz(
             out / f"virdes-{semver}.tgz", semver, programs,
-            readme_semver, licenses_text,
+            readme, licenses_text,
         )
         for goos, goarch, suffix, arch in TARGETS:
             name = program_name(goos, goarch, suffix)
@@ -364,7 +357,7 @@ def main():
             minos = mach_o_minos(data) if goos == "darwin" else None
             wheel_name = write_wheel(
                 out / "wheels.tmp", pep440, goos, goarch, arch, minos,
-                programs[name], readme_pep440, licenses_text,
+                programs[name], readme, licenses_text,
             )
             (out / "wheels.tmp").rename(out / wheel_name)
     print(f"packages written to {out}")

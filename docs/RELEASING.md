@@ -58,45 +58,21 @@ sequenceDiagram
         W->>W: check health
     end
     W->>W: attach the launcher to a GitHub release
-    opt PUBLISH_NPM, PUBLISH_PYPI
-        W->>W: publish the launcher to npm and PyPI
-    end
 ```
 
 A failed run can leave `0.2.0-amd64` or `0.2.0-arm64` behind, but not `0.2.0`. A published
 version is never replaced; fix the problem and release the next one. There is no `latest`
 tag, so that nobody depends on an image that changes.
 
-## The launcher on npm and PyPI
+## The launcher
 
 `make packages VERSION=0.2.0` writes everything to `dist/packages`: one program for each
-system, one npm package with all of them, and one Python wheel for each system. They only
-carry the program; there is no install script and no second implementation.
-`tests/package-check.py` starts them through `npx`, `uvx`, and directly.
+system, one file for `npx` with all of them, and one Python wheel for each system for
+`uvx`. They only carry the program. `tests/package-check.py` starts them in all three ways.
 
-The launcher starts the image of its own version, so the image goes first. A tag always
-creates the GitHub release. npm and PyPI stay off until the maintainer has set them up
-once. The workflow then signs in with its GitHub identity, and no password or token is
-stored.
-
-**PyPI**
-
-1. Add a [pending publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
-   for the project `virdes`: owner `jahrulnr`, repository `virdes`, workflow `release.yml`.
-2. On GitHub, set the repository variable `PUBLISH_PYPI` to `true` (Settings → Secrets and
-   variables → Actions → Variables).
-
-**npm** accepts a trusted publisher only for a package that exists, so the first version is
-published by hand:
-
-1. Release the tag without `PUBLISH_NPM`. Then download the npm package from the run's
-   artifacts and publish it: `npm login`, `npm publish ./virdes-0.2.0.tgz`.
-2. Add the [trusted publisher](https://docs.npmjs.com/trusted-publishers) in the settings of
-   the package: the same owner, repository, and workflow.
-3. Set the repository variable `PUBLISH_NPM` to `true` shortly before the next release. npm
-   is reported to drop a new publisher that is not used within two days.
-
-A published version can never be replaced there either.
+The launcher starts the image of its own version, so the image goes first. The workflow then
+attaches the files to the GitHub release. `npx` and `uvx` load them from there; the project
+has no npm or PyPI account.
 
 ## Try it without a registry account
 

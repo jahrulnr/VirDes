@@ -30,16 +30,19 @@ codex mcp add virdes -- /path/to/dist/virdes      # Codex
 nusashell mcp add virdes -- /path/to/dist/virdes  # NusaShell
 ```
 
-After the first release, no build is necessary. Use one of these in place of
-`/path/to/dist/virdes`, always with a version, because the launcher starts the desktop
-image of its own version:
+After the first release, no build is necessary. Everything is on the
+[releases page](https://github.com/jahrulnr/virdes/releases); nothing is on npm or PyPI. **Do not
+shorten these commands to `npx virdes` or `uvx virdes`:** a package with that name there is
+not from this project.
 
-| You have | Command |
+| You have | Use in place of `/path/to/dist/virdes` |
 | --- | --- |
-| Node.js 18 or later | `npx -y virdes@0.2.0` |
-| Node.js on Windows, when the application cannot start `npx` | `cmd /c npx -y virdes@0.2.0` |
-| uv | `uvx virdes@0.2.0` |
-| Neither | The program for your system from the [releases](https://github.com/jahrulnr/virdes/releases). Compare it with `SHA256SUMS` |
+| Node.js 18 or later | `npx -y https://github.com/jahrulnr/virdes/releases/download/v0.2.0/virdes-0.2.0.tgz` |
+| Node.js on Windows, when the application cannot start `npx` | The same with `cmd /c` before it |
+| uv | `uvx --no-index --find-links https://github.com/jahrulnr/virdes/releases/expanded_assets/v0.2.0 virdes` |
+| Neither | The program for your system from the releases page. Compare it with `SHA256SUMS` |
+
+The launcher starts the desktop image of its own version.
 
 On Linux and macOS, make a downloaded program executable with `chmod +x`. The programs are
 not signed. macOS and Windows can warn about one that you downloaded
