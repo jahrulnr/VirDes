@@ -1,5 +1,6 @@
 import json
 import os
+import queue
 import socket
 import socketserver
 import subprocess
@@ -709,6 +710,26 @@ class EventAndWatchTests(unittest.TestCase):
         self.assertEqual(event["kind"], "install.completed")
         self.assertEqual(event["title"], "Installed go 1.27.5 with mise")
         client.close()
+
+    def test_watch_subscribes_before_it_answers(self):
+        subscribed = []
+        handler = BrokerRequestHandler.__new__(BrokerRequestHandler)
+        watcher = queue.Queue()
+
+        class Output:
+            def write(self, data):
+                self.first = json.loads(data)
+                subscribed.append("answer")
+                raise OSError("the client left")
+
+        handler.wfile = Output()
+        handler.server = SimpleNamespace(core=SimpleNamespace(
+            subscribe=lambda: subscribed.append("subscribe") or watcher,
+            unsubscribe=lambda gone: subscribed.append("unsubscribe"),
+        ))
+        handler._watch()
+        self.assertEqual(handler.wfile.first["data"]["status"], "watching")
+        self.assertEqual(subscribed, ["subscribe", "answer", "unsubscribe"])
 
     def test_socket_roundtrip_and_error_shape(self):
         core, _, _, _ = make_broker(self.tmp.name)

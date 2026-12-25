@@ -777,19 +777,12 @@ class BrokerRequestHandler(socketserver.StreamRequestHandler):
         raise ValidationError("unsupported broker action")
 
     def _watch(self) -> None:
-        self.wfile.write(
-            json.dumps({"ok": True, "data": {"status": "watching"}}).encode("utf-8")
-            + b"\n"
-        )
-        self.wfile.flush()
         core: InstallBrokerCore = self.server.core  # type: ignore[attr-defined]
+        # Before the answer: a client may rely on it for the very next event.
         watcher = core.subscribe()
         try:
+            event: dict[str, object] = {"ok": True, "data": {"status": "watching"}}
             while True:
-                try:
-                    event = watcher.get(timeout=20)
-                except queue.Empty:
-                    event = {"kind": "heartbeat"}
                 try:
                     self.wfile.write(
                         json.dumps(event, separators=(",", ":")).encode("utf-8")
@@ -798,6 +791,10 @@ class BrokerRequestHandler(socketserver.StreamRequestHandler):
                     self.wfile.flush()
                 except OSError:
                     return
+                try:
+                    event = watcher.get(timeout=20)
+                except queue.Empty:
+                    event = {"kind": "heartbeat"}
         finally:
             core.unsubscribe(watcher)
 
