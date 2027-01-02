@@ -93,6 +93,9 @@ func (fakeBackend) OpenURL(_ context.Context, target string) ([]byte, error) {
 func (fakeBackend) Storage(_ context.Context, action string) ([]byte, error) {
 	return []byte(`{"action":"` + action + `","freeBytes":2048}`), nil
 }
+func (fakeBackend) SetDisplay(context.Context, string, string) (virdes.DisplayState, error) {
+	return virdes.DisplayState{Width: 720, Height: 1280, Orientation: "portrait", Revision: 1}, nil
+}
 
 // recordingBackend captures the action batches applied through the virdes.
 type recordingBackend struct {

@@ -68,6 +68,8 @@ fi
 | `CONTROL_TOKEN` | Your server only | `/api/v1` as an operator |
 | `VIRDES_MCP_TOKEN` | The agent's MCP client | The tools |
 
+The page needs no password unless `VNC_PASSWORD` is set. An application that embeds the screen sets it, as above: tickets need it.
+
 VNC itself only compares the first eight characters of its password. The port is on
 loopback, so this matters only when you forward it.
 

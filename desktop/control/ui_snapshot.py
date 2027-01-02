@@ -479,8 +479,12 @@ def _covered_by(entry: dict[str, object], owner: dict[str, object]) -> str | Non
     return named if title and own_title and " ".join(_clean(title).split()) != own_title else None
 
 
-def resolve(ref: str) -> dict[str, object]:
-    """Re-validate a ref against the live tree and return its click point."""
+def resolve(ref: str, display: tuple[int, int] | None = None) -> dict[str, object]:
+    """Re-validate a ref against the live tree and return its click point.
+
+    ``display`` is the current screen size; when omitted, the size recorded by
+    the last observe() is used. Pass it when the screen may have turned since.
+    """
     entry = _refs.get(ref)
     if entry is None:
         raise RefError(_ref_error(ref))
@@ -501,12 +505,13 @@ def resolve(ref: str) -> dict[str, object]:
         raise RefError(f'{_desc(role, name)} now reads "{current_name}". Call ui_inspect again.')
     if bounds is None or bounds["width"] <= 0 or bounds["height"] <= 0 or "showing" not in nicks:
         raise RefError(f"{_desc(role, name)} is not visible now. Call ui_inspect again.")
-    if _display is not None and not _intersects(bounds, _display):
+    screen = (0, 0, *display) if display is not None else _display
+    if screen is not None and not _intersects(bounds, screen):
         raise RefError(f"{_desc(role, name)} is not visible now. Call ui_inspect again.")
     if "sensitive" not in nicks:
         raise RefError(f"{_desc(role, name)} is disabled now.")
 
-    center = _visible_center(bounds, _display)
+    center = _visible_center(bounds, screen)
     if center is None:
         raise RefError(f"{_desc(role, name)} is not visible now. Call ui_inspect again.")
     x, y = center

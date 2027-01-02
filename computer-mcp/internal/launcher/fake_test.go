@@ -439,7 +439,8 @@ type desktopEndpoint struct {
 	playwrightLeft atomic.Int32
 
 	mu         sync.Mutex
-	initParams [][]byte // capabilities of each initialize on /mcp
+	initParams [][]byte     // capabilities of each initialize on /mcp
+	ticketHits atomic.Int32 // POST /api/v1/embed/tickets seen
 }
 
 func newDesktopEndpoint(t *testing.T, options endpointOptions) *desktopEndpoint {
@@ -593,6 +594,7 @@ func (e *desktopEndpoint) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *desktopEndpoint) tickets(w http.ResponseWriter, r *http.Request) {
+	e.ticketHits.Add(1)
 	if r.Header.Get("X-Human-Control-Token") != e.humanToken() {
 		w.WriteHeader(http.StatusUnauthorized)
 		return

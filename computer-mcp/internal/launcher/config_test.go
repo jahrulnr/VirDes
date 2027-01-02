@@ -114,3 +114,24 @@ func TestLoadConfigDesktop(t *testing.T) {
 		}
 	}
 }
+
+// VIRDES_PASSWORD becomes the desktop's VNC_PASSWORD; a short one is refused.
+func TestLoadConfigPassword(t *testing.T) {
+	config, err := LoadConfig("dev", envOf(map[string]string{"VIRDES_PASSWORD": "12345678"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(config.Desktop, "\n")
+	if !strings.Contains(joined, "VNC_PASSWORD=12345678") {
+		t.Fatalf("desktop settings %q lack VNC_PASSWORD=12345678", joined)
+	}
+	for _, env := range []map[string]string{
+		{"VIRDES_PASSWORD": "short"},
+		{"VIRDES_PASSWORD": "1234567"},
+	} {
+		if _, err := LoadConfig("dev", envOf(env)); err == nil ||
+			!strings.Contains(err.Error(), "VIRDES_PASSWORD must have at least 8 characters") {
+			t.Fatalf("%v: err = %v, want the 8-character refusal", env, err)
+		}
+	}
+}

@@ -27,6 +27,7 @@ Settings, as environment variables of the MCP server:
   VIRDES_MAX_DESKTOPS        how many may run at the same time (3)
   VIRDES_DOCKER              how to run Docker, such as "sudo -n docker" or "wsl.exe -d Ubuntu docker"
   VIRDES_IMAGE               another desktop image
+  VIRDES_PASSWORD            ask for this password on the desktop page (none)
 `
 
 // IsTerminal says whether a person sits at the other end.
@@ -162,6 +163,10 @@ func view(ctx context.Context, docker *Docker, desktop Desktop, output io.Writer
 	}
 	if openBrowser(address) == nil {
 		fmt.Fprintf(output, "Opened %s in your browser.\n", desktop.Name)
+		return nil
+	}
+	if desktop.human == "" {
+		fmt.Fprintf(output, "Open this address: %s\n", address)
 		return nil
 	}
 	fmt.Fprintf(output, "Open this address within a minute. It works once and signs you in:\n%s\n", address)

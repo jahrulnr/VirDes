@@ -159,7 +159,7 @@ path, so an unusual spelling of the address gets the strict headers.
 
 A ticket is worth the human capability, so only that capability can create one. The
 operator token cannot: an agent that holds it could otherwise act as the person. The frame
-keeps the capability in memory, exactly like the full page after its password prompt. The
+keeps the capability in memory, exactly like the full page after sign-in. The
 host page never sees it, because the frame has another origin.
 
 ## Recording camera

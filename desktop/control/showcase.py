@@ -40,6 +40,18 @@ class ShowcaseCamera:
         with self._lock:
             return self._state_locked()
 
+    def resize(self, width: int, height: int) -> None:
+        """Follow a display rotation; the pivot returns to the new centre."""
+        with self._lock:
+            self.width = width
+            self.height = height
+            self._pivot = {"x": width // 2, "y": height // 2}
+            self._active = False
+            state = self._state_locked()
+            listeners = tuple(self._listeners)
+        for listener in listeners:
+            listener(state)
+
     def set_active_zoom(self, zoom: float) -> None:
         """Change the zoom of the next move and return to the whole screen now."""
         with self._lock:

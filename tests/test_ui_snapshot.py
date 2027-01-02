@@ -367,6 +367,19 @@ class UiSnapshotTests(unittest.TestCase):
         self.assertTrue(result["moved"])
         self.assertEqual((result["x"], result["y"]), (150, 225))
 
+    def test_resolve_judges_the_ref_against_the_given_display(self):
+        # The screen may have turned since the snapshot: a ref is checked
+        # against the display it is resolved on, not the one observe() saw.
+        save = button(bounds=(1000, 100, 80, 30))
+        desktop = desktop_of(app_of("app", window_of("W", save)))
+        doc = observe(desktop, "", None, (1440, 900))
+        ref = doc["windows"][0]["elements"][0]["ref"]
+
+        self.assertEqual(resolve(ref)["ref"], ref)
+        with self.assertRaises(RefError) as ctx:
+            resolve(ref, (720, 1280))
+        self.assertIn("is not visible now", str(ctx.exception))
+
     def test_resolve_rejects_unknown_ref(self):
         observe(desktop_of(app_of("app", window_of("W", button()))), "", None)
         with self.assertRaises(RefError) as ctx:

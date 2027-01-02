@@ -293,8 +293,8 @@ class ControlAPITests(unittest.TestCase):
             screenshotter=FakeScreenshot(),
             accessibility=FakeAccessibility(),
             cursor=FakeCursor(),
-            width=1440,
-            height=900,
+            width=1280,
+            height=720,
             recorder=cls.recorder,
             terminals=cls.terminals,
             launcher=cls.launcher,
@@ -343,11 +343,20 @@ class ControlAPITests(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertEqual(body["status"], "ok")
-        self.assertEqual(body["display"], {"width": 1440, "height": 900, "ready": True})
+        self.assertEqual(
+            body["display"],
+            {
+                "width": 1280,
+                "height": 720,
+                "orientation": "landscape",
+                "revision": 0,
+                "ready": True,
+            },
+        )
         self.assertEqual(body["showcase"], {
             "zoom": 2.0,
             "pivot": {"x": 720, "y": 450},
-            "display": {"width": 1440, "height": 900},
+            "display": {"width": 1280, "height": 720},
         })
         self.assertIn("uptimeMs", body)
         self.assertEqual((body["version"], body["revision"]), ("dev", None))
@@ -423,8 +432,8 @@ class ControlAPITests(unittest.TestCase):
                     screenshotter=FakeScreenshot(),
                     accessibility=FakeAccessibility(),
                     cursor=FakeCursor(),
-                    width=1440,
-                    height=900,
+                    width=1280,
+                    height=720,
                     recorder=FakeRecorder(),
                     terminals=FakeTerminals(),
                     launcher=control_api.SocketLauncher(str(socket_path)),
@@ -1006,8 +1015,8 @@ class RecordingDownloadTests(unittest.TestCase):
             screenshotter=FakeScreenshot(),
             accessibility=FakeAccessibility(),
             cursor=FakeCursor(),
-            width=1440,
-            height=900,
+            width=1280,
+            height=720,
             recorder=FakeDownloadRecorder(cls.recordings),
             terminals=FakeTerminals(),
         )
@@ -1140,8 +1149,8 @@ class ScreenshotSaveTests(unittest.TestCase):
             screenshotter=FakeScreenshot(),
             accessibility=FakeAccessibility(),
             cursor=FakeCursor(),
-            width=1440,
-            height=900,
+            width=1280,
+            height=720,
             recorder=FakeDownloadRecorder(cls.screenshots),
             terminals=FakeTerminals(),
         )
@@ -1440,8 +1449,8 @@ class RecoveryEndpointTests(unittest.TestCase):
             screenshotter=FakeScreenshot(),
             accessibility=FakeAccessibility(),
             cursor=FakeCursor(),
-            width=1440,
-            height=900,
+            width=1280,
+            height=720,
             recorder=cls.recorder,
             terminals=FakeTerminals(),
         )
@@ -1726,8 +1735,8 @@ class SocketTerminalsTests(unittest.TestCase):
             screenshotter=FakeScreenshot(),
             accessibility=FakeAccessibility(),
             cursor=FakeCursor(),
-            width=1440,
-            height=900,
+            width=1280,
+            height=720,
             recorder=FakeRecorder(),
             terminals=control_api.SocketTerminals(
                 str(Path(self._tmp.name) / "missing" / "a11y.sock")
@@ -1824,8 +1833,8 @@ class IdleControlTests(unittest.TestCase):
             screenshotter=FakeScreenshot(),
             accessibility=FakeAccessibility(),
             cursor=FakeCursor(),
-            width=1440,
-            height=900,
+            width=1280,
+            height=720,
             recorder=self.recorder,
             terminals=FakeTerminals(),
             launcher=FakeLauncher(),

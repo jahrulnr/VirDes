@@ -38,9 +38,10 @@ class PluginPackageTests(unittest.TestCase):
         )
         for name in (".mcp.json", "codex.mcp.json"):
             servers = _load(PLUGIN / name)["mcpServers"]
-            self.assertEqual(
-                servers, {"desktop": {"command": "npx", "args": ["-y", address]}}, name
-            )
+            server = {"command": "npx", "args": ["-y", address]}
+            if name == ".mcp.json":
+                server["threadEnv"] = "VIRDES_SESSION"
+            self.assertEqual(servers, {"desktop": server}, name)
 
     def test_plugin_names_no_other_release(self):
         version = _load(PLUGIN / ".claude-plugin" / "plugin.json")["version"]

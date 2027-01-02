@@ -13,8 +13,8 @@ export function normalizeZoom(value) {
 }
 
 export function pointerOrigin(pointer, display, zoom = SHOWCASE_IDLE_ZOOM) {
-  const width = Number.isFinite(display?.width) && display.width > 0 ? display.width : 1440;
-  const height = Number.isFinite(display?.height) && display.height > 0 ? display.height : 900;
+  const width = Number.isFinite(display?.width) && display.width > 0 ? display.width : 1280;
+  const height = Number.isFinite(display?.height) && display.height > 0 ? display.height : 720;
   const scale = clamp(Number.isFinite(zoom) ? zoom : SHOWCASE_IDLE_ZOOM, 1, MAX_ZOOM);
   const rawX = Number.isFinite(pointer?.x) ? clamp(pointer.x, 0, width) : width / 2;
   const rawY = Number.isFinite(pointer?.y) ? clamp(pointer.y, 0, height) : height / 2;

@@ -74,7 +74,10 @@ class ChromiumProfileTests(unittest.TestCase):
             self.assertEqual(master_result["session"]["restore_on_startup"], 4)
             self.assertEqual(master_result["session"]["startup_urls"], [MODULE.DEFAULT_START_PAGE])
 
-    @patch.dict(os.environ, {"VIRDES_PROFILE": "demo"})
+    @patch.dict(
+        os.environ,
+        {"VIRDES_PROFILE": "demo", "WIDTH": "1440", "HEIGHT": "900"},
+    )
     def test_oversized_window_placement_is_reset_for_showcase(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "Preferences"
@@ -97,7 +100,10 @@ class ChromiumProfileTests(unittest.TestCase):
                 {"left": 170, "top": 60, "right": 1270, "bottom": 820, "maximized": False},
             )
 
-    @patch.dict(os.environ, {"VIRDES_PROFILE": "demo"})
+    @patch.dict(
+        os.environ,
+        {"VIRDES_PROFILE": "demo", "WIDTH": "1440", "HEIGHT": "900"},
+    )
     def test_safe_window_placement_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "Preferences"

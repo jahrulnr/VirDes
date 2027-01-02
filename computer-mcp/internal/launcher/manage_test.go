@@ -171,3 +171,81 @@ func TestShowAndSecrets(t *testing.T) {
 		t.Fatalf("status = %q", status)
 	}
 }
+
+// A desktop without a password opens its plain page and asks for no ticket.
+func TestOpenWithoutPassword(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+
+	endpoint := newDesktopEndpoint(t, endpointOptions{})
+	desktop := Desktop{Name: "virdes-open1", Screen: endpoint.URL, token: fakeMCPToken}
+
+	address, err := screenAddress(ctx, desktop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if address != endpoint.URL+"/" {
+		t.Fatalf("address = %q, want the plain page", address)
+	}
+	if endpoint.ticketHits.Load() != 0 {
+		t.Fatal("a ticket was requested for a desktop without a password")
+	}
+
+	text, err := show(ctx, desktop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "No browser could be opened from here. Give the user this address: " + address
+	if text != want {
+		t.Fatalf("show text = %q, want %q", text, want)
+	}
+
+	// virdes view prints the plain address when no browser opens either.
+	cluster := newFakeCluster(t)
+	open := cluster.addDesktop(t, "virdes-view1", "", "/work", true, false, endpointOptions{})
+	open.env = []string{"CONTROL_TOKEN=" + fakeControlToken, "VIRDES_MCP_TOKEN=" + fakeMCPToken}
+	docker := &Docker{command: []string{"/usr/bin/docker"}, run: cluster.run}
+	all, err := docker.desktops(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("desktops = %+v", all)
+	}
+	var out strings.Builder
+	if err := view(ctx, docker, all[0], &out); err != nil {
+		t.Fatal(err)
+	}
+	want = "Open this address: " + all[0].Screen + "/\n"
+	if out.String() != want {
+		t.Fatalf("view output = %q, want %q", out.String(), want)
+	}
+
+	// With a password the ticket flow is unchanged: virdes-view2 has the
+	// default environment, which carries a VNC_PASSWORD.
+	cluster.addDesktop(t, "virdes-view2", "", "/work", true, false, endpointOptions{})
+	out.Reset()
+	if err := view(ctx, docker, mustDesktop(t, ctx, docker, "virdes-view2"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "It works once and signs you in") ||
+		!strings.Contains(out.String(), "#ticket=") {
+		t.Fatalf("view output with a password = %q", out.String())
+	}
+}
+
+func mustDesktop(t *testing.T, ctx context.Context, docker *Docker, name string) Desktop {
+	t.Helper()
+	all, err := docker.desktops(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, desktop := range all {
+		if desktop.Name == name {
+			return desktop
+		}
+	}
+	t.Fatalf("no desktop %q", name)
+	return Desktop{}
+}

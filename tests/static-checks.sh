@@ -13,7 +13,7 @@ import sys
 config = json.load(sys.stdin)
 assert set(config["services"]) == {"desktop"}, "community build must use one container"
 environment = config["services"]["desktop"]["environment"]
-assert len(environment["VNC_PASSWORD"]) >= 8, "default VNC_PASSWORD must be at least 8 characters"
+assert environment["VNC_PASSWORD"] == "" or len(environment["VNC_PASSWORD"]) >= 8, "VNC_PASSWORD must be empty or at least 8 characters"
 assert len(environment["CONTROL_TOKEN"]) >= 12, "default CONTROL_TOKEN must be at least 12 characters"
 assert len(environment["VIRDES_MCP_TOKEN"]) >= 16, "default MCP token must be at least 16 characters"
 desktop = config["services"]["desktop"]
@@ -106,7 +106,7 @@ import pathlib
 import re
 text = pathlib.Path("compose.yaml").read_text()
 assert "127.0.0.1:3000:8080" in text
-assert re.search(r"VNC_PASSWORD:.*testtest", text)
+assert 'VNC_PASSWORD: "${VNC_PASSWORD:-}"' in text
 assert re.search(r"CONTROL_TOKEN:.*test-control-token", text)
 assert "MCP_AUTH_TOKEN" in text
 print("compose.yaml fixtures checked without docker")
@@ -167,6 +167,8 @@ VNC_PASSWORD=testtest CONTROL_TOKEN=test \
   }
 VNC_PASSWORD=testtest CONTROL_TOKEN=test-control-token \
   desktop/scripts/validate-config.sh
+VNC_PASSWORD= CONTROL_TOKEN=test-control-token \
+  desktop/scripts/validate-config.sh
 
 for virdes_script in desktop/scripts/*.sh tests/*.sh; do
   sh -n "$virdes_script"
@@ -178,6 +180,7 @@ if rg -n -- '--privileged|pid: host|network_mode: host|/var/run/docker.sock|cap_
 fi
 
 rg -q '127.0.0.1:3000:8080' compose.yaml
+rg -q 'VNC_PASSWORD: "\$\{VNC_PASSWORD:-\}"' compose.yaml
 rg -q '127.0.0.1:8091:8091' compose.yaml
 rg -q 'VIRDES_MCP_EXTERNAL_LISTEN:-0.0.0.0:8091' desktop/scripts/entrypoint.sh
 rg -q 'MCP_AUTH_TOKEN' compose.yaml .env.example
@@ -426,9 +429,10 @@ if command -v node >/dev/null 2>&1; then
   node --check web/profile.mjs
   node --check web/takeover.mjs
   node --check web/ticket.mjs
+  node --check web/session.mjs
   node --check web/idle-control.mjs
   node --check packages/npm/virdes.js
-  node --test tests/web-clipboard.test.mjs tests/web-desktop-keyboard.test.mjs tests/web-embed.test.mjs tests/web-evidence.test.mjs tests/web-files.test.mjs tests/web-handoff.test.mjs tests/web-idle-control.test.mjs tests/web-previews.test.mjs tests/web-profile.test.mjs tests/web-shell.test.mjs tests/web-ticket.test.mjs tests/web-zoom.test.mjs
+  node --test tests/web-clipboard.test.mjs tests/web-desktop-keyboard.test.mjs tests/web-embed.test.mjs tests/web-evidence.test.mjs tests/web-files.test.mjs tests/web-handoff.test.mjs tests/web-idle-control.test.mjs tests/web-previews.test.mjs tests/web-profile.test.mjs tests/web-session.test.mjs tests/web-shell.test.mjs tests/web-ticket.test.mjs tests/web-zoom.test.mjs
 fi
 
 echo "Static checks passed"

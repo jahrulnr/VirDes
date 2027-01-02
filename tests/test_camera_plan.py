@@ -368,6 +368,33 @@ class CameraPlanCaseTests(unittest.TestCase):
                 )
                 self.assertTrue(planned.opening.contains(window, slack=0.01), planned.opening)
 
+    def test_one_click_inside_the_demo_window_moves_the_camera_at_1280x720(self):
+        # At the default landscape size the demo browser window is the
+        # profile's centered rect; a single click inside it must still zoom.
+        width, height = 1280, 720
+        columns, rows = width // CELL, height // CELL
+        frame = Rect(0.0, 0.0, width, height)
+        app = Rect(90.0, 60.0, 1100.0, 660.0)  # demo browser_rect at 1280x720
+        click = Action("click", 3.0, 3.1, 400, 300)
+        mark = {
+            row * columns + column
+            for row in range(max(0, 290 // CELL), min(rows, -(-350 // CELL)))
+            for column in range(max(0, 380 // CELL), min(columns, -(-460 // CELL)))
+        }
+        count = int(8.0 * 10) + 3
+        samples = [set() for _ in range(count)]
+        for index in range(count):
+            low, high = index / 10, (index + 1) / 10
+            if 3.15 < high and 3.6 > low:
+                samples[index] |= mark
+        planned = plan(
+            [click], [Window(at=0.0, rect=app)], samples,
+            duration=8.0, width=width, height=height,
+        )
+
+        self.assertTrue(planned.moves, "a single click produced no camera move")
+        self.assertTrue(any(move.view.width < frame.width for move in planned.moves))
+
     def test_full_frame_window_opens_on_the_full_frame(self):
         planned = plan(
             [], [Window(at=0.0, rect=FRAME)], [],

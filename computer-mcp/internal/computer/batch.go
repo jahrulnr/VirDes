@@ -73,7 +73,7 @@ func (s *Service) executeBatch(ctx context.Context, input Input) (Result, error)
 	}
 
 	batch := &batchVirDes{VirDes: s.virdes}
-	runner := &Service{virdes: batch, agentID: s.agentID, pace: pace}
+	runner := &Service{virdes: batch, agentID: s.agentID, pace: pace, display: s.display}
 	runCtx, cancel := context.WithTimeout(ctx, maxBatchRun)
 	defer cancel()
 	total := len(input.Actions)
@@ -88,7 +88,11 @@ func (s *Service) executeBatch(ctx context.Context, input Input) (Result, error)
 			return Result{}, ctx.Err()
 		}
 		var apiErr *virdes.APIError
-		preempted := errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict
+		// A 409 is a takeover only when control changed hands. DISPLAY_CHANGED
+		// means the screen turned under the batch: an ordinary failure that
+		// releases held buttons, shows the API's message, and adds a screenshot.
+		preempted := errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict &&
+			apiErr.Code != "DISPLAY_CHANGED"
 		if batch.buttonDown && !preempted {
 			// The desktop releases what a failed input held, but not a button
 			// from an earlier action of this batch.
@@ -111,6 +115,7 @@ func (s *Service) executeBatch(ctx context.Context, input Input) (Result, error)
 		}
 		failed := Result{Text: text.String(), Failed: true}
 		if input.wantsScreenshot() && !preempted {
+			s.observeDisplay(ctx)
 			if png, err := s.virdes.Screenshot(ctx); err == nil {
 				failed.Image, failed.MIMEType = png, "image/png"
 			}
@@ -130,6 +135,7 @@ func (s *Service) executeBatch(ctx context.Context, input Input) (Result, error)
 		case <-time.After(time.Duration(settle) * time.Millisecond):
 		}
 	}
+	s.observeDisplay(ctx)
 	png, err := s.virdes.Screenshot(ctx)
 	if err != nil {
 		result.Text += fmt.Sprintf("\nAll actions ran, but the screenshot failed: %v.", err)
@@ -148,7 +154,7 @@ func (i Input) wantsScreenshot() bool {
 func (i Input) hasActionFields() bool {
 	return i.Action != "" || len(i.Coordinate) > 0 || len(i.StartCoordinate) > 0 || i.Text != "" || i.Key != "" ||
 		i.Duration != 0 || i.ScrollDirection != "" || i.ScrollAmount != 0 || i.SavePath != "" || i.URL != "" ||
-		i.Ref != "" || i.StartRef != ""
+		i.Ref != "" || i.StartRef != "" || i.Orientation != ""
 }
 
 // checkBatch refuses the whole batch before anything runs. It plays the actions
@@ -172,7 +178,7 @@ func (s *Service) checkBatch(ctx context.Context, input Input, settle int, pace 
 	if desktop.width, desktop.height, err = displaySize(state); err != nil {
 		return err
 	}
-	runner := &Service{virdes: desktop, agentID: s.agentID, pace: pace}
+	runner := &Service{virdes: desktop, agentID: s.agentID, pace: pace, display: s.display}
 	for index, action := range input.Actions {
 		err := batchable(action)
 		if err == nil {

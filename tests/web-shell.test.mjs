@@ -33,6 +33,13 @@ test("session chrome lives in the sidebar while take-control stays centered", ()
   assert.match(ruleBody(".take-control"), /transform:\s*translate\(-50%,\s*-50%\)/);
 });
 
+test("take-control hides while the feed placeholder covers the stage", () => {
+  assert.match(
+    styles,
+    /\.virdes-stage:has\(\.feed-placeholder\)\s+\.take-control\s*\{[^}]*display:\s*none/,
+  );
+});
+
 test("the agent panel is gone and tools are always visible", () => {
   for (const gone of [
     "agent-drawer", "agent-form", "agent-prompt", "agent-transcript",
@@ -124,10 +131,46 @@ test("the keyboard field exists, starts disabled, and counts as activity", () =>
   assert.match(app, /\["keydown", "input", "pointerdown", "wheel"\]/);
 });
 
+test("the rotate button names its target shape and posts the human display turn", () => {
+  const tools = markup.match(/class="tool-actions"[\s\S]*?<\/div>/)?.[0] || "";
+  const button = tools.match(/<button[^>]*id="rotate"[\s\S]*?<\/button>/)?.[0] || "";
+  assert.ok(button, "missing #rotate button in tool-actions");
+  assert.match(button, /class="drawer-tool"/);
+  assert.match(button, /<svg viewBox="0 0 24 24"/);
+  assert.match(button, /id="rotate-label">Portrait</);
+  assert.match(button, /aria-label="Switch to a portrait screen"/);
+  assert.match(button, /title="Switch to a portrait screen"/);
+  assert.match(button, /\bdisabled\b/);
+
+  // The label, title, and aria-label name the shape the click switches to.
+  assert.match(app, /const target = desktopOrientation === "portrait" \? "landscape" : "portrait"/);
+  assert.match(app, /`Switch to a \$\{target\} screen`/);
+  assert.match(app, /rotateButton\.title = action/);
+  assert.match(app, /rotateButton\.setAttribute\("aria-label", action\)/);
+
+  // The request is a human display turn carrying the session and target shape.
+  assert.match(app, /api\("\/api\/v1\/display", \{[\s\S]*?method: "POST",[\s\S]*?human: true,[\s\S]*?body: JSON\.stringify\(\{ orientation, sessionId \}\)/);
+  // Disabled while signed out and while the request runs; refusals use the notice.
+  assert.match(app, /rotateButton\.disabled = isEmbedView \|\| rotateBusy \|\| !humanToken/);
+  assert.match(app, /rotateBusy = true/);
+  assert.match(app, /showNotice\(error\.message\)/);
+});
+
+test("display.changed refreshes size, label, and zoom base without reload", () => {
+  assert.match(app, /event\.kind === "display\.changed"/);
+  assert.match(app, /applyDisplay\(event\.detail\)/);
+  assert.match(app, /desktopDisplay = \{ width, height \}/);
+  assert.match(app, /displayMeta\.textContent = `\$\{width\}×\$\{height\} framebuffer`/);
+  assert.match(app, /desktopOrientation = display\.orientation/);
+  assert.match(app, /if \(health\?\.display\) applyDisplay\(health\.display\)/);
+  // /embed never runs the rotate control.
+  assert.match(app, /if \(isEmbedView \|\| !rotateButton \|\| rotateButton\.disabled\) return/);
+});
+
 test("a dropped stream reconnects by itself and keeps control and sign-in", () => {
   const body = app.match(/function connect\(\) \{[\s\S]*?\n\}\n/)?.[0] || "";
   assert.match(body, /if \(stream !== rfb\) return;/);
-  assert.match(body, /reconnectTimer = setTimeout\(connect, 2000\)/);
+  assert.match(body, /reconnectTimer = setTimeout\(open, 2000\)/);
   assert.doesNotMatch(body, /detail\.clean/);
   assert.match(body, /sendCredentials\(\{ password: humanToken \}\)/);
   assert.match(body, /viewOnly = document\.body\.dataset\.owner !== "human-self"/);

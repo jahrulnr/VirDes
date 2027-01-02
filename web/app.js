@@ -11,6 +11,7 @@ import { controlName, setupEmbed } from "/embed.mjs";
 import { setupProfile } from "/profile.mjs";
 import { setupTakeover } from "/takeover.mjs";
 import { signInWithTicket } from "/ticket.mjs";
+import { openSession } from "/session.mjs";
 import {
   agentView,
   DEFAULT_IDLE_LIMIT_SECONDS,
@@ -54,6 +55,8 @@ const fullscreenLabel = document.querySelector("#fullscreen-label");
 const recordingToggle = document.querySelector("#recording-toggle");
 const recordingLabel = document.querySelector("#recording-label");
 const discardRecording = document.querySelector("#discard-recording");
+const rotateButton = document.querySelector("#rotate");
+const rotateLabel = document.querySelector("#rotate-label");
 const activityLog = document.querySelector("#activity-log");
 const storagePanel = document.querySelector("#storage-panel");
 const storageStatus = document.querySelector("#storage-status");
@@ -79,7 +82,9 @@ let agentReason = "";
 let ticketReason = "start";
 let lastOwner = "";
 let desktopZoom = SHOWCASE_IDLE_ZOOM;
-let desktopDisplay = { width: 1440, height: 900 };
+let desktopDisplay = { width: 1280, height: 720 };
+let desktopOrientation = "landscape";
+let rotateBusy = false;
 const cameraAnimations = new WeakMap();
 let cameraIdleTimer;
 let storageFetchAbort = null;
@@ -252,6 +257,7 @@ function connect() {
   });
   stream.addEventListener("securityfailure", () => {
     humanToken = "";
+    syncRotateButton();
     if (embed) {
       ticketReason = "expired";
       return;
@@ -263,6 +269,7 @@ function connect() {
   });
   stream.addEventListener("disconnect", () => {
     if (stream !== rfb) return; // replaced by a newer connection
+    passwordWanted = false;
     // noVNC calls a restart of the VNC server a clean disconnect, so retry always.
     // Without a password this follows a rejected one, which was just announced.
     if (humanToken) announcer.textContent = "Remote desktop connection lost, reconnecting";
@@ -276,7 +283,7 @@ function connect() {
       noteConnection("disconnected");
     }
     clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(connect, 2000);
+    reconnectTimer = setTimeout(open, 2000);
   });
 }
 
@@ -327,12 +334,29 @@ credentialsForm.addEventListener("submit", (event) => {
 
 function signIn(password) {
   humanToken = password;
+  syncRotateButton();
   void handoff.refresh();
   // A connection that is still starting asks for it later and uses humanToken.
   if (passwordWanted) {
     passwordWanted = false;
     rfb.sendCredentials({ password });
   }
+}
+
+async function open() {
+  const session = await openSession({ api });
+  if (session.state === "refused") {
+    setFeedStatus(
+      "Cannot sign in from this address",
+      "Open this page as http://localhost on the computer that runs the desktop, or set a password for it.",
+    );
+    return;
+  }
+  if (session.state === "open") {
+    signIn(session.token);
+    if (credentialsDialog.open) credentialsDialog.close();
+  }
+  connect();
 }
 
 async function api(path, options = {}) {
@@ -398,12 +422,7 @@ function renderAgentView() {
 async function refreshDesktopHealth() {
   try {
     const health = await api("/api/v1/health", { method: "GET", headers: {} });
-    const width = health?.display?.width;
-    const height = health?.display?.height;
-    if (displayMeta && width && height) {
-      displayMeta.textContent = `${width}×${height} framebuffer`;
-    }
-    if (width && height) desktopDisplay = { width, height };
+    if (health?.display) applyDisplay(health.display);
     const idleLimit = health?.handoff?.idleLimitSeconds;
     if (Number.isInteger(idleLimit) && idleLimit >= 0) idleLimitSeconds = idleLimit;
     if (health?.recording) syncRecordingControls(health.recording);
@@ -683,6 +702,10 @@ function connectActivityStream() {
       profile.onEvent(event);
       takeover.onEvent(event);
       if (event.kind.startsWith("control.")) void refreshLease();
+      if (event.kind === "display.changed") {
+        applyDisplay(event.detail);
+        void refreshDesktopHealth();
+      }
       if (event.kind.startsWith("recording.")) {
         // The agent starts and stops recordings too. One look after a burst is enough.
         clearTimeout(recordingTimer);
@@ -727,6 +750,58 @@ recordingToggle?.addEventListener("click", () => {
   recordingAction(active ? "/api/v1/recording/stop" : "/api/v1/recording/start", !active);
 });
 discardRecording?.addEventListener("click", () => recordingAction("/api/v1/recording/discard", false));
+
+// applyDisplay takes the {width, height, orientation} a health read or a
+// display.changed event reports and keeps the stage's size, caption, and the
+// rotate button's target in step, without a reload.
+function applyDisplay(display) {
+  const width = display?.width;
+  const height = display?.height;
+  if (width && height) {
+    desktopDisplay = { width, height };
+    if (displayMeta) displayMeta.textContent = `${width}×${height} framebuffer`;
+  }
+  if (display?.orientation === "portrait" || display?.orientation === "landscape") {
+    desktopOrientation = display.orientation;
+  }
+  syncRotateButton();
+}
+
+function syncRotateButton() {
+  if (!rotateButton || !rotateLabel) return;
+  const target = desktopOrientation === "portrait" ? "landscape" : "portrait";
+  const label = target === "portrait" ? "Portrait" : "Landscape";
+  const action = `Switch to a ${target} screen`;
+  rotateLabel.textContent = label;
+  rotateButton.title = action;
+  rotateButton.setAttribute("aria-label", action);
+  rotateButton.disabled = isEmbedView || rotateBusy || !humanToken;
+}
+
+async function rotateDisplay() {
+  if (isEmbedView || !rotateButton || rotateButton.disabled) return;
+  const orientation = desktopOrientation === "portrait" ? "landscape" : "portrait";
+  rotateBusy = true;
+  syncRotateButton();
+  try {
+    const state = await api("/api/v1/display", {
+      method: "POST",
+      human: true,
+      body: JSON.stringify({ orientation, sessionId }),
+    });
+    applyDisplay(state);
+    announcer.textContent = `Screen is now ${state.width}×${state.height}`;
+    await refreshDesktopHealth();
+  } catch (error) {
+    showNotice(error.message);
+  } finally {
+    rotateBusy = false;
+    syncRotateButton();
+  }
+}
+
+rotateButton?.addEventListener("click", () => void rotateDisplay());
+syncRotateButton();
 
 const handoff = setupHandoff({
   api,
@@ -1230,8 +1305,8 @@ setInterval(() => {
   void api("/api/v1/health", { method: "GET", human: true, headers: {} }).catch(() => {});
 }, 60000);
 
-if (isEmbedded) connect();
-else void signInWithTicket({ api, location, history, signIn }).finally(connect);
+if (isEmbedded) void open();
+else void signInWithTicket({ api, location, history, signIn }).finally(open);
 connectActivityStream();
 refreshLease();
 refreshDesktopHealth();

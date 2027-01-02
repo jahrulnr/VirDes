@@ -60,6 +60,13 @@ class ProfileValueTests(unittest.TestCase):
                 self.assertLessEqual(left + width, size[0])
                 self.assertLessEqual(top + height, size[1])
 
+    def test_a_portrait_display_uses_the_full_screen_rect(self):
+        # On a portrait screen every profile fills the height, not a centered
+        # window that would leave unusable side space.
+        for profile in PROFILES.values():
+            with self.subTest(profile=profile.name):
+                self.assertEqual(profile.browser_rect(720, 1280), (20, 40, 680, 1220))
+
     def test_dev_types_1000_characters_in_seconds(self):
         self.assertLess(PROFILES["dev"].pace.character_ms * 1000, 10_000)
 

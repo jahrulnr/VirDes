@@ -3,7 +3,22 @@ set -eu
 
 . /opt/virdes/scripts/desktop-storage-env.sh
 
-/opt/virdes/scripts/wait-for-x.sh /usr/bin/xdotool mousemove 720 450
+# X is up; switch it to the configured size, then centre the pointer there.
+# `apply` retries until the mode holder has attached the orientation modes.
+/opt/virdes/scripts/wait-for-x.sh /usr/bin/true
+virdes_attempt=0
+until /usr/bin/python3 /opt/virdes/control/display.py apply >/dev/null 2>&1; do
+  virdes_attempt=$((virdes_attempt + 1))
+  if [ "$virdes_attempt" -ge 100 ]; then
+    echo "display mode was not applied" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+virdes_geometry=$(xdotool getdisplaygeometry)
+virdes_width=${virdes_geometry%% *}
+virdes_height=${virdes_geometry##* }
+xdotool mousemove $((virdes_width / 2)) $((virdes_height / 2))
 xset s off -dpms
 
 (

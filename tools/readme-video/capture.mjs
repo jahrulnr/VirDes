@@ -472,10 +472,13 @@ async function openPersonPage() {
   });
   const page = await context.newPage();
   await page.goto(PAGE_URL, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector("#vnc-password", { timeout: 10_000 });
-  await page.fill("#vnc-password", VNC_PASSWORD);
-  await page.click("#credentials-dialog button.dialog-action");
-  await page.waitForSelector("#desktop-viewport canvas", { timeout: 15_000 });
+  // With no password set the page signs itself in and the dialog never opens.
+  await page.waitForSelector("#desktop-viewport:not(:has(.feed-placeholder)) canvas, #credentials-dialog[open]", { timeout: 15_000 });
+  if (await page.locator("#credentials-dialog[open]").count()) {
+    await page.fill("#vnc-password", VNC_PASSWORD);
+    await page.click("#credentials-dialog button.dialog-action");
+    await page.waitForSelector("#desktop-viewport canvas", { timeout: 15_000 });
+  }
   if ((await page.evaluate(() => document.body.dataset.sidebarOpen)) === "false") {
     await page.click("#open-sidebar");
   }

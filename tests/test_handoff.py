@@ -128,8 +128,8 @@ class HandoffApiTests(unittest.TestCase):
             screenshotter=FakeScreenshot(),
             accessibility=FakeAccessibility(),
             cursor=FakeCursor(),
-            width=1440,
-            height=900,
+            width=1280,
+            height=720,
             recorder=FakeRecorder(),
             terminals=FakeTerminals(),
         )

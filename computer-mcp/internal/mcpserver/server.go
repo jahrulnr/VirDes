@@ -60,6 +60,7 @@ const computerInputSchema = `{
     "duration": {"type": "number", "description": "in seconds; wait uses 0-10, wait_for_idle uses 0-110 (default 30)"},
     "save_path": {"type": "string", "description": "for screenshot: file name such as result.png, kept as evidence with a downloadPath; or an absolute .png path in the desktop"},
     "url": {"type": "string", "description": "http or https URL for open_url; opens a new Chromium window on it inside the desktop session"},
+    "orientation": {"type": "string", "enum": ["portrait", "landscape"], "description": "for set_orientation: portrait or landscape"},
     "actions": {
       "type": "array", "minItems": 1, "maxItems": 60,
       "description": "several steps to run in order in one call, instead of action; for example [{\"action\":\"left_click\",\"coordinate\":[400,300]},{\"action\":\"type\",\"text\":\"Ada\"},{\"action\":\"key\",\"key\":\"Tab\"}]",
@@ -83,17 +84,18 @@ func New(service *computer.Service) *mcp.Server {
 	server := mcp.NewServer(
 		&mcp.Implementation{Name: "virdes-computer", Version: cmp.Or(os.Getenv("VIRDES_VERSION"), "dev")},
 		&mcp.ServerOptions{Instructions: "Operate the VirDes Linux desktop. Observe before acting; human control always takes precedence. " +
-			"Coordinates are framebuffer pixels (default 1440x900). Call desktop_info first: it returns the desktop state and the working rules to follow until you finish. " +
+			"Coordinates are framebuffer pixels of the current screen, which can be landscape or portrait. Call desktop_info first: it returns the desktop state and the working rules to follow until you finish. " +
 			"For a demo or showcase video of an app, run the real app here and record it with record_screen."},
 	)
 
 	server.AddTool(&mcp.Tool{
 		Name: "computer",
 		Description: "Observe and control the shared Linux desktop using screenshots, smooth pointer movement, clicks, drag, typing, keys, scrolling, waits, browser launch, and lease release. " +
-			"Coordinates are framebuffer pixels; desktop_info has the screen size, 1440x900 by default. " +
+			"Coordinates are framebuffer pixels; desktop_info has the screen size and orientation. " +
 			"The screenshot action returns an MCP ImageContent observation holding the raw, unzoomed framebuffer; the camera affects only the observer view and saved recordings, never this image. " +
 			"Set save_path to a file name such as result.png to also keep the screenshot as evidence; the answer then has a downloadPath. An absolute .png path under /home/desktop or /tmp saves it there in the desktop instead, without a downloadPath. " +
-			"Supported actions: screenshot, mouse_move, left_click, right_click, middle_click, double_click, triple_click, left_click_drag, left_mouse_down, left_mouse_up, cursor_position, type, key, hold_key, scroll, wait, wait_for_idle, open_url, release_control. " +
+			"Supported actions: screenshot, mouse_move, left_click, right_click, middle_click, double_click, triple_click, left_click_drag, left_mouse_down, left_mouse_up, cursor_position, type, key, hold_key, scroll, wait, wait_for_idle, open_url, release_control, set_orientation. " +
+			"set_orientation with orientation portrait or landscape turns the screen and returns a screenshot; do it only when the user asks for that shape, for example for a vertical video, and before a recording starts. After a turn, coordinates from an older screenshot are refused. " +
 			"type accepts full Unicode text. Pointer-targeted actions accept an optional coordinate [x,y]; without one they act at the current pointer. Pass a ref from ui_inspect instead of a coordinate whenever the target has one; type with a ref clicks the element first. In a key chord a single uppercase letter means its base key (ctrl+L is ctrl+l; use ctrl+shift+l for the shifted keysym). " +
 			"open_url opens an http or https URL in the desktop browser and applies the canonical window placement. Terminal sessions run as the desktop user and can also open GUI windows. " +
 			"To run several steps in one call, pass actions (1 to 60 items, each with the same fields as a single action) instead of action. They run in order and stop at the first failure, and the result says what ran and shows the screen afterwards, so you need no screenshot call. " +

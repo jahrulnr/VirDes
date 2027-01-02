@@ -457,25 +457,25 @@ class ScreenRecorderTests(unittest.TestCase):
             moves=[CameraMove(1.0, 2.0, zoomed)],
             skips=[(3.0, 5.0)],
         )
-        graph = recorder._filter_graph(plan)
+        graph = recorder._filter_graph(plan, recorder.width, recorder.height)
         self.assertIn("fps=30", graph)
         self.assertIn("select='not(between(n,90,149))'", graph)
         self.assertIn("setpts=N/30/TB", graph)
         self.assertIn("perspective=", graph)
 
         no_skips = Plan(opening=frame, moves=[CameraMove(1.0, 2.0, zoomed)], skips=[])
-        graph = recorder._filter_graph(no_skips)
+        graph = recorder._filter_graph(no_skips, recorder.width, recorder.height)
         self.assertNotIn("select", graph)
         self.assertIn("perspective=", graph)
 
         full_frame = Plan(opening=frame, moves=[], skips=[])
-        self.assertEqual(recorder._filter_graph(full_frame), f"fps=30,{VIDEO_COLORS}")
+        self.assertEqual(recorder._filter_graph(full_frame, recorder.width, recorder.height), f"fps=30,{VIDEO_COLORS}")
 
         # A zoomed opening with no moves still needs the static crop.
         cropped = Plan(opening=zoomed, moves=[], skips=[])
-        self.assertIn("perspective=", recorder._filter_graph(cropped))
+        self.assertIn("perspective=", recorder._filter_graph(cropped, recorder.width, recorder.height))
 
-        self.assertEqual(recorder._filter_graph(None), f"fps=30,{VIDEO_COLORS}")
+        self.assertEqual(recorder._filter_graph(None, recorder.width, recorder.height), f"fps=30,{VIDEO_COLORS}")
 
     def test_visible_rect_applies_frame_extents_and_clips(self):
         recorder = ScreenRecorder(width=800, height=600)
@@ -594,7 +594,7 @@ class ScreenRecorderTests(unittest.TestCase):
         with patch(
             "desktop.control.recording.subprocess.Popen", return_value=process
         ) as popen:
-            changes = recorder._screen_changes(Path("/tmp/raw.mp4"), 1.0)
+            changes = recorder._screen_changes(Path("/tmp/raw.mp4"), 1.0, recorder.width, recorder.height)
 
         self.assertEqual(changes, [{5, 7}, set()])
         command = popen.call_args.args[0]
@@ -607,7 +607,7 @@ class ScreenRecorderTests(unittest.TestCase):
         process.returncode = 1
         with patch("desktop.control.recording.subprocess.Popen", return_value=process):
             with self.assertRaises(RecordingError):
-                recorder._screen_changes(Path("/tmp/raw.mp4"), 1.0)
+                recorder._screen_changes(Path("/tmp/raw.mp4"), 1.0, recorder.width, recorder.height)
 
     def test_prune_keeps_unrendered_and_recent_sources(self):
         recorder = ScreenRecorder(width=800, height=600)
@@ -889,6 +889,8 @@ class RealFfmpegRenderTests(unittest.TestCase):
                 duration_seconds=24.0,
                 duration_ms=24000,
                 keep_pauses=False,
+                width=320,
+                height=240,
             )
             recorder._render_video(job, plan)
 

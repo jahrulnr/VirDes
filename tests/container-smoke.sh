@@ -137,7 +137,7 @@ if docker compose exec -T -u desktop -e DISPLAY=:0 desktop \
 fi
 
 curl -fsS -H "$virdes_auth" "$virdes_base/api/v1/screenshot" -o /tmp/virdes-smoke.png
-file /tmp/virdes-smoke.png | rg -q 'PNG image data, 1440 x 900'
+file /tmp/virdes-smoke.png | rg -q 'PNG image data, 1280 x 720'
 
 # Playwright MCP admission proxy (ticket #5): the external :8091 route is
 # bearer-authenticated and lease-gated; it proxies to the pinned upstream on
@@ -363,7 +363,7 @@ VIRDES_SHOT_EXTRACT
 file /tmp/virdes-smoke-playwright-page.png | rg -q 'PNG image data'
 
 curl -fsS -H "$virdes_auth" "$virdes_base/api/v1/screenshot" -o /tmp/virdes-smoke-playwright-fb.png
-file /tmp/virdes-smoke-playwright-fb.png | rg -q 'PNG image data, 1440 x 900'
+file /tmp/virdes-smoke-playwright-fb.png | rg -q 'PNG image data, 1280 x 720'
 
 virdes_window_name=$(docker compose exec -T desktop sh -c \
   'DISPLAY=:0 xdotool search --onlyvisible --class chromium getwindowname %@ 2>/dev/null | head -n 1')
@@ -721,7 +721,7 @@ def launcher_button():
     return None
 
 
-subprocess.run(["xdotool", "mousemove", "720", "899"], check=False)
+subprocess.run(["xdotool", "mousemove", "640", "360"], check=False)
 time.sleep(0.5)
 button = launcher_button()
 if button is None:
@@ -844,7 +844,7 @@ virdes_recording_path=$(printf '%s' "$virdes_recording_result" \
 docker compose exec -T desktop ffprobe -v error \
   -show_entries stream=width,height \
   -of csv=p=0:s=x \
-  "$virdes_recording_path" | rg -q '^1440x900$'
+  "$virdes_recording_path" | rg -q '^1280x720$'
 curl -fsS -X POST -H "$virdes_auth" -H 'Content-Type: application/json' -d '{}' \
   -o /tmp/virdes-smoke-review.jpg "$virdes_base/api/v1/recording/review"
 file /tmp/virdes-smoke-review.jpg | rg -q 'JPEG image data.* 1452x'

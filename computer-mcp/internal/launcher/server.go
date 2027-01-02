@@ -282,6 +282,14 @@ func show(ctx context.Context, desktop Desktop) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if desktop.human == "" {
+		if err := openBrowser(address); errors.Is(err, errNoBrowser) {
+			return fmt.Sprintf("No browser could be opened from here. Give the user this address: %s", address), nil
+		} else if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("The page of desktop %s was opened in the user's browser. If they do not see it, give them this address: %s", desktop.Name, address), nil
+	}
 	if err := openBrowser(address); errors.Is(err, errNoBrowser) {
 		return fmt.Sprintf("No browser could be opened from here. Ask the user to run `virdes view %s` in a terminal on this computer.", desktop.Name), nil
 	} else if err != nil {

@@ -149,13 +149,17 @@ class _RenderJob:
     duration_seconds: float
     duration_ms: int
     keep_pauses: bool
+    # The size the take was captured at; a RENDER_AGAIN of a take made in the
+    # other orientation still plans and renders at that take's size.
+    width: int
+    height: int
 
 
 class ScreenRecorder:
     OUTPUT_DIR = Path(os.environ.get("VIRDES_RECORDING_DIR", "/home/desktop/Downloads/recordings"))
     MAX_BYTES = 512 * 1024 * 1024
 
-    def __init__(self, *, display: str | None = None, width: int = 1440, height: int = 900) -> None:
+    def __init__(self, *, display: str | None = None, width: int = 1280, height: int = 720) -> None:
         if width <= 0 or height <= 0 or width % 2 or height % 2:
             raise ValueError("recording dimensions must be positive even integers")
         self.display = display or os.environ.get("DISPLAY", ":0")
@@ -192,6 +196,14 @@ class ScreenRecorder:
                 outputPath=str(self._output_path) if self._output_path else None,
                 render=render,
             )
+
+    def resize(self, width: int, height: int) -> None:
+        """Follow a display rotation; the next take captures at the new size."""
+        if width <= 0 or height <= 0 or width % 2 or height % 2:
+            raise ValueError("recording dimensions must be positive even integers")
+        with self._lock:
+            self.width = width
+            self.height = height
 
     def _render_active_locked(self) -> bool:
         return self._render is not None and self._render.status == "rendering"
@@ -412,6 +424,8 @@ class ScreenRecorder:
                     duration_seconds=duration_seconds,
                     duration_ms=job.duration_ms,
                     keep_pauses=keep_pauses,
+                    width=self.width,
+                    height=self.height,
                 )
                 self._write_timeline(job)
                 self._render = RenderState(
@@ -462,6 +476,15 @@ class ScreenRecorder:
                 raise RecordingNotFoundError(
                     "the source of this recording is no longer kept"
                 ) from None
+            take_width = document.get("width")
+            take_height = document.get("height")
+            if (
+                not isinstance(take_width, int)
+                or not isinstance(take_height, int)
+                or take_width <= 0
+                or take_height <= 0
+            ):
+                take_width, take_height = self.width, self.height
             duration_ms = round(duration_seconds * 1000)
             job = _RenderJob(
                 raw_path=raw_path,
@@ -472,6 +495,8 @@ class ScreenRecorder:
                 duration_seconds=duration_seconds,
                 duration_ms=duration_ms,
                 keep_pauses=keep_pauses,
+                width=take_width,
+                height=take_height,
             )
             self._render = RenderState(
                 status="rendering",
@@ -659,14 +684,16 @@ class ScreenRecorder:
                 )
                 for entry in job.windows
             ]
-            changes = self._screen_changes(job.raw_path, job.duration_seconds)
+            changes = self._screen_changes(
+                job.raw_path, job.duration_seconds, job.width, job.height
+            )
             return plan_camera(
                 actions,
                 windows,
                 changes,
                 duration=job.duration_seconds,
-                width=self.width,
-                height=self.height,
+                width=job.width,
+                height=job.height,
                 keep_pauses=job.keep_pauses,
             )
         except Exception as error:
@@ -705,10 +732,12 @@ class ScreenRecorder:
             str(raw_path),
         ]
 
-    def _screen_changes(self, raw_path: Path, duration_seconds: float) -> list[set[int]]:
+    def _screen_changes(
+        self, raw_path: Path, duration_seconds: float, width: int, height: int
+    ) -> list[set[int]]:
         """Grid cells that changed, one set per sampled frame."""
-        columns = self.width // CELL
-        rows = self.height // CELL
+        columns = width // CELL
+        rows = height // CELL
         frame_bytes = columns * rows
         command = [
             "ffmpeg",
@@ -757,7 +786,7 @@ class ScreenRecorder:
         rendering_path = job.output_path.with_name(f".{job.output_path.stem}.rendering.mp4")
         script_path = job.output_path.with_name(f".{job.output_path.stem}.filter.txt")
         try:
-            graph = self._filter_graph(plan)
+            graph = self._filter_graph(plan, job.width, job.height)
             script_path.write_text(graph + "\n", encoding="utf-8")
             command = [
                 "ffmpeg",
@@ -802,7 +831,7 @@ class ScreenRecorder:
             )
         rendering_path.replace(job.output_path)
 
-    def _filter_graph(self, plan: Plan | None) -> str:
+    def _filter_graph(self, plan: Plan | None, width: int, height: int) -> str:
         parts = [f"fps={RECORDING_FRAME_RATE}"]
         if plan is not None and plan.skips:
             terms = "+".join(
@@ -812,12 +841,12 @@ class ScreenRecorder:
             )
             parts.append(f"select='not({terms})'")
             parts.append(f"setpts=N/{RECORDING_FRAME_RATE}/TB")
-        if plan is not None and self._needs_perspective(plan):
+        if plan is not None and self._needs_perspective(plan, width, height):
             parts.extend(_camera_filters(plan))
         parts.append(VIDEO_COLORS)
         return ",".join(parts)
 
-    def _needs_perspective(self, plan) -> bool:
+    def _needs_perspective(self, plan, width: int, height: int) -> bool:
         """Moves need the camera; a non-full-frame opening needs a static crop."""
         if plan.moves:
             return True
@@ -825,8 +854,8 @@ class ScreenRecorder:
         return not (
             abs(opening.x) <= 0.001
             and abs(opening.y) <= 0.001
-            and abs(opening.width - self.width) <= 0.001
-            and abs(opening.height - self.height) <= 0.001
+            and abs(opening.width - width) <= 0.001
+            and abs(opening.height - height) <= 0.001
         )
 
     # --- Timeline ----------------------------------------------------------
@@ -837,8 +866,8 @@ class ScreenRecorder:
             return
         document = {
             "version": 1,
-            "width": self.width,
-            "height": self.height,
+            "width": job.width,
+            "height": job.height,
             "durationSeconds": round(job.duration_seconds, 3),
             "rendered": False,
             "actions": job.actions,

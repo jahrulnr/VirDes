@@ -17,7 +17,9 @@ export VIRDES_VIDEO_DIR="$HOME/.cache/virdes-video"
 mkdir -p "$VIRDES_VIDEO_DIR" && cp tools/readme-video/package.json "$VIRDES_VIDEO_DIR/"
 (cd "$VIRDES_VIDEO_DIR" && npm install && npx playwright install chromium)
 
-docker compose up -d --build
+# The capture is choreographed for a 1440x900 (16:10) desktop, so pin that size
+# for this run; the default is now 1280x720.
+VIRDES_WIDTH=1440 VIRDES_HEIGHT=900 docker compose up -d --build
 node tools/readme-video/capture.mjs --rehearse   # the same steps, without recording
 node tools/readme-video/capture.mjs
 sh tools/readme-video/render.sh

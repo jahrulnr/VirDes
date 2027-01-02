@@ -20,10 +20,19 @@ The custom client holds this value only in memory after VNC authentication. It i
 required for takeover, release, and heartbeat. On a remote
 deployment it must travel only over HTTPS.
 
+When no `VNC_PASSWORD` is set, the desktop makes a random one at each start, and the page reads it from `GET /api/v1/session`:
+
+| Status | Body | When |
+| --- | --- | --- |
+| 200 | `{"humanToken":"…"}` | No password is set and the request comes from a person at this computer: it arrives through the published port, `Host` is `localhost`, `127.0.0.1`, or `[::1]`, and `Origin` is absent or equals `Host`. |
+| 404 | `SESSION_NEEDS_PASSWORD` | A password is set. |
+| 403 | `SESSION_REFUSED` | No password is set, but the request does not meet the rule above. Programs inside the desktop and other containers get this. |
+
 ## Health and lease
 
 - `GET /api/v1/health` — status, version and source revision (`dev` and `null` for a
-  build from source), uptime, display dimensions, `display.ready` once the desktop is
+  build from source), uptime, display dimensions with `display.orientation` and
+  `display.revision`, `display.ready` once the desktop is
   drawn after a start, current lease, recording
   state, streaming backend (`vnc`), last observed desktop browser
   launch state, storage free/total summary, AI showcase zoom state, the active
@@ -136,9 +145,21 @@ first. Text that the person pasted from their own computer is taken out of the d
 clipboard; text they copied inside the desktop stays there. This keeps a cooperative agent from seeing a
 takeover; it does not contain a program that the agent started in the desktop before it.
 
+### Screen orientation
+
+`POST /api/v1/display` with `{"orientation":"portrait"}` or `"landscape"` turns the screen without a restart and answers `{width, height, orientation, revision}`. A person sends `sessionId` with the human capability; an agent sends `agentId` with the operator token and gets the agent lease. Application windows are moved inside the new screen. A portrait recording has no camera zoom. The orientation is not kept across a container restart.
+
+| Status | Code | When |
+|---|---|---|
+| 409 | `AGENT_ACTIVE` | a person asks while the agent holds control |
+| 409 | `CONTROL_HELD` | another person has control |
+| 409 | `RECORDING_ACTIVE` | a recording runs or renders |
+| 503 | `DEPENDENCY_UNAVAILABLE` | this display cannot rotate, for example in native mode |
+| 422 | `VALIDATION_ERROR` | the orientation is missing or not `portrait`/`landscape` |
+
 ## Observe
 
-- `GET /api/v1/screenshot` — bearer token; returns `image/png` in the size of the screen, 1440x900 by default.
+- `GET /api/v1/screenshot` — bearer token; returns `image/png` in the size of the screen, 1280x720 by default.
 - `POST /api/v1/screenshot/save` — bearer token or human capability; body
   `{"path":"/tmp/shot.png"}` (absolute) or `{"path":"step.png"}` (a file
   name of letters, digits, dots, dashes, and underscores, written under
@@ -223,7 +244,9 @@ outside a chord keeps its keysym case.
 Coordinates are absolute framebuffer pixels. Buttons are `left`, `middle`, or
 `right`; click count is 1–3; text is 1–4096 characters; a chord has 1–5 simple
 xdotool key names; scroll direction is `up`, `down`, `left`, or `right` and its
-amount is 1–10. Wait and held-key duration are bounded.
+amount is 1–10. Wait and held-key duration are bounded. With the optional
+`displayRevision`, the batch is refused with 409 `DISPLAY_CHANGED` when the
+screen was turned since that revision.
 
 The `computer` MCP service turns pointer moves into a capped, blocking path. It
 uses a quintic smootherstep (a friction-like ease-in/ease-out curve), waits
@@ -272,7 +295,7 @@ X pointer. Health returns the current camera state:
 {
   "zoom": 2.0,
   "pivot": {"x": 900, "y": 420},
-  "display": {"width": 1440, "height": 900}
+  "display": {"width": 1280, "height": 720, "orientation": "landscape", "revision": 0}
 }
 ```
 
@@ -635,8 +658,9 @@ Every other page of VirDes stays closed to frames.
 
 ### Sign-in
 
-The person is not asked for a password. The server of the host, which knows the VNC
-password, gets a ticket, and the host page hands it to the frame.
+Without a `VNC_PASSWORD` the frame signs itself in and needs no ticket; see above. With
+one, the person is not asked for it: the server of the host, which knows the VNC password,
+gets a ticket, and the host page hands it to the frame.
 
 - `POST /api/v1/embed/tickets` — human capability, body `{}`; returns
   `{ticket, expiresInSeconds}`. A ticket works once, within 60 seconds. The operator token
@@ -702,7 +726,7 @@ To the frame: `{type: "ticket", ticket}`, `{type: "take_control"}`,
   releases control, and Tab then leaves the frame.
 
 The panel needs a width of about 400 pixels. Opened on its own instead of in a frame,
-`/embed` asks for the VNC password like the full page.
+`/embed` signs in like the full page: by itself when no password is set, otherwise with the VNC password. A host application that signs the person in with tickets sets a password. A frame with `sandbox` without `allow-same-origin` cannot sign itself in.
 
 ## Files
 

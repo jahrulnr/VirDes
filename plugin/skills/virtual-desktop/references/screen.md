@@ -14,9 +14,11 @@ covered. The answer then says what to do; do not fall back to a coordinate to ge
 it. Refs work until the next `ui_inspect`.
 
 Use `coordinate` for what has no ref: canvas, images, and most Electron apps. Coordinates
-are pixels on the screen, 1440×900 unless `desktop_info` says otherwise, exactly as in the screenshot. Find them again after a
+are pixels on the screen, in the size `desktop_info` reports, exactly as in the screenshot. Find them again after a
 window, menu, dialog, or scroll position changes. If a click misses, stop and take a
 screenshot instead of clicking around.
+
+The screen is landscape or portrait. Turn it with `computer` `action=set_orientation` only when the user asks for that shape, for example a vertical video, and before you record. After a turn, take a new screenshot: coordinates from before are refused. If it is refused because a person has control or a recording runs, wait; do not work around it.
 
 ## `computer` actions
 

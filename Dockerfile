@@ -34,8 +34,8 @@ FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
     DISPLAY=:0 \
-    WIDTH=1440 \
-    HEIGHT=900 \
+    WIDTH=1280 \
+    HEIGHT=720 \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     XDG_RUNTIME_DIR=/run/user/1000 \

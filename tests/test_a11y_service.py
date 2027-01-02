@@ -578,6 +578,37 @@ class SessionHandlerTests(unittest.TestCase):
             self.assertEqual(response["error"]["code"], "VALIDATION")
 
 
+class SetDisplayTests(unittest.TestCase):
+    """set_display turns the screen under the launch lock; once the mode is
+    set, a window that will not reflow is logged rather than fatal."""
+
+    def test_a_busy_launch_lock_fails_before_touching_the_screen(self):
+        with patch.object(a11y_service, "_launch_lock") as lock, patch.object(
+            a11y_service, "display_set_mode"
+        ) as set_mode:
+            lock.acquire.return_value = False
+            with self.assertRaises(TimeoutError):
+                a11y_service.set_display({"width": 720, "height": 1280})
+        set_mode.assert_not_called()
+
+    def test_set_display_sets_the_mode_and_reflows(self):
+        with patch.object(a11y_service, "display_set_mode") as set_mode, patch.object(
+            a11y_service, "_reflow_windows"
+        ) as reflow:
+            result = a11y_service.set_display({"width": 720, "height": 1280})
+        set_mode.assert_called_once_with(720, 1280)
+        reflow.assert_called_once_with(720, 1280)
+        self.assertEqual(result, {"width": 720, "height": 1280})
+
+    def test_a_reflow_failure_still_succeeds_once_the_mode_is_set(self):
+        with patch.object(a11y_service, "display_set_mode") as set_mode, patch.object(
+            a11y_service, "_reflow_windows", side_effect=RuntimeError("xdotool gone")
+        ):
+            result = a11y_service.set_display({"width": 720, "height": 1280})
+        set_mode.assert_called_once_with(720, 1280)
+        self.assertEqual(result, {"width": 720, "height": 1280})
+
+
 class AdapterConcurrencyTests(unittest.TestCase):
     """The threaded adapter keeps the old single-threaded ordering: snapshot
     and open_url never run concurrently, while browser_status stays

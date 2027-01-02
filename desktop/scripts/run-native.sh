@@ -8,8 +8,8 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 RUNTIME=${VIRDES_NATIVE_RUNTIME:-/tmp/virdes-native}
 DISPLAY_NUM=${VIRDES_NATIVE_DISPLAY:-99}
 export DISPLAY=":${DISPLAY_NUM}"
-export WIDTH=${WIDTH:-1440}
-export HEIGHT=${HEIGHT:-900}
+export WIDTH=${WIDTH:-1280}
+export HEIGHT=${HEIGHT:-720}
 export VIRDES_NATIVE=1
 export VIRDES_DESKTOP_USER=${VIRDES_DESKTOP_USER:-$(id -un)}
 export VIRDES_DESKTOP_HOME=${VIRDES_DESKTOP_HOME:-${HOME:-/tmp}}
@@ -194,7 +194,7 @@ cmd_start() {
   export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 
   if ! running_pid xvfb >/dev/null; then
-    start_bg xvfb Xvfb "$DISPLAY" -screen 0 "${WIDTH}x${HEIGHT}x24" -dpi 80 -nolisten tcp -ac +extension RANDR
+    start_bg xvfb Xvfb "$DISPLAY" -screen 0 "${WIDTH}x${HEIGHT}x24" -dpi 80 -nolisten tcp -ac +extension RANDR -noreset
   fi
   "$ROOT/desktop/scripts/wait-for-x.sh" true
 

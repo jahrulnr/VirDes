@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const publishedImage = "ghcr.io/jahrulnr/virdes"
@@ -39,6 +40,7 @@ var passedOn = [][2]string{
 	{"VIRDES_EMBED_ORIGINS", "VIRDES_EMBED_ORIGINS"},
 	{"VIRDES_UPLOAD_MAX_MB", "VIRDES_UPLOAD_MAX_MB"},
 	{"VIRDES_EVIDENCE_MAX_MB", "VIRDES_EVIDENCE_MAX_MB"},
+	{"VIRDES_PASSWORD", "VNC_PASSWORD"},
 }
 
 // LoadConfig reads the environment. version is the version of the launcher; a
@@ -79,6 +81,9 @@ func LoadConfig(version string, getenv func(string) string) (Config, error) {
 			config.Session = hex.EncodeToString(sum[:8])
 			break
 		}
+	}
+	if password := getenv("VIRDES_PASSWORD"); password != "" && utf8.RuneCountInString(password) < 8 {
+		return Config{}, fmt.Errorf("VIRDES_PASSWORD must have at least 8 characters")
 	}
 	for _, names := range passedOn {
 		if value := getenv(names[0]); value != "" {

@@ -44,6 +44,8 @@ back to its starting state. Most bad takes come from skipping this step.
 
 A request for a video is permission to record. Otherwise ask first.
 
+For a vertical (9:16) video, set the orientation to portrait before you start the recording and arrange the app for that shape. Never crop a landscape take.
+
 1. `record_screen` with `START_RECORDING`.
 2. Do the beats with `computer`, typing included. Never use the `browser` tools or
    `xdotool` in a terminal for them: the camera cannot follow those, and they ignore the

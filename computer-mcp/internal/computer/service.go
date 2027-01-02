@@ -52,6 +52,7 @@ type VirDes interface {
 	DestroyTerminal(context.Context, string) ([]byte, error)
 	OpenURL(context.Context, string) ([]byte, error)
 	Storage(context.Context, string) ([]byte, error)
+	SetDisplay(context.Context, string, string) (virdes.DisplayState, error)
 }
 
 type RecordInput struct {
@@ -85,6 +86,7 @@ type Input struct {
 	ScrollAmount    int     `json:"scroll_amount,omitempty" jsonschema:"scroll detents from 1 to 10"`
 	SavePath        string  `json:"save_path,omitempty" jsonschema:"for screenshot: file name such as result.png, kept as evidence with a downloadPath; or an absolute .png path in the desktop"`
 	URL             string  `json:"url,omitempty" jsonschema:"http or https URL for open_url; opens a new Chromium window on it inside the desktop session"`
+	Orientation     string  `json:"orientation,omitempty" jsonschema:"for set_orientation: portrait or landscape"`
 
 	Actions    []Input `json:"actions,omitempty" jsonschema:"several actions to run in order, instead of action"`
 	SettleMS   *int    `json:"settle_ms,omitempty" jsonschema:"with actions: milliseconds to wait before the screenshot"`
@@ -105,10 +107,13 @@ type Service struct {
 	agentID string
 	// pace is set on the copy of the service that runs one input call.
 	pace virdes.Pace
+	// display is shared by every copy of the service so the revision the agent
+	// last saw survives the per-call copies.
+	display *displayMemory
 }
 
 func NewService(backend VirDes, agentID string) *Service {
-	return &Service{virdes: backend, agentID: agentID}
+	return &Service{virdes: backend, agentID: agentID, display: &displayMemory{}}
 }
 
 func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
@@ -123,12 +128,13 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		s = &Service{virdes: s.virdes, agentID: s.agentID, pace: pace}
+		s = &Service{virdes: s.virdes, agentID: s.agentID, pace: pace, display: s.display}
 	}
 	switch input.Action {
 	case "":
 		return Result{}, fmt.Errorf("pass action for one step, or actions with 1 to %d steps", maxBatchActions)
 	case "screenshot":
+		s.observeDisplay(ctx)
 		if input.SavePath != "" {
 			// One capture serves the MCP image and the file: relaying the saved
 			// bytes back keeps the observation identical to what hit the disk.
@@ -143,6 +149,26 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 			return Result{}, err
 		}
 		return Result{Text: "Current desktop screenshot.", Image: png, MIMEType: "image/png"}, nil
+	case "set_orientation":
+		if input.Orientation != "portrait" && input.Orientation != "landscape" {
+			return Result{}, fmt.Errorf("orientation must be portrait or landscape")
+		}
+		state, err := s.virdes.SetDisplay(ctx, input.Orientation, s.agentID)
+		if err != nil {
+			return Result{}, err
+		}
+		s.rememberDisplayRevision(state.Revision)
+		result := Result{Text: fmt.Sprintf("The screen is now %dx%d (%s). Coordinates from before are no longer valid.", state.Width, state.Height, state.Orientation)}
+		png, err := s.virdes.Screenshot(ctx)
+		if screenIsPrivate(err) {
+			return Result{}, err
+		}
+		if err != nil {
+			result.Text += " The screenshot failed: " + err.Error() + "."
+		} else {
+			result.Image, result.MIMEType = png, "image/png"
+		}
+		return result, nil
 	case "cursor_position":
 		position, err := s.virdes.Cursor(ctx)
 		if err != nil {
@@ -155,7 +181,7 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 			return Result{}, err
 		}
 		if len(actions) > 0 {
-			if err := s.virdes.Apply(ctx, s.agentID, actions); err != nil {
+			if err := s.virdes.Apply(s.inputCtx(ctx, input), s.agentID, actions); err != nil {
 				return Result{}, err
 			}
 		}
@@ -178,7 +204,7 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		if err := s.virdes.Apply(ctx, s.agentID, actions); err != nil {
+		if err := s.virdes.Apply(s.inputCtx(ctx, input), s.agentID, actions); err != nil {
 			return Result{}, err
 		}
 		if startElement != nil || endElement != nil {
@@ -192,7 +218,7 @@ func (s *Service) Execute(ctx context.Context, input Input) (Result, error) {
 			return Result{}, err
 		}
 		actions = append(actions, virdes.Action{Type: "button", Button: "left", State: state})
-		if err := s.virdes.Apply(ctx, s.agentID, actions); err != nil {
+		if err := s.virdes.Apply(s.inputCtx(ctx, input), s.agentID, actions); err != nil {
 			return Result{}, err
 		}
 		if element != nil {
@@ -329,6 +355,7 @@ func (s *Service) DesktopInfo(ctx context.Context) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.rememberRevision(state)
 	var document map[string]any
 	if err := json.Unmarshal(state, &document); err != nil {
 		return nil, fmt.Errorf("desktop returned invalid runtime JSON")
@@ -655,7 +682,7 @@ func (s *Service) click(ctx context.Context, input Input) (Result, error) {
 		virdes.Action{Type: "click", Button: button, Count: count},
 		virdes.Action{Type: "wait", DurationMS: s.pace.SettleMS},
 	)
-	if err := s.virdes.Apply(ctx, s.agentID, actions); err != nil {
+	if err := s.virdes.Apply(s.inputCtx(ctx, input), s.agentID, actions); err != nil {
 		return Result{}, err
 	}
 	if element != nil {
@@ -679,7 +706,7 @@ func (s *Service) scroll(ctx context.Context, input Input) (Result, error) {
 		return Result{}, err
 	}
 	actions = append(actions, virdes.Action{Type: "scroll", Direction: input.ScrollDirection, Delta: input.ScrollAmount})
-	if err := s.virdes.Apply(ctx, s.agentID, actions); err != nil {
+	if err := s.virdes.Apply(s.inputCtx(ctx, input), s.agentID, actions); err != nil {
 		return Result{}, err
 	}
 	if element != nil {

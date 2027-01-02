@@ -39,6 +39,7 @@ var computerFields = map[string]bool{
 	"scroll_amount":    true,
 	"save_path":        true,
 	"url":              true,
+	"orientation":      true,
 	"actions":          true,
 	"settle_ms":        true,
 	"screenshot":       true,

@@ -42,7 +42,7 @@ Manual handoff checklist: `docs/TESTING.md`.
 2. `ui_inspect` MCP tool (or `GET /api/v1/accessibility`) for structure; fall
    back to a screenshot when canvas / Electron surfaces lack AT-SPI detail.
 3. Screenshot with MCP `computer action=screenshot`; the image content block is
-   the raw, unzoomed 1440×900 framebuffer (the camera only affects the
+   the raw, unzoomed 1280×720 framebuffer (the camera only affects the
    observer view and saved recordings). Pass `save_path` (absolute `.png` or
    bare filename → `~/Downloads/screenshots/` in the desktop) to persist a
    frame — saves under that dir return a `downloadPath`, fetchable via
@@ -66,4 +66,4 @@ Manual handoff checklist: `docs/TESTING.md`.
    and render or trim it manually. The camera of a saved recording is planned after
    the take and long pauses are left out; do not crop, zoom, or speed up the video.
 
-Coordinates are always framebuffer pixels (default 1440×900), not browser scale.
+Coordinates are always framebuffer pixels (default 1280×720), not browser scale.

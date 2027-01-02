@@ -52,6 +52,7 @@ func (s *Service) UIInspect(ctx context.Context, window string, screenshot bool)
 	if err != nil {
 		return Result{}, err
 	}
+	s.rememberRevision(state)
 	width, height, err := displaySize(state)
 	if err != nil {
 		return Result{}, err

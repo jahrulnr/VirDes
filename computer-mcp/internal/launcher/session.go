@@ -169,7 +169,8 @@ func (s *Session) open(ctx context.Context, report func(string)) (*connection, s
 	if err != nil {
 		return nil, "", err
 	}
-	var notice string
+	var notice, remark string
+	created, restarted := false, false
 	switch {
 	case found && desktop.Running:
 		if name == "" {
@@ -183,6 +184,7 @@ func (s *Session) open(ctx context.Context, report func(string)) (*connection, s
 			return nil, "", err
 		}
 		notice = fmt.Sprintf("Desktop %s had stopped and runs again. Its files are still there. Windows, terminals, and programs that were open are gone.", desktop.Name)
+		restarted = true
 	default:
 		if err := s.room(all); err != nil {
 			return nil, "", err
@@ -191,14 +193,10 @@ func (s *Session) open(ctx context.Context, report func(string)) (*connection, s
 			return nil, "", err
 		}
 		report("The desktop is starting.")
-		var remark string
 		if desktop.Name, remark, err = docker.create(ctx, s.config); err != nil {
 			return nil, "", err
 		}
-		notice = fmt.Sprintf("Started desktop %s for this session. It is new and empty. The user can watch it: offer to open it with desktop_manage show, or tell them the command `virdes view %s`.", desktop.Name, desktop.Name) + remark
-		if name != "" {
-			notice = fmt.Sprintf("Desktop %s does not exist any more, and its files are gone. ", name) + notice
-		}
+		created = true
 	}
 	s.mu.Lock()
 	s.name = desktop.Name // also when the rest fails, so that no second one is created
@@ -208,6 +206,22 @@ func (s *Session) open(ctx context.Context, report func(string)) (*connection, s
 	defer cancel()
 	if desktop, err = docker.waitHealthy(ready, desktop.Name); err != nil {
 		return nil, "", err
+	}
+	// The page address and the password state are known only once the desktop
+	// is healthy, so the notices that name them are made here.
+	switch {
+	case created:
+		if desktop.human == "" {
+			notice = fmt.Sprintf("Started desktop %s for this session. It is new and empty. The user can watch it and take control at %s: tell them that address, or open it for them with desktop_manage show.", desktop.Name, desktop.Screen)
+		} else {
+			notice = fmt.Sprintf("Started desktop %s for this session. It is new and empty. The user can watch it: offer to open it with desktop_manage show, or tell them the command `virdes view %s`.", desktop.Name, desktop.Name)
+		}
+		notice += remark
+		if name != "" {
+			notice = fmt.Sprintf("Desktop %s does not exist any more, and its files are gone. ", name) + notice
+		}
+	case restarted && desktop.human == "":
+		notice += fmt.Sprintf(" The user can watch it and take control at %s: tell them that address.", desktop.Screen)
 	}
 	live := &connection{desktop: desktop}
 	if live.tools, err = dial(ready, desktop, "/mcp"); err != nil {

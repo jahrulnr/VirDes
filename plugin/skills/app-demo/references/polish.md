@@ -51,7 +51,8 @@ file of this computer. The colour settings matter: without them the title has ot
 in a browser.
 
 ```bash
-ffmpeg -f lavfi -i "color=c=0x14213d:s=1440x900:r=30:d=3,format=gbrp" -i demo.mp4 -filter_complex "
+# s= is the size of your take: 720x1280 for a portrait one
+ffmpeg -f lavfi -i "color=c=0x14213d:s=1280x720:r=30:d=3,format=gbrp" -i demo.mp4 -filter_complex "
 [0]drawtext=fontfile=$FONT:text='Plan your day in one list':fontsize=72:fontcolor=white:x=(w-tw)/2:y=(h-th)/2,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,settb=AVTB[title];
 [1]settb=AVTB,drawtext=fontfile=$FONT:text='Add a task':fontsize=40:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=18:x=(w-tw)/2:y=h-130:enable='between(t,3,7)'[demo];
 [title][demo]xfade=transition=fade:duration=0.5:offset=2.5" \

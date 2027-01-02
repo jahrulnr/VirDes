@@ -82,8 +82,8 @@ class PrivateTakeoverTests(unittest.TestCase):
             screenshotter=FakeScreenshot(),
             accessibility=Accessibility(),
             cursor=FakeCursor(),
-            width=1440,
-            height=900,
+            width=1280,
+            height=720,
             recorder=self.recorder,
             terminals=FakeTerminals(),
         )

@@ -273,6 +273,7 @@ body[data-owner="human-self"] .take-control { display: none; }
 body[data-owner="human-self"] .release-control { display: flex; }
 body[data-owner="human-self"]:not([data-settling]) .observer-shield { display: none; }
 body[data-takeover="locked"] .take-control { display: none; }
+.virdes-stage:has(.feed-placeholder) .take-control { display: none; }
 body[data-takeover="click"]:is([data-owner="none"], [data-owner="agent"]) .observer-shield { cursor: pointer; }
 
 .feed-placeholder {
@@ -603,6 +604,8 @@ code { font-family: "DejaVu Sans Mono", monospace; font-size: .9em; }
     border-top: 1px solid var(--line);
   }
   .sidebar-reopen { border-left: 0; border-top: 1px solid var(--line); padding: 8px; }
+  /* Closed, the sidebar's button sits below the screen, not in a column beside it. */
+  body[data-sidebar-open="false"] .virdes-shell { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (prefers-reduced-motion: reduce) {

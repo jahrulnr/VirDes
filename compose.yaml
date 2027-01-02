@@ -29,8 +29,8 @@ services:
       - MKNOD
       - NET_RAW
     environment:
-      WIDTH: "${VIRDES_WIDTH:-1440}"
-      HEIGHT: "${VIRDES_HEIGHT:-900}"
+      WIDTH: "${VIRDES_WIDTH:-1280}"
+      HEIGHT: "${VIRDES_HEIGHT:-720}"
       # dev: fast input, no zoom, large browser window. demo: input that a viewer
       # can follow, and a live view that zooms in on the pointer. A person can
       # switch in the browser UI. Recordings always use the pace of demo.
@@ -39,8 +39,9 @@ services:
       # locked. A person can switch in the browser UI.
       VIRDES_TAKEOVER: "${VIRDES_TAKEOVER:-button}"
       RESTORE_INSTALLS: "true"
-      # Deterministic fixtures for the loopback-only community setup.
-      VNC_PASSWORD: "${VNC_PASSWORD:-testtest}"
+      # The page needs no password unless you set VNC_PASSWORD; set one before
+      # you publish the port beyond 127.0.0.1.
+      VNC_PASSWORD: "${VNC_PASSWORD:-}"
       CONTROL_TOKEN: "${CONTROL_TOKEN:-test-control-token}"
       # Seconds without input before a viewer gives control back to the agent.
       # 0 keeps control until the viewer releases it.

@@ -132,7 +132,6 @@ func (d *Docker) inspect(ctx context.Context, ids ...string) ([]Desktop, error) 
 func (d *Docker) create(ctx context.Context, config Config) (name, remark string, err error) {
 	name = "virdes-" + secret(3)
 	settings := append([]string{
-		"VNC_PASSWORD=" + secret(24),
 		"CONTROL_TOKEN=" + secret(24),
 		"VIRDES_MCP_TOKEN=" + secret(24),
 		fmt.Sprintf("VIRDES_IDLE_STOP_SECONDS=%d", config.IdleSeconds),

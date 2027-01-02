@@ -13,6 +13,7 @@ import argparse
 import grp
 import json
 import os
+import re
 import socketserver
 import subprocess
 import threading
@@ -49,6 +50,11 @@ try:
     from ui_snapshot import RefError as UIRefError, observe as ui_observe, resolve as ui_resolve
 except ImportError:  # repo-layout import in unit tests
     from desktop.control.ui_snapshot import RefError as UIRefError, observe as ui_observe, resolve as ui_resolve
+
+try:
+    from display import set_mode as display_set_mode
+except ImportError:  # repo-layout import in unit tests
+    from desktop.control.display import set_mode as display_set_mode
 
 try:
     from tmux_bridge import (
@@ -463,6 +469,158 @@ def place_browser(request: dict[str, object]) -> dict[str, object]:
     return {"moved": window_id is not None}
 
 
+# The panel at the top of the screen is 29 pixels high; application windows
+# stay below it.
+PANEL_HEIGHT = 29
+# Window types that are not ordinary application windows: the panel, the
+# desktop, and transient surfaces that must not be reflowed into the screen.
+_NON_APP_WINDOW_TYPES = (
+    "_NET_WM_WINDOW_TYPE_DOCK",
+    "_NET_WM_WINDOW_TYPE_DESKTOP",
+    "_NET_WM_WINDOW_TYPE_NOTIFICATION",
+    "_NET_WM_WINDOW_TYPE_TOOLTIP",
+    "_NET_WM_WINDOW_TYPE_MENU",
+    "_NET_WM_WINDOW_TYPE_SPLASH",
+    "_NET_WM_WINDOW_TYPE_DND",
+)
+
+
+def _window_type(window_id: int) -> str:
+    result = subprocess.run(
+        ["xprop", "-id", str(window_id), "_NET_WM_WINDOW_TYPE"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    return result.stdout if result.returncode == 0 else ""
+
+
+def _client_geometry(window_id: int) -> tuple[int, int, int, int] | None:
+    """The client window's rect in root coordinates, from xwininfo.
+
+    xdotool getwindowgeometry reports a position the window manager does not
+    agree with for decorated windows, so the real client rect comes from
+    xwininfo's absolute coordinates instead.
+    """
+    result = subprocess.run(
+        ["xwininfo", "-id", str(window_id)],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    if result.returncode != 0:
+        return None
+    x = y = width = height = None
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("Absolute upper-left X:"):
+            x = int(line.rsplit(":", 1)[1])
+        elif line.startswith("Absolute upper-left Y:"):
+            y = int(line.rsplit(":", 1)[1])
+        elif line.startswith("Width:"):
+            width = int(line.split(":", 1)[1])
+        elif line.startswith("Height:"):
+            height = int(line.split(":", 1)[1])
+    if None in (x, y, width, height):
+        return None
+    return x, y, width, height  # type: ignore[return-value]
+
+
+def _frame_extents(window_id: int) -> tuple[int, int, int, int]:
+    """(left, right, top, bottom) decoration the window manager draws around a
+    client window, from _NET_FRAME_EXTENTS. Windows without it have no frame."""
+    result = subprocess.run(
+        ["xprop", "-id", str(window_id), "_NET_FRAME_EXTENTS"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    match = re.search(r"=\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+)", result.stdout)
+    if not match:
+        return (0, 0, 0, 0)
+    return tuple(int(value) for value in match.groups())  # type: ignore[return-value]
+
+
+def _reflow_windows(width: int, height: int) -> None:
+    """Move every application window fully inside the new screen.
+
+    The window manager's frame (title bar and borders) counts as part of the
+    window, so extents are read per window and the frame — not just the client
+    — is kept below the panel and inside the screen, shrinking when larger.
+    xdotool windowmove positions the frame while windowsize sets the client
+    size, so the move gets frame coordinates and the resize client ones.
+    """
+    for window_id in _client_stacking():
+        window_type = _window_type(window_id)
+        if any(skip in window_type for skip in _NON_APP_WINDOW_TYPES):
+            continue
+        geometry = _client_geometry(window_id)
+        if geometry is None:
+            continue
+        client_x, client_y, client_width, client_height = geometry
+        left, right, top, bottom = _frame_extents(window_id)
+        frame_width = min(client_width + left + right, width)
+        frame_height = min(client_height + top + bottom, height - PANEL_HEIGHT)
+        frame_x = min(max(client_x - left, 0), max(0, width - frame_width))
+        frame_y = min(
+            max(client_y - top, PANEL_HEIGHT),
+            max(PANEL_HEIGHT, height - frame_height),
+        )
+        new_width = max(1, frame_width - left - right)
+        new_height = max(1, frame_height - top - bottom)
+        if (frame_x, frame_y) == (client_x - left, client_y - top) and (
+            new_width,
+            new_height,
+        ) == (client_width, client_height):
+            continue
+        for command in (
+            ["xdotool", "windowmove", str(window_id), str(frame_x), str(frame_y)],
+            [
+                "xdotool",
+                "windowsize",
+                str(window_id),
+                str(new_width),
+                str(new_height),
+            ],
+        ):
+            subprocess.run(command, capture_output=True, timeout=5)
+
+
+def set_display(request: dict[str, object]) -> dict[str, object]:
+    """Rotate the X screen, then reflow windows into the new size.
+
+    The screen turn is the part that must not be half-done: the mode change
+    runs under the launch lock with a bounded wait, and a failure to acquire
+    it fails before anything moves. Once the mode is set, a window that will
+    not reflow is logged rather than fatal — the screen already turned, so the
+    op still succeeds and the API and the display stay in agreement.
+    """
+    width = request.get("width")
+    height = request.get("height")
+    if (
+        isinstance(width, bool)
+        or not isinstance(width, int)
+        or isinstance(height, bool)
+        or not isinstance(height, int)
+        or width <= 0
+        or height <= 0
+        or width > 16384
+        or height > 16384
+    ):
+        raise ValueError("width and height must be positive integers")
+    if not _launch_lock.acquire(timeout=5):
+        raise TimeoutError("the desktop is busy placing a window; try again")
+    try:
+        display_set_mode(width, height)
+        try:
+            _reflow_windows(width, height)
+        except Exception as error:
+            print(f"a11y: window reflow after display rotate failed: {error}", flush=True)
+    finally:
+        _launch_lock.release()
+    return {"width": width, "height": height}
+
+
 def snapshot(request: dict[str, object]) -> dict[str, object]:
     maximum = request.get("maxNodes")
     if isinstance(maximum, bool) or not isinstance(maximum, int):
@@ -499,7 +657,9 @@ def ui_resolve_op(request: dict[str, object]) -> dict[str, object]:
     ref = request.get("ref")
     if not isinstance(ref, str):
         raise ValueError("ref must be a string")
-    return ui_resolve(ref)
+    # The screen may have turned since the ref's snapshot, so judge the ref
+    # against the live size rather than the one observe() last recorded.
+    return ui_resolve(ref, _display_size())
 
 
 class SessionHandler(socketserver.StreamRequestHandler):
@@ -528,6 +688,8 @@ class SessionHandler(socketserver.StreamRequestHandler):
                 data = open_url(request)
             elif op == "place_browser":
                 data = place_browser(request)
+            elif op == "set_display":
+                data = set_display(request)
             elif op == "clipboard_read":
                 data = _clipboard.read()
             elif op == "clipboard_write":

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import BinaryIO, Protocol
 from urllib.parse import unquote, urlsplit
 
+from . import display
 from .auth import secrets_match
 from .domain import (
     ConflictError,
@@ -240,6 +241,12 @@ class SocketLauncher:
     def place_browser(self, window: Sequence[int]) -> dict[str, object]:
         """Move the open browser window, if there is one."""
         return self._call({"op": "place_browser", "window": list(window)}, 5)
+
+    def set_display(self, width: int, height: int) -> dict[str, object]:
+        """Rotate the screen through the desktop-user session adapter."""
+        return self._call(
+            {"op": "set_display", "width": width, "height": height}, 20
+        )
 
     def read_clipboard(self) -> dict[str, object]:
         return self._call({"op": "clipboard_read"}, 6)
@@ -621,6 +628,8 @@ class ControlApplication:
         self._is_drawn = is_drawn
         self._takeover_lock = threading.Lock()
         self._mode_lock = threading.Lock()
+        self._display_lock = threading.Lock()
+        self._display_revision = 0
         self._clipboard_lock = threading.Lock()
         self._clipboard_watched = False
         self.handoff = HandoffRequest(lease)
@@ -677,7 +686,10 @@ class ControlApplication:
             self.profile = PROFILES[name]
             self.showcase.set_active_zoom(self.profile.observer_zoom)
             try:
-                self.launcher.place_browser(self.profile.browser_rect(self.width, self.height))
+                with self._display_lock:
+                    self.launcher.place_browser(
+                        self.profile.browser_rect(self.width, self.height)
+                    )
             except Exception as error:
                 # The next open_url places the window.
                 print(f"control-api: browser window not moved: {error}", flush=True)
@@ -697,6 +709,98 @@ class ControlApplication:
         if changed:
             self._emit("takeover.changed", f"Taking control: {mode}", {"takeover": mode})
         return {"takeover": self.takeover}
+
+    def _display_state(self) -> dict[str, object]:
+        return {
+            "width": self.width,
+            "height": self.height,
+            "orientation": display.orientation(self.width, self.height),
+            "revision": self._display_revision,
+        }
+
+    def _recording_busy(self) -> bool:
+        state = self.recorder.state().as_dict()
+        if state.get("active"):
+            return True
+        render = state.get("render")
+        return isinstance(render, dict) and render.get("status") == "rendering"
+
+    def _screen_is(self, width: int, height: int) -> bool:
+        """The X display already shows this size, whatever the caller saw."""
+        try:
+            return display.current_size(os.environ) == (width, height)
+        except Exception:
+            return False
+
+    def _rotate_display(self, headers: object, body: dict[object, object]) -> Response:
+        """POST /api/v1/display: rotate the screen between orientations."""
+        orientation = body.get("orientation")
+        if orientation not in ("portrait", "landscape"):
+            raise ValidationError("orientation must be portrait or landscape")
+        # The lease decision and the mode change share one lock: a claim or an
+        # input that lands mid-rotate waits for the new size, and a rotate
+        # never slips into a turn that just started.
+        with self._display_lock:
+            if self._human_request(headers):
+                session_id = body.get("sessionId")
+                if not isinstance(session_id, str) or not session_id:
+                    raise ValidationError("sessionId is required")
+                lease = self.lease.state()
+                if lease["owner"] == "agent":
+                    return self._error(
+                        409,
+                        "AGENT_ACTIVE",
+                        "the agent is working; try again in a moment, or take control first",
+                    )
+                if lease["owner"] == "human" and lease["ownerId"] != session_id:
+                    return self._error(409, "CONTROL_HELD", "another person has control")
+            elif self._authorized(headers):
+                agent_id = self._identifier(body.get("agentId"), "agentId")
+                self.lease.claim_agent(agent_id)
+            else:
+                return self._unauthorized()
+
+            if self._recording_busy():
+                return self._error(
+                    409,
+                    "RECORDING_ACTIVE",
+                    "stop the recording before you rotate the screen",
+                )
+            if orientation == display.orientation(self.width, self.height):
+                return json_response(200, self._display_state())
+            target_width, target_height = self.height, self.width
+            if os.environ.get("VIRDES_NATIVE") == "1":
+                return self._error(
+                    503, "DEPENDENCY_UNAVAILABLE", "this display cannot rotate"
+                )
+            try:
+                self.launcher.set_display(target_width, target_height)
+            except Exception as error:
+                print(f"control-api: display rotate failed: {error}", flush=True)
+                # A slow or dropped adapter call can still have turned the
+                # screen; only a display that did not reach the target is a
+                # failure, so API state and the screen never disagree.
+                if not self._screen_is(target_width, target_height):
+                    return self._error(
+                        503, "DEPENDENCY_UNAVAILABLE", "this display cannot rotate"
+                    )
+            self.width = target_width
+            self.height = target_height
+            self.input.width = target_width
+            self.input.height = target_height
+            self.recorder.resize(target_width, target_height)
+            self.showcase.resize(target_width, target_height)
+            try:
+                self.launcher.place_browser(
+                    self.profile.browser_rect(target_width, target_height)
+                )
+            except Exception as error:
+                # The next open_url places the window.
+                print(f"control-api: browser window not moved: {error}", flush=True)
+            self._display_revision += 1
+            state = self._display_state()
+            self._emit("display.changed", "Display rotated", state)
+            return json_response(200, state)
 
     def _refresh_storage_metrics(self) -> None:
         """Publish storage free/total gauges; never scans the filesystem."""
@@ -819,6 +923,8 @@ class ControlApplication:
                     "display": {
                         "width": self.width,
                         "height": self.height,
+                        "orientation": display.orientation(self.width, self.height),
+                        "revision": self._display_revision,
                         "ready": self._is_drawn(),
                     },
                     "control": self.lease.state(),
@@ -1025,14 +1131,18 @@ class ControlApplication:
                 return self._error(403, "HUMAN_AUTH_REQUIRED", "valid human capability required")
             return json_response(200, self._switch_takeover(body.get("takeover")))
 
+        if path == "/api/v1/display":
+            return self._rotate_display(headers, body)
+
         if path == "/api/v1/recording/start":
             if not self._operator_request(headers):
                 return self._unauthorized()
             if not self._human_request(headers):
                 self.lease.observe(lambda: None)
-            state = self.recorder.start(
-                through_takeover=self.lease.state()["owner"] == "human"
-            )
+            with self._display_lock:
+                state = self.recorder.start(
+                    through_takeover=self.lease.state()["owner"] == "human"
+                )
             self.metrics.inc("virdes_recording_actions_total")
             self._emit("recording.started", "Screen recording started", state.as_dict())
             return json_response(200, state.as_dict())
@@ -1136,9 +1246,10 @@ class ControlApplication:
             if not isinstance(url, str) or not url:
                 raise ValidationError("url is required")
             started = time.monotonic()
-            result = self.launcher.open_url(
-                url, self.profile.browser_rect(self.width, self.height)
-            )
+            with self._display_lock:
+                result = self.launcher.open_url(
+                    url, self.profile.browser_rect(self.width, self.height)
+                )
             self.recorder.log_action("other", started, time.monotonic())
             self.metrics.inc("virdes_app_launches_total")
             self._emit("app.opened", "Desktop application window opened", result)
@@ -1158,6 +1269,21 @@ class ControlApplication:
             return json_response(200, self._agent_control(path.rsplit("/", 1)[-1], body))
         if path == "/api/v1/input":
             agent_id = self._identifier(body.get("agentId"), "agentId")
+            revision = body.get("displayRevision")
+            if revision is not None:
+                if isinstance(revision, bool) or not isinstance(revision, int):
+                    raise ValidationError("displayRevision must be an integer")
+                # The compare shares the rotate lock so it cannot read a
+                # revision mid-turn; the lock is let go before the input runs.
+                with self._display_lock:
+                    stale = revision != self._display_revision
+                if stale:
+                    return self._error(
+                        409,
+                        "DISPLAY_CHANGED",
+                        f"the screen is now {self.width}x{self.height}; "
+                        "take a new screenshot before using coordinates",
+                    )
             self.input.apply(agent_id, body.get("actions"))
             self.metrics.inc("virdes_input_batches_total")
             return Response(204)
@@ -1420,7 +1546,10 @@ class ControlApplication:
     def _agent_control(self, action: str, body: dict[object, object]) -> dict[str, object]:
         owner_id = self._identifier(body.get("agentId"), "agentId")
         if action == "claim":
-            state = self.lease.claim_agent(owner_id)
+            # Claiming inside the display lock makes a claim that arrives
+            # during a rotate wait for the new size instead of slipping in.
+            with self._display_lock:
+                state = self.lease.claim_agent(owner_id)
             self._emit("control.claimed", "Agent claimed control", {"ownerId": owner_id})
             self.metrics.inc("virdes_lease_transitions_total")
             return state
@@ -1713,8 +1842,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--width", type=int, default=int(os.environ.get("WIDTH", "1440")))
-    parser.add_argument("--height", type=int, default=int(os.environ.get("HEIGHT", "900")))
+    boot_width, boot_height = display.current_size(os.environ)
+    parser.add_argument("--width", type=int, default=boot_width)
+    parser.add_argument("--height", type=int, default=boot_height)
     parser.add_argument("--token-file", default="/run/ai-desktop/operator-token")
     parser.add_argument("--human-token-file", default="/run/ai-desktop/human-token")
     parser.add_argument("--broker-socket", default="/run/virdes-install/installer.sock")

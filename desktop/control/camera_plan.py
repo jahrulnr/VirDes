@@ -33,7 +33,7 @@ SAMPLE_SKEW = 0.15  # an instant result can carry a time just before its click
 # Camera.
 EASE = 0.9
 CLOSE_WIDTH = 760  # typing, or several actions in one place
-CLICK_WIDTH = 900  # a single click
+CLICK_WIDTH = 880  # a single click
 WIDEST_SHOT = 0.76  # of the app view; wider than this is not worth a zoom
 PADDING = 70
 # Every view stays long enough to be read. A shot that cannot is left out.

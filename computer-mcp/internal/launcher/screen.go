@@ -17,10 +17,14 @@ import (
 	"time"
 )
 
-// screenAddress is the desktop page with a ticket that signs one browser in,
-// once, within a minute. Only the user's browser may get it: it is worth the
-// right to take control, which an agent must never have.
+// screenAddress is the desktop page. A desktop without a password opens for
+// anyone at this computer, so the plain page is enough; with one, a ticket
+// signs one browser in, once, within a minute. Only the user's browser may get
+// it: it is worth the right to take control, which an agent must never have.
 func screenAddress(ctx context.Context, desktop Desktop) (string, error) {
+	if desktop.human == "" {
+		return desktop.Screen + "/", nil
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, desktop.Screen+"/api/v1/embed/tickets", bytes.NewBufferString("{}"))
 	if err != nil {
 		return "", err

@@ -32,6 +32,21 @@ install -d -m 0755 -o desktop -g desktop /home/desktop/Downloads /home/desktop/D
 install -d -m 0755 -o desktop -g desktop \
   /home/desktop/.cache /home/desktop/scratch /home/desktop/artifacts
 install -d -m 0700 -o desktop -g desktop /home/desktop/.cache/tmp
+install -d -m 0755 -o desktop -g virdesaccess /run/virdes-display
+
+# Xvfb starts as a square big enough for both orientations; the display mode
+# holder and `display.py apply` then switch it to the configured size.
+virdes_screen_width=${WIDTH:-1280}
+virdes_screen_height=${HEIGHT:-720}
+if [ "$virdes_screen_width" -gt "$virdes_screen_height" ]; then
+  VIRDES_SCREEN_SIDE=$virdes_screen_width
+else
+  VIRDES_SCREEN_SIDE=$virdes_screen_height
+fi
+export VIRDES_SCREEN_SIDE
+/usr/bin/python3 /opt/virdes/control/display.py write-configured
+chown desktop:virdesaccess /run/virdes-display/size
+chmod 0660 /run/virdes-display/size
 
 if [ ! -e /home/desktop/.virdes-xfce-v1 ]; then
   cp -a /opt/virdes/home-template/.config /home/desktop/
@@ -99,10 +114,12 @@ fi
 
 if [ -n "${VNC_PASSWORD:-}" ]; then
   virdes_vnc_password=$VNC_PASSWORD
-  virdes_vnc_source=provided
+  virdes_session_token=
 else
-  virdes_vnc_password=$(python3 -c 'import secrets,string; print("".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(8)))')
-  virdes_vnc_source=generated
+  # x11vnc still needs a password. The page gets this one from nginx, which
+  # gives it only to a person at this computer; it is never printed.
+  virdes_vnc_password=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+  virdes_session_token=$virdes_vnc_password
 fi
 
 if [ -n "${CONTROL_TOKEN:-}" ]; then
@@ -119,11 +136,12 @@ printf '%s\n' "$virdes_vnc_password" > /run/ai-desktop/human-token
 chown desktop:desktop /run/virdes-vnc/vnc.pass
 chown virdesapi:virdesapi /run/ai-desktop/operator-token /run/ai-desktop/human-token
 chmod 0600 /run/virdes-vnc/vnc.pass /run/ai-desktop/operator-token /run/ai-desktop/human-token
+(umask 077; printf '%s\n' "$virdes_session_token" | python3 -I /opt/virdes/control/screen_access.py nginx-maps > /run/virdes-session.conf)
 
-if [ "$virdes_vnc_source" = generated ]; then
-  printf 'VirDes one-time VNC password: %s\n' "$virdes_vnc_password"
-else
+if [ -n "${VNC_PASSWORD:-}" ]; then
   printf 'VirDes VNC password: supplied through environment (not logged)\n'
+else
+  printf 'VirDes: no VNC password is set; the page opens without one from this computer\n'
 fi
 if [ "$virdes_token_source" = generated ]; then
   printf 'VirDes operator bearer token: %s\n' "$virdes_operator_token"
@@ -132,5 +150,5 @@ else
 fi
 
 export VIRDES_OPERATOR_TOKEN="${VIRDES_OPERATOR_TOKEN:-$virdes_operator_token}"
-unset VNC_PASSWORD CONTROL_TOKEN virdes_vnc_password virdes_operator_token
+unset VNC_PASSWORD CONTROL_TOKEN virdes_vnc_password virdes_operator_token virdes_session_token
 exec /usr/bin/supervisord -c /etc/supervisor/supervisord.conf

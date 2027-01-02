@@ -34,13 +34,15 @@ func (b *batchBackend) input(actions []virdes.Action) error {
 	return nil
 }
 
-func (b *batchBackend) Apply(_ context.Context, _ string, actions []virdes.Action) error {
+func (b *batchBackend) Apply(ctx context.Context, _ string, actions []virdes.Action) error {
 	b.claims++
+	b.recordRevision(ctx)
 	return b.input(actions)
 }
 
-func (b *batchBackend) Continue(_ context.Context, _ string, actions []virdes.Action) error {
+func (b *batchBackend) Continue(ctx context.Context, _ string, actions []virdes.Action) error {
 	b.continues++
+	b.recordRevision(ctx)
 	return b.input(actions)
 }
 
@@ -125,6 +127,32 @@ func TestBatchStopsWhenAHumanTakesControl(t *testing.T) {
 	}
 }
 
+func TestBatchTreatsDisplayChangedAsAnOrdinaryFailure(t *testing.T) {
+	backend := newBatchBackend()
+	backend.failAt = 2
+	backend.failure = &virdes.APIError{Status: http.StatusConflict, Code: "DISPLAY_CHANGED", Message: "the screen is now 720x1280"}
+	result, err := NewService(backend, "agent").Execute(context.Background(), batchInput(
+		Input{Action: "left_mouse_down", Coordinate: []int{5, 5}}, Input{Action: "mouse_move", Coordinate: []int{50, 50}}, pressTab,
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A turned screen is not a takeover: the failure path releases the held
+	// button, carries the API's message, and ends with a fresh screenshot.
+	if !result.Failed || string(result.Image) != "png" || backend.screenshots != 1 {
+		t.Fatalf("result = %+v, screenshots = %d", result, backend.screenshots)
+	}
+	for _, want := range []string{"Action 2 of 3 (mouse_move) failed", "DISPLAY_CHANGED", "the screen is now 720x1280", "1 later action did not run"} {
+		if !strings.Contains(result.Text, want) {
+			t.Errorf("text %q lacks %q", result.Text, want)
+		}
+	}
+	last := backend.actions[len(backend.actions)-1]
+	if last.Type != "button" || last.State != "up" {
+		t.Fatalf("last input = %+v, want the button released", last)
+	}
+}
+
 func TestBatchReleasesAButtonItLeftDown(t *testing.T) {
 	backend := newBatchBackend()
 	backend.failAt, backend.failure = 2, errors.New("no display")
@@ -195,6 +223,7 @@ func TestBatchIsRefusedBeforeAnythingRuns(t *testing.T) {
 		"too many":          {Input{Actions: many}, "between 1 and 60"},
 		"action as well":    {Input{Action: "key", Key: "Tab", Actions: []Input{pressTab}}, "either action or actions"},
 		"stray field":       {Input{Text: "a", Actions: []Input{pressTab}}, "either action or actions"},
+		"orientation too":   {Input{Orientation: "portrait", Actions: []Input{pressTab}}, "either action or actions"},
 		"settle too long":   {Input{Actions: []Input{pressTab}, SettleMS: &settle}, "settle_ms"},
 		"nothing requested": {Input{}, "pass action"},
 	} {

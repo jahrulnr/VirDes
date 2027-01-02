@@ -12,6 +12,15 @@ import os
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
+
+try:
+    from .display import current_size
+except ImportError:
+    # `python3 -I profiles.py chromium-flags` drops the script directory from
+    # sys.path, so put it back before importing the sibling display module.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from display import current_size
 
 
 @dataclass(frozen=True)
@@ -53,7 +62,9 @@ class Profile:
     def browser_rect(self, width: int, height: int) -> tuple[int, int, int, int]:
         """Left, top, width, and height of the browser on this display."""
         # The panel at the top is 29 pixels high. The launcher hides itself.
-        if self.browser_size is None:
+        # A portrait screen is narrow, so every profile uses the full-screen
+        # rect there rather than a centered window that would not fit.
+        if self.browser_size is None or height > width:
             left, top = 20, 40
             return left, top, max(200, width - 2 * left), max(200, height - top - 20)
         top = 60
@@ -105,7 +116,7 @@ def startup_profile(environ: Mapping[str, str]) -> Profile:
 
 
 def display_size(environ: Mapping[str, str]) -> tuple[int, int]:
-    return int(environ.get("WIDTH") or 1440), int(environ.get("HEIGHT") or 900)
+    return int(environ.get("WIDTH") or 1280), int(environ.get("HEIGHT") or 720)
 
 
 def main(arguments: list[str]) -> int:
@@ -115,7 +126,7 @@ def main(arguments: list[str]) -> int:
         print(f"configuration error: {error}", file=sys.stderr)
         return 64
     if arguments == ["chromium-flags"]:
-        left, top, width, height = profile.browser_rect(*display_size(os.environ))
+        left, top, width, height = profile.browser_rect(*current_size(os.environ))
         print(f"--window-size={width},{height} --window-position={left},{top}")
     return 0
 

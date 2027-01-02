@@ -11,7 +11,7 @@ virdes_auth="Authorization: Bearer $virdes_token"
 virdes_human_auth="X-Human-Control-Token: $virdes_human"
 
 curl -fsS "$virdes_base/api/v1/health" \
-  | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["status"]=="ok"; assert data["display"]=={"width":1440,"height":900}; assert "recording" in data'
+  | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["status"]=="ok"; assert data["display"]["width"]==1280 and data["display"]["height"]==720; assert "recording" in data'
 curl -fsS "$virdes_base/metrics" | rg -q 'virdes_info'
 
 curl -fsS -X POST \
@@ -52,7 +52,7 @@ assert data.startswith(b"\x89PNG"), data[:16]
 assert b"IHDR" in data[:24]
 width = int.from_bytes(data[16:20], "big")
 height = int.from_bytes(data[20:24], "big")
-assert (width, height) == (1440, 900), (width, height)
+assert (width, height) == (1280, 720), (width, height)
 '
 
 curl -fsS -X POST \
@@ -79,7 +79,7 @@ virdes_recording_path=$(printf '%s' "$virdes_recording_result" \
 ffprobe -v error \
   -show_entries stream=width,height \
   -of csv=p=0:s=x \
-  "$virdes_recording_path" | rg -q '^1440x900$'
+  "$virdes_recording_path" | rg -q '^1280x720$'
 virdes_recording_directory=$(dirname "$virdes_recording_path")
 virdes_recording_stem=$(basename "$virdes_recording_path" .mp4)
 virdes_raw_path="$virdes_recording_directory/.$virdes_recording_stem.source.mp4"

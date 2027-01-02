@@ -10,7 +10,7 @@ container. Bring your own agent: anything that speaks MCP can drive it.
 *One session, two views: the page that you watch, and the recording that the agent makes.*
 
 VirDes packages a complete XFCE desktop into one Docker container and streams it
-to the browser. An AI can inspect and operate that same 1440×900 session through
+to the browser. An AI can inspect and operate that same session through
 a bounded API; a human can take over instantly, work with the real keyboard and
 pointer, then hand the session back without reconnecting or losing application
 state.
@@ -91,8 +91,8 @@ cd virdes
 docker compose up -d --build
 ```
 
-Open <http://127.0.0.1:3000>, enter the local VNC password `testtest`, and click
-**Open desktop**. You start as an observer. Click **Take control** only when you want
+Open <http://127.0.0.1:3000>. It connects by itself: there is no password unless you set
+`VNC_PASSWORD`. You start as an observer. Click **Take control** only when you want
 your keyboard and pointer to enter the desktop.
 
 **2. Connect your agent**
@@ -114,12 +114,11 @@ model that can read images: canvas and many Electron surfaces only show in scree
 For example: "In the VirDes desktop, open example.com and take a screenshot." Watch it
 work in the browser page, and press **Take control** at any moment to stop it.
 
-The included passwords and tokens are predictable, and the ports are bound to loopback.
-Set your own values in `.env` before you change either:
+The included tokens are predictable, the page has no password, and the ports are bound to loopback. Anyone who uses this computer, or any program on it, can open the page and take control. Set your own values in `.env` before you publish a port beyond 127.0.0.1:
 
 ```bash
 cp .env.example .env
-# Edit VNC_PASSWORD, CONTROL_TOKEN, and MCP_AUTH_TOKEN.
+# Set VNC_PASSWORD, CONTROL_TOKEN, and MCP_AUTH_TOKEN.
 docker compose up -d
 ```
 
@@ -186,13 +185,12 @@ in the sidebar. The agent cannot switch. While a recording runs, the agent alway
 the `demo` pace, so a video made in `dev` is easy to follow too. Saved recordings get
 their own camera, planned after the take, in both profiles.
 
-Set `VIRDES_WIDTH` and `VIRDES_HEIGHT` for another screen size than 1440×900.
+The screen is 1280×720. **Portrait** in the sidebar turns it to 720×1280 and **Landscape** turns it back, without a restart, for example for a vertical video; the agent can do the same when you ask. Set `VIRDES_WIDTH` and `VIRDES_HEIGHT` for another size; a desktop starts in portrait when the height is larger.
 
 ### Inside another application
 
 `/embed` shows only the screen and the takeover controls, for a panel in another web
-application. Set `VIRDES_EMBED_ORIGINS` to the origins that may show it. The application
-signs the person in with a single-use ticket. See
+application. Set `VIRDES_EMBED_ORIGINS` to the origins that may show it. With a password set, the application signs the person in with a single-use ticket; without one, the page signs itself in. See
 [Embedding the screen](docs/API.md#embedding-the-screen).
 
 For browser work there is a second MCP server, Playwright, reached through a
@@ -229,7 +227,7 @@ docker compose exec -T desktop sh -lc '
 
 The intended operating loop is accessibility-first, vision as fallback, then a
 small action batch followed by observation. Coordinates always refer to the
-framebuffer (1440×900 by default), not the browser-scaled canvas. The observer and saved MP4
+framebuffer (1280×720 by default), not the browser-scaled canvas. The observer and saved MP4
 apply the automatic camera around the current AI pointer without changing that
 coordinate contract. The full wire contract is in [the API reference](docs/API.md).
 

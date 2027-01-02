@@ -25,9 +25,8 @@ make native-down
 
 The native UI is `http://127.0.0.1:8080` with VNC password `testtest`.
 
-The default local VNC password is `testtest`; the matching operator fixture is
-`test-control-token`. They are intentionally predictable fixtures for the
-loopback community setup.
+The Compose setup has no VNC password; native mode uses `testtest`. The operator
+fixture is `test-control-token`. Both are for the loopback community setup only.
 
 Unit tests cover lease expiration/preemption, validated input translation, API
 authentication/error contracts, recording and terminal routes, Prometheus metrics,
@@ -37,8 +36,8 @@ keyframes, and mandatory showcase rendering without a raw-video fallback.
 Static checks compile Python, parse Compose, syntax-check shell, require loopback
 binding and expected response headers, reject dangerous host integration, and forbid
 `--no-sandbox`. The live smoke test checks health, metrics, the VNC greeting
-through the browser's websocket path, recording/streaming fields, actual X pointer movement, human preemption and 409 rejection, no key left pressed after a takeover during typing, a 1440x900
-screenshot, a 1440x900 camera-rendered MP4 with no published raw capture, AT-SPI
+through the browser's websocket path, recording/streaming fields, actual X pointer movement, human preemption and 409 rejection, no key left pressed after a takeover during typing, a 1280x720
+screenshot, a 1280x720 camera-rendered MP4 with no published raw capture, AT-SPI
 output, that no port of VirDes can be previewed, clipboard text both ways and its removal on release, and expected response headers.
 
 `tests/containers-check.sh IMAGE` checks
@@ -159,9 +158,8 @@ requirement is only that `npm cache add` stores more than
 
 ## Manual two-controller handoff
 
-1. Start VirDes and open `http://127.0.0.1:3000` in a browser. Enter the configured
-   VNC password (`testtest` in the loopback-only Compose default). Leave the UI in
-   observer mode. Confirm the stage has no floating session overlays, the lease
+1. Start VirDes and open `http://127.0.0.1:3000` in a browser. It connects without a
+   password. Leave the UI in observer mode. Confirm the stage has no floating session overlays, the lease
    card and desktop controls are in the sidebar, and centered **Take control**
    remains visible for takeover.
 2. In a terminal, read the local operator token and run the claim/input example in
@@ -241,7 +239,7 @@ The home profile, files, and install manifest should be absent after reset.
 
 ## Sidebar browser check
 
-At 1440×900, 1024×768, 768×1024, and 390×844:
+At 1280×720, 1024×768, 768×1024, and 390×844:
 
 1. Authenticate to VNC and confirm the sidebar shows the lease card and
    **Desktop controls** without a separate agent panel.

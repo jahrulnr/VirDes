@@ -51,18 +51,44 @@ type fakeVirDes struct {
 	resolveErr       error
 	resolveCalls     int
 	resolveRefs      []string
+	inputRevisions   []int
+	displayCalls     []string
+	displayState     virdes.DisplayState
+	displayErr       error
 }
 
-func (f *fakeVirDes) Apply(_ context.Context, _ string, actions []virdes.Action) error {
+// recordRevision notes the displayRevision an input call carried, or -1 when
+// the call sent none.
+func (f *fakeVirDes) recordRevision(ctx context.Context) {
+	if revision, ok := virdes.DisplayRevision(ctx); ok {
+		f.inputRevisions = append(f.inputRevisions, revision)
+		return
+	}
+	f.inputRevisions = append(f.inputRevisions, -1)
+}
+
+func (f *fakeVirDes) Apply(ctx context.Context, _ string, actions []virdes.Action) error {
 	f.claims++
+	f.recordRevision(ctx)
 	f.actions = append(f.actions, actions...)
 	f.batches = append(f.batches, append([]virdes.Action(nil), actions...))
 	return nil
 }
-func (f *fakeVirDes) Continue(_ context.Context, _ string, actions []virdes.Action) error {
+func (f *fakeVirDes) Continue(ctx context.Context, _ string, actions []virdes.Action) error {
+	f.recordRevision(ctx)
 	f.actions = append(f.actions, actions...)
 	f.batches = append(f.batches, append([]virdes.Action(nil), actions...))
 	return nil
+}
+func (f *fakeVirDes) SetDisplay(_ context.Context, orientation, agentID string) (virdes.DisplayState, error) {
+	f.displayCalls = append(f.displayCalls, orientation+":"+agentID)
+	if f.displayErr != nil {
+		return virdes.DisplayState{}, f.displayErr
+	}
+	if f.displayState != (virdes.DisplayState{}) {
+		return f.displayState, nil
+	}
+	return virdes.DisplayState{Width: 720, Height: 1280, Orientation: orientation, Revision: 9}, nil
 }
 func (f *fakeVirDes) Heartbeat(context.Context, string) error { return nil }
 func (f *fakeVirDes) Screenshot(context.Context) ([]byte, error) {

@@ -134,10 +134,52 @@ func (c *Client) Apply(ctx context.Context, agentID string, actions []Action) er
 // Continue sends input under the lease of an earlier Apply. The desktop answers
 // with a conflict when that lease is gone, even if nobody holds one now.
 func (c *Client) Continue(ctx context.Context, agentID string, actions []Action) error {
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/input", map[string]any{
+	body := map[string]any{
 		"agentId": agentID,
 		"actions": actions,
-	}, nil)
+	}
+	if revision, ok := DisplayRevision(ctx); ok {
+		body["displayRevision"] = revision
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/input", body, nil)
+}
+
+// DisplayState is the answer POST /api/v1/display returns after a turn: the
+// new geometry, the orientation it landed on, and the revision the screen now
+// carries.
+type DisplayState struct {
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	Orientation string `json:"orientation"`
+	Revision    int    `json:"revision"`
+}
+
+// SetDisplay turns the screen to the named orientation under the agent lease.
+func (c *Client) SetDisplay(ctx context.Context, orientation, agentID string) (DisplayState, error) {
+	var state DisplayState
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/display", map[string]any{
+		"orientation": orientation,
+		"agentId":     agentID,
+	}, &state)
+	return state, err
+}
+
+// displayRevisionKey carries the display.revision of the screen a coordinate
+// input was read from, so /api/v1/input can refuse it once the screen has
+// turned. It travels on the context because the value is per input call and
+// must pass unchanged through the batch wrapper to the client.
+type displayRevisionKey struct{}
+
+// WithDisplayRevision marks ctx so the next /api/v1/input call reports the
+// revision the coordinates were captured at.
+func WithDisplayRevision(ctx context.Context, revision int) context.Context {
+	return context.WithValue(ctx, displayRevisionKey{}, revision)
+}
+
+// DisplayRevision reports the revision WithDisplayRevision attached, if any.
+func DisplayRevision(ctx context.Context) (int, bool) {
+	revision, ok := ctx.Value(displayRevisionKey{}).(int)
+	return revision, ok
 }
 
 func (c *Client) Screenshot(ctx context.Context) ([]byte, error) {

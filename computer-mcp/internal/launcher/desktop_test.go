@@ -61,18 +61,21 @@ func TestCreateKeepsSecretsOffArguments(t *testing.T) {
 			settings[key] = value
 		}
 	}
+	// The page needs no password unless the user sets one, so a new desktop
+	// gets no VNC_PASSWORD at all.
+	if value, ok := settings["VNC_PASSWORD"]; ok {
+		t.Fatalf("VNC_PASSWORD = %q, want none by default", value)
+	}
 	secrets := map[string]string{}
-	for _, key := range []string{"VNC_PASSWORD", "CONTROL_TOKEN", "VIRDES_MCP_TOKEN"} {
+	for _, key := range []string{"CONTROL_TOKEN", "VIRDES_MCP_TOKEN"} {
 		value := settings[key]
 		if len(value) != 48 || strings.Trim(value, "0123456789abcdef") != "" {
 			t.Fatalf("%s = %q, want 48 hex characters", key, value)
 		}
 		secrets[key] = value
 	}
-	if secrets["VNC_PASSWORD"] == secrets["CONTROL_TOKEN"] ||
-		secrets["VNC_PASSWORD"] == secrets["VIRDES_MCP_TOKEN"] ||
-		secrets["CONTROL_TOKEN"] == secrets["VIRDES_MCP_TOKEN"] {
-		t.Fatal("the three secrets must be different values")
+	if secrets["CONTROL_TOKEN"] == secrets["VIRDES_MCP_TOKEN"] {
+		t.Fatal("the secrets must be different values")
 	}
 	if settings["VIRDES_IDLE_STOP_SECONDS"] != "900" {
 		t.Fatalf("VIRDES_IDLE_STOP_SECONDS = %q", settings["VIRDES_IDLE_STOP_SECONDS"])
@@ -174,6 +177,87 @@ func TestCreateKeepsSecretsOffArguments(t *testing.T) {
 	}
 	if args[len(args)-1] != config.Image {
 		t.Fatalf("image = %q, want %q", args[len(args)-1], config.Image)
+	}
+}
+
+// A password the user set reaches the desktop through the environment file,
+// never through the arguments of docker run.
+func TestCreatePasswordStaysOffArguments(t *testing.T) {
+	cluster := newFakeCluster(t)
+	config, err := LoadConfig("dev", envOf(map[string]string{"VIRDES_PASSWORD": "12345678"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docker := &Docker{command: []string{"/usr/bin/docker"}, run: cluster.run}
+	if _, _, err := docker.create(context.Background(), config); err != nil {
+		t.Fatal(err)
+	}
+	runs := cluster.callsWith("run")
+	if len(runs) != 1 {
+		t.Fatalf("docker run called %d times", len(runs))
+	}
+	call := runs[0]
+	settings := map[string]string{}
+	for _, line := range strings.Split(call.input, "\n") {
+		if key, value, ok := strings.Cut(line, "="); ok {
+			settings[key] = value
+		}
+	}
+	if settings["VNC_PASSWORD"] != "12345678" {
+		t.Fatalf("VNC_PASSWORD = %q, want exactly the configured one", settings["VNC_PASSWORD"])
+	}
+	if strings.Contains(strings.Join(call.command, " "), "12345678") {
+		t.Fatalf("the password is in the docker arguments: %s", strings.Join(call.command, " "))
+	}
+}
+
+// The notices of a desktop without a password name the plain page; a desktop
+// with one keeps the ticket wording.
+func TestOpenNoticesPassword(t *testing.T) {
+	ctx := context.Background()
+
+	// A stopped desktop without a password runs again on a new port, so the
+	// notice carries the fresh address.
+	cluster := newFakeCluster(t)
+	back := cluster.addDesktop(t, "virdes-back1", "session-a", "/work", false, false, endpointOptions{})
+	back.env = []string{"CONTROL_TOKEN=" + fakeControlToken, "VIRDES_MCP_TOKEN=" + fakeMCPToken}
+	session := newTestSession(cluster, testConfig())
+	live, notice, err := session.open(ctx, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.close()
+	want := " The user can watch it and take control at " + live.desktop.Screen + ": tell them that address."
+	if !strings.HasSuffix(notice, want) {
+		t.Fatalf("restart notice = %q, want it to end with %q", notice, want)
+	}
+
+	// A new desktop without a password names its page.
+	cluster = newFakeCluster(t)
+	session = newTestSession(cluster, testConfig())
+	live, notice, err = session.open(ctx, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.close()
+	if !strings.Contains(notice, "take control at "+live.desktop.Screen+":") ||
+		!strings.Contains(notice, "desktop_manage show") {
+		t.Fatalf("new-desktop notice = %q, want the page address and desktop_manage show", notice)
+	}
+
+	// With a password the notices keep the ticket wording.
+	cluster = newFakeCluster(t)
+	config := testConfig()
+	config.Desktop = []string{"VNC_PASSWORD=12345678"}
+	session = newTestSession(cluster, config)
+	live, notice, err = session.open(ctx, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.close()
+	if !strings.Contains(notice, "virdes view "+live.desktop.Name) ||
+		strings.Contains(notice, "take control at") {
+		t.Fatalf("password notice = %q, want the virdes view wording", notice)
 	}
 }
 

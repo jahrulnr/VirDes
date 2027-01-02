@@ -25,7 +25,7 @@ test-go:
 	cd computer-mcp && go test ./... && go vet ./...
 
 test-web:
-	node --test tests/web-clipboard.test.mjs tests/web-desktop-keyboard.test.mjs tests/web-embed.test.mjs tests/web-evidence.test.mjs tests/web-files.test.mjs tests/web-handoff.test.mjs tests/web-idle-control.test.mjs tests/web-previews.test.mjs tests/web-profile.test.mjs tests/web-shell.test.mjs tests/web-ticket.test.mjs tests/web-zoom.test.mjs
+	node --test tests/web-clipboard.test.mjs tests/web-desktop-keyboard.test.mjs tests/web-embed.test.mjs tests/web-evidence.test.mjs tests/web-files.test.mjs tests/web-handoff.test.mjs tests/web-idle-control.test.mjs tests/web-previews.test.mjs tests/web-profile.test.mjs tests/web-session.test.mjs tests/web-shell.test.mjs tests/web-ticket.test.mjs tests/web-zoom.test.mjs
 
 launcher:
 	cd computer-mcp && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o ../dist/virdes ./cmd/virdes

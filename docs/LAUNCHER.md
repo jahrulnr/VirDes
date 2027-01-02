@@ -98,7 +98,7 @@ sequenceDiagram
 | --- | --- |
 | `virdes setup` | Check Docker and download the image |
 | `virdes list` | Show the desktops |
-| `virdes view [NAME]` | Open a desktop in the browser, signed in. Starts it when necessary |
+| `virdes view [NAME]` | Open a desktop in the browser. Starts it when necessary |
 | `virdes stop NAME` | Stop it and keep its files |
 | `virdes remove NAME` | Delete it with everything in it, after a question |
 
@@ -116,6 +116,7 @@ Environment variables of the MCP server:
 | `VIRDES_PROJECT` | `off` | `read` or `write` shows the project folder in new desktops, see below |
 | `VIRDES_CONTAINERS` | `false` | `true` gives new desktops their own Docker. Read [Docker inside the desktop](../README.md#docker-inside-the-desktop) first |
 | `VIRDES_SESSION` | | For host applications: a fixed id for each conversation |
+| `VIRDES_PASSWORD` | none | Ask for this password on the desktop page, 8 characters or more |
 
 `VIRDES_WIDTH`, `VIRDES_HEIGHT`, `VIRDES_PROFILE`, `VIRDES_TAKEOVER`,
 `VIRDES_CONTROL_IDLE_SECONDS`, `VIRDES_EMBED_ORIGINS`, `VIRDES_UPLOAD_MAX_MB`, and
@@ -163,8 +164,15 @@ address only.
 
 ## Who may do what
 
-Every desktop has its own random secrets. The launcher keeps no copy; it reads them from
-Docker. `desktop_manage show` opens the page in the user's browser with a ticket that works
-once, and never shows it to the agent. This keeps an agent from taking control as the
-person by accident. It is no wall against a program that already runs commands as the user
-on the host: such a program can ask Docker for everything.
+The desktop page has no password. Its port listens on this computer only, so **any user
+or program on this computer can open it and take control**, an agent with a shell
+included. Websites in your browser, programs inside the desktop, and other
+containers cannot. This is tested on Docker Engine on Linux; on Docker Desktop
+a program inside the desktop may reach the page through `host.docker.internal`,
+so set a password there if that matters to you. Set
+`VIRDES_PASSWORD` to make the page ask for a password; `desktop_manage show` and
+`virdes view` then open it with a ticket that works once, and never show it to the agent.
+
+Every desktop has its own random tokens for the API and the tools. The launcher keeps no
+copy; it reads them from Docker. A desktop that an earlier version made keeps the random
+password it got: open it with `virdes view` or `desktop_manage show`, or remove it.

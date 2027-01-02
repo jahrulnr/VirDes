@@ -18,7 +18,8 @@ runtime-installed Electron apps.
   move at each interpolated point so long moves do not teleport between frames.
 - Offer a screen-only page, `/embed`, for a panel in another application. Only origins
   from explicit configuration may frame it; there is no wildcard. The host signs the
-  person in with a short-lived, single-use ticket, never with a password in a URL.
+  person in with a short-lived, single-use ticket, never with a password in a URL; a
+  desktop without a password signs the page in by itself.
 - Offer two profiles in one image. `dev`, the default, is for daily work: fast typing,
   short pauses, no zoom, and a browser window that fills the screen. `demo` is for people
   who watch: input at a pace they can follow, the zooming live view, and a smaller
